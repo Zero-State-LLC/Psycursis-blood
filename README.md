@@ -1,6 +1,6 @@
 # Psycursis (Blood Edition v9.0.0)
 
-Native **Blood** rewrite of [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) — **1–64 parallel AI cursors** (`AI-01`..`AI-64`) over a single **2.62 MiB (2.75 MB)** self-contained native binary with **zero external runtime dependencies**, compile-time capability isolation, typed effects, exact **75 MCP tool** parity (`core: 15`, `browser: 35`, `qa: 47`, `full: 75`), **14 live resources**, and **5 workflow prompts**.
+Native **Blood** rewrite of [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) — **1–64 parallel AI cursors** (`AI-01`..`AI-64`) over a single **2.63 MiB (2.75 MB)** self-contained native binary with **zero external runtime dependencies**, compile-time capability isolation, typed effects, exact **75 MCP tool** parity (`core: 15`, `browser: 35`, `qa: 47`, `full: 75`), **14 live resources**, and **5 workflow prompts**.
 
 Replaces the Python `3.10+` runtime and both Rust crates (`psycursis-core` + `psycursis-overlay`) from v8.6.0 with a single 9-member Blood workspace.
 
@@ -69,7 +69,7 @@ app/psycursis/      Entry binary: CLI flags, bench, overlay-probe, `do` daemon
 
 | Metric | Blood v9.0.0 (`-O3`) | Notes |
 |---|---:|---|
-| Binary size | **2.62 MiB** (`2.75 MB`) | Single native executable, 0 runtime deps |
+| Binary size | **2.63 MiB** (`2.75 MB`) | Single native executable, 0 runtime deps |
 | Peak RSS (`blood bench`) | **1.8–2.5 MiB** | All 6 vision/physics benches |
 | 64-cursor Boids step | **3.34 µs** | vs 7.02 µs Rust `abi=800` |
 | 32-step min-jerk kinematics | **0.109 µs** | Native direct call (no FFI/ctypes) |

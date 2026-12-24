@@ -1660,10 +1660,13 @@ r#"<!doctype html>
     smartBtn.disabled = true;
     smartBtn.setAttribute('aria-busy', 'true');
     try {
+      const cid = (state.telemetry && Array.isArray(state.telemetry.cursors) && state.telemetry.cursors.length > 0 && state.telemetry.cursors[0].cursor_id)
+        ? String(state.telemetry.cursors[0].cursor_id)
+        : 'c1';
       const r = await fetch('/control/act', {
         method: 'POST',
         headers: authHeaders(true),
-        body: JSON.stringify({ tool: 'cursor_click', arguments: { intent: cmd } }),
+        body: JSON.stringify({ tool: 'cursor_click', arguments: { cursor_id: cid, intent: cmd } }),
       });
       const txt = await r.text();
       let payload = null;

@@ -35,6 +35,7 @@ priv struct CliOpts {
     pub dump_ppm: Option<str> = .None,
     pub subcmd: str = "",
     pub sub_args: Vec<str> = [],
+    pub unknown_flag: Option<str> = .None,
 }
 
 priv fn stdout_println(line: str) needs { std.sys.Stdio } {
@@ -239,7 +240,11 @@ priv fn parse_args(args: Vec<str>) -> CliOpts {
             continue
         }
 
-        if o.subcmd.is_empty() && !a.starts_with("-") {
+        if a.starts_with("-") {
+            o.unknown_flag = .Some(a.clone())
+            break
+        }
+        if o.subcmd.is_empty() {
             o.subcmd = a.clone()
             i = i + 1
             while i < args.len() {
@@ -645,6 +650,11 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
     std.sys.Process.ignore_sigpipe()
     let opts = parse_args(std.os.args())
+
+    if opts.unknown_flag is .Some(flag) {
+        std.sys.Stdio.eprintln("psycursis: unknown flag '$flag'")
+        return 2
+    }
 
     if opts.show_version {
         stdout_println("psycursis ${psy_types.VERSION}")

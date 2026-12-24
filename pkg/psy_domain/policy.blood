@@ -54,7 +54,7 @@ fn url_authority_slice(url: str) -> str {
     let end = after_scheme.len()
     for i in 0..after_scheme.len() {
         let b = after_scheme.byte(i)
-        if b == 47 || b == 92 || b == 63 || b == 35 {
+        if b == 47 || b == 63 || b == 35 {
             end = i
             break
         }
@@ -193,6 +193,9 @@ pub fn validate_fleet_url(
     }
     if has_url_userinfo(trimmed) {
         fail psy_types.PsyError.policy("fleet URL must not embed userinfo credentials")
+    }
+    if url_authority_slice(trimmed).contains("\\") {
+        fail psy_types.PsyError.policy("fleet URL authority must not contain backslash")
     }
     let host = extract_url_host(trimmed)
     if host.is_empty() {

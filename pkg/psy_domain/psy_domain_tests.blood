@@ -75,6 +75,22 @@ test "policy url allowlist and ssrf fleet guard" {
     }
     assert bad_http_tok
 
+    let bad_bs_local = try {
+        let _ = validate_fleet_url("http://localhost\\@evil.com/foo", pol, true)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .PolicyBlocked
+    }
+    assert bad_bs_local
+
+    let bad_bs_rev = try {
+        let _ = validate_fleet_url("http://evil.com\\@localhost/foo", pol, true)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .PolicyBlocked
+    }
+    assert bad_bs_rev
+
     let allow_http = SecurityPolicy { allow_insecure_remote_http: true }
     assert validate_fleet_url("http://remote.example.com:8787", allow_http, true)? == "http://remote.example.com:8787"
 }
