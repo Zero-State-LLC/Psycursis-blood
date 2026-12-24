@@ -1043,6 +1043,31 @@ pub fn tool_memory_manage(
     "{\"ok\":true,\"action\":\"list\",\"count\":${list.len()},\"entries\":[${std.text.join(parts, ",")}]}"
 }
 
+priv fn hex_nibble(b: u8) -> u8 {
+    if b >= 48 && b <= 57 { return b - 48 }
+    if b >= 65 && b <= 70 { return b - 55 }
+    if b >= 97 && b <= 102 { return b - 87 }
+    0
+}
+
+/// Parse `#RRGGBB` or `#RGB` cursor hex color into `(r, g, b)` bytes, defaulting to cyan.
+pub fn parse_hex_rgb(hex: str) -> (u8, u8, u8) {
+    let s = hex.trim()
+    if s.len() == 7 && s.byte(0) == 35 {
+        let r = (hex_nibble(s.byte(1)) << 4) | hex_nibble(s.byte(2))
+        let g = (hex_nibble(s.byte(3)) << 4) | hex_nibble(s.byte(4))
+        let b = (hex_nibble(s.byte(5)) << 4) | hex_nibble(s.byte(6))
+        return (r, g, b)
+    }
+    if s.len() == 4 && s.byte(0) == 35 {
+        let r = (hex_nibble(s.byte(1)) << 4) | hex_nibble(s.byte(1))
+        let g = (hex_nibble(s.byte(2)) << 4) | hex_nibble(s.byte(2))
+        let b = (hex_nibble(s.byte(3)) << 4) | hex_nibble(s.byte(3))
+        return (r, g, b)
+    }
+    (34, 211, 238)
+}
+
 pub fn tool_overlay_render_frame(c: Coordinator, args: str) -> str {
     let w = json_u64(args, "width", 640)
     let h = json_u64(args, "height", 360)
@@ -1053,12 +1078,13 @@ pub fn tool_overlay_render_frame(c: Coordinator, args: str) -> str {
     let ocursors: Vec<psy_vision.OverlayCursor> = []
     for i in 0..c.cursors.len() {
         let cs = c.cursors[i]
+        let rgb = parse_hex_rgb(cs.color)
         ocursors.push(psy_vision.OverlayCursor {
             x: cs.x,
             y: cs.y,
-            r: 34,
-            g: 211,
-            b: 238,
+            r: rgb.0,
+            g: rgb.1,
+            b: rgb.2,
             escalated: cs.paused,
         })
     }

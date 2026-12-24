@@ -867,6 +867,7 @@ r#"<!doctype html>
     tools: [],
     webmcpNote: 'No WebMCP scan loaded yet.',
     events: [],
+    lastEventSeq: 0,
     frameImg: null,
     frameUrl: null,
     abort: null,
@@ -1481,6 +1482,45 @@ r#"<!doctype html>
     }
   };
 
+  const formatTs = (ts) => {
+    if (ts === undefined || ts === null || ts === '') return '--';
+    const n = Number(ts);
+    if (Number.isFinite(n) && n > 1e11) {
+      return new Date(n).toISOString().slice(11, 19);
+    }
+    return String(ts);
+  };
+
+  const formatDetail = (val) => {
+    const s = typeof val === 'string' ? val : JSON.stringify(val || '');
+    return s.replace(/,/g, ', ').slice(0, 140);
+  };
+
+  const fetchRecentEvents = async () => {
+    try {
+      const r = await fetch('/events/recent?limit=40', { method: 'GET', headers: authHeaders(false) });
+      if (!r.ok) return;
+      const list = await r.json();
+      if (!Array.isArray(list)) return;
+      // /events/recent may return newest-first; sort ascending by seq before unshifting
+      const ordered = list.slice().sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0));
+      let added = false;
+      for (const ev of ordered) {
+        const seq = Number(ev.seq || 0);
+        if (seq > 0 && seq <= state.lastEventSeq) continue;
+        if (seq > state.lastEventSeq) state.lastEventSeq = seq;
+        state.events.unshift({
+          seq: formatTs(ev.timestamp_ms || ev.timestamp || ev.seq),
+          name: 'psycursis.' + String(ev.kind || 'event'),
+          detail: formatDetail(ev.payload_json || ''),
+        });
+        if (state.events.length > 40) state.events.length = 40;
+        added = true;
+      }
+      if (added) renderEvents();
+    } catch (_) {}
+  };
+
   const runWebMcpTool = async (name, btn) => {
     if (!name) return;
     btn.disabled = true;
@@ -1489,11 +1529,15 @@ r#"<!doctype html>
       const r = await fetch('/control/act', {
         method: 'POST',
         headers: authHeaders(true),
-        body: JSON.stringify({ tool: 'cursor_batch', arguments: { actions: [{ action: 'webmcp_call', name }] } }),
+        body: JSON.stringify({ tool: 'cursor_batch', arguments: { actions: [{ action: 'webmcp_call', tool_name: name }] } }),
       });
       const txt = await r.text();
-      setStatus('WebMCP ' + name + ' HTTP ' + r.status + ': ' + txt.slice(0, 140), r.ok ? 'ok' : 'error');
+      let payload = null;
+      try { payload = JSON.parse(txt); } catch (_) {}
+      const ok = r.ok && !(payload && payload.ok === false);
+      setStatus('WebMCP ' + name + ' HTTP ' + r.status + ': ' + txt.slice(0, 140), ok ? 'ok' : 'error');
       await fetchTelemetry();
+      await fetchRecentEvents();
     } catch (_) {
       setStatus('WebMCP request failed for ' + name + '.', 'error');
     } finally {
@@ -1518,11 +1562,16 @@ r#"<!doctype html>
     }
     await fetchFrame();
     await fetchWebMcp();
+    // Seed lastEventSeq and populate initial ledger from /events/recent before live polling
+    state.events = [];
+    state.lastEventSeq = 0;
+    await fetchRecentEvents();
 
     if (state.pollTimer) clearInterval(state.pollTimer);
     state.pollTimer = setInterval(() => {
       if (state.connected) {
         fetchTelemetry();
+        fetchRecentEvents();
         if (state.view === 'viewport') fetchFrame();
       }
     }, 3000);
@@ -1552,21 +1601,13 @@ r#"<!doctype html>
             if (!raw || raw === '[DONE]') continue;
             try {
               const ev = JSON.parse(raw);
-              const detail = ev.value ? JSON.stringify(ev.value).slice(0, 120) : '';
-              let tsLabel = String(ev.seq || state.events.length + 1);
-              if (ev.timestamp) {
-                const n = Number(ev.timestamp);
-                if (Number.isFinite(n) && n > 1e11) {
-                  const d = new Date(n);
-                  tsLabel = d.toISOString().slice(11, 19);
-                } else {
-                  tsLabel = String(ev.timestamp);
-                }
-              }
-              pushEvent(tsLabel, ev.name || ev.type || 'EVENT', detail);
               if (ev.name === 'psycursis.webmcp' && ev.value && Array.isArray(ev.value.tools)) {
                 state.tools = ev.value.tools;
                 renderTools();
+              } else if (state.events.length === 0) {
+                const detail = ev.value ? formatDetail(ev.value) : '';
+                const tsLabel = formatTs(ev.timestamp || ev.seq || state.events.length + 1);
+                pushEvent(tsLabel, ev.name || ev.type || 'EVENT', detail);
               }
             } catch (_) {}
           }
@@ -1625,8 +1666,12 @@ r#"<!doctype html>
         body: JSON.stringify({ tool: 'cursor_click', arguments: { intent: cmd } }),
       });
       const txt = await r.text();
-      setStatus('HTTP ' + r.status + ': ' + txt.slice(0, 180), r.ok ? 'ok' : 'error');
-      if (r.ok) await fetchTelemetry();
+      let payload = null;
+      try { payload = JSON.parse(txt); } catch (_) {}
+      const ok = r.ok && !(payload && payload.ok === false);
+      setStatus('HTTP ' + r.status + ': ' + txt.slice(0, 180), ok ? 'ok' : 'error');
+      await fetchTelemetry();
+      await fetchRecentEvents();
     } catch (_) {
       setStatus('Command request failed.', 'error');
     } finally {

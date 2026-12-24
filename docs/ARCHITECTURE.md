@@ -1,6 +1,6 @@
 # Architecture — Psycursis Blood Edition (v9.0.0)
 
-Psycursis-blood is a complete rewrite of Psycursis v8.6.0 (previously ~34.3K LOC Python + ~4.6K LOC Rust) into a single **9-member capability-isolated Blood workspace** compiling to one **2.5 MB** native executable with zero external runtime dependencies.
+Psycursis-blood is a complete rewrite of Psycursis v8.6.0 (previously ~34.3K LOC Python + ~4.6K LOC Rust) into a single **9-member capability-isolated Blood workspace** compiling to one **2.62 MiB (2.75 MB)** native executable with zero external runtime dependencies.
 
 ## Capability-Isolated Dependency DAG
 

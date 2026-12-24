@@ -132,9 +132,16 @@ pub fn is_url_allowed(url: str, allowed_hosts: [str]) -> bool {
         return true
     }
     if cleaned.contains("://") {
-        let auth = url_authority_slice(cleaned)
-        if auth.contains("@") || auth.contains("\\") {
-            return false
+        let idx = cleaned.find("://") catch { NotFound => cleaned.len() }
+        let after = cleaned[(idx + 3)..cleaned.len()].clone()
+        for i in 0..after.len() {
+            let b = after.byte(i)
+            if b == 47 || b == 63 || b == 35 {
+                break
+            }
+            if b == 64 || b == 92 {
+                return false
+            }
         }
     }
     if allowed_hosts.len() == 0 {

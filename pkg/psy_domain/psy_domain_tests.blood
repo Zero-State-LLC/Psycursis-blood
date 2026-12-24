@@ -41,6 +41,9 @@ test "policy url allowlist and ssrf fleet guard" {
     assert !is_url_allowed("vbscript:msgbox(1)", empty_hosts)
     assert !is_url_allowed("https://evil.com\\@localhost/foo", single)
     assert !is_url_allowed("https://evil.com@example.com/foo", single)
+    assert !is_url_allowed("https://evil.com\\@localhost/foo", empty_hosts)
+    assert !is_url_allowed("https://localhost\\@evil.com/foo", ["localhost"])
+    assert !is_url_allowed("https://localhost\\evil.com/foo", ["localhost"])
     assert !is_url_allowed("JavaScript:alert(1)", empty_hosts)
     assert is_url_allowed("about:blank", empty_hosts)
 
@@ -377,6 +380,8 @@ test "overlay js compactor and watch ui zero unsafe sinks" {
     assert html.contains("/control/telemetry")
     assert html.contains("/control/webmcp")
     assert html.contains("/control/act")
+    assert html.contains("/events/recent")
+    assert html.contains("tool_name: name")
     assert !html.contains("?token=")
     assert !html.contains("fonts.googleapis.com")
     assert verify_no_unsafe_dom_sinks(html).is_empty()

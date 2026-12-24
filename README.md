@@ -69,7 +69,7 @@ app/psycursis/      Entry binary: CLI flags, bench, overlay-probe, `do` daemon
 
 | Metric | Blood v9.0.0 (`-O3`) | Notes |
 |---|---:|---|
-| Binary size | **2.5 MB** | Single native executable, 0 runtime deps |
+| Binary size | **2.62 MiB** (`2.75 MB`) | Single native executable, 0 runtime deps |
 | Peak RSS (`blood bench`) | **1.8–2.5 MiB** | All 6 vision/physics benches |
 | 64-cursor Boids step | **3.34 µs** | vs 7.02 µs Rust `abi=800` |
 | 32-step min-jerk kinematics | **0.109 µs** | Native direct call (no FFI/ctypes) |

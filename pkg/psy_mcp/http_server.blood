@@ -45,12 +45,13 @@ priv fn render_overlay_png(coord: psy_coord.Coordinator, width: u64, height: u64
     let ocursors: Vec<psy_vision.OverlayCursor> = []
     for i in 0..coord.cursors.len() {
         let cs = coord.cursors[i]
+        let rgb = psy_coord.parse_hex_rgb(cs.color)
         ocursors.push(psy_vision.OverlayCursor {
             x: cs.x,
             y: cs.y,
-            r: 34u8,
-            g: 211u8,
-            b: 238u8,
+            r: rgb.0,
+            g: rgb.1,
+            b: rgb.2,
             escalated: cs.paused,
         })
     }
@@ -394,6 +395,12 @@ priv fn handle_http_connection(
     }
 
     if req.method == "GET" && req.path == "/control/webmcp" {
+        if find_tool_spec("cdp_snapshot") is .Some(spec) {
+            if !tool_in_profile(spec.profile, cfg.tool_profile) {
+                let _ = write_resp_quiet(fd, psy_net.HttpResponse.error_json(403, "forbidden: tool 'cdp_snapshot' is not enabled in profile '${cfg.tool_profile.as_str()}'"))
+                return
+            }
+        }
         let res = try psy_coord.dispatch_tool(mut coord, "cdp_snapshot", "{\"format\":\"webmcp\"}")
         let resp = match res {
             .Ok(j) => psy_net.HttpResponse.ok_json(j),
