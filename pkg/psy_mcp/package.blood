@@ -1,0 +1,14 @@
+Package {
+    name: "psy_mcp"
+    version: "9.0.0"
+    caps: [.Net, .Fs, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
+    deps: [
+        Dep { name: "psy_types", caps: [] }
+        Dep { name: "psy_vision", caps: [] }
+        Dep { name: "psy_domain", caps: [] }
+        Dep { name: "psy_storage", caps: [.Fs, .Env, .Random, .Clock] }
+        Dep { name: "psy_net", caps: [.Net, .Clock, .Random, .Fs, .Env, .Process, .Scheduler] }
+        Dep { name: "psy_backends", caps: [.Net, .Fs, .Process, .Env, .Clock, .Random, .Scheduler] }
+        Dep { name: "psy_coord", caps: [.Net, .Fs, .Process, .Env, .Clock, .Random, .Scheduler] }
+    ]
+}

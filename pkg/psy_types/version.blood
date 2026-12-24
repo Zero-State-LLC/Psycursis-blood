@@ -1,0 +1,28 @@
+namespace psy_types
+
+pub const VERSION: str = "9.0.0"
+pub const VISION_ABI: u64 = 900
+pub const MAX_CURSORS: u64 = 64
+pub const MIN_CURSORS: u64 = 1
+pub const PRIME_POINTER_ID: i64 = 101
+
+/// Deterministic high-contrast cursor color palette for AI-01..AI-64.
+pub fn cursor_color(index: u64) -> str {
+    let palette = [
+        "#ec4899", "#06b6d4", "#8b5cf6", "#22c55e",
+        "#f59e0b", "#ef4444", "#3b82f6", "#14b8a6",
+        "#f97316", "#a855f7", "#84cc16", "#eab308",
+        "#0ea5e9", "#d946ef", "#10b981", "#fb7185"
+    ]
+    palette[index % 16].clone()
+}
+
+/// Format a cursor label such as "AI-01".."AI-64".
+pub fn cursor_label(prefix: str, index: u64) -> str {
+    let num = index + 1
+    if num < 10 {
+        "${prefix}0${num}"
+    } else {
+        "${prefix}${num}"
+    }
+}

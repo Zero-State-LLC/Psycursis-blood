@@ -1,0 +1,8 @@
+Package {
+    name: "psy_domain"
+    version: "9.0.0"
+    caps: []
+    deps: [
+        Dep { name: "psy_types", caps: [] }
+    ]
+}

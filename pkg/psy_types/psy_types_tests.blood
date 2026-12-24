@@ -1,0 +1,114 @@
+namespace psy_types
+
+test "version and cursor formatting" {
+    assert VERSION == "9.0.0"
+    assert VISION_ABI == 900
+    assert MAX_CURSORS == 64
+    assert cursor_label("AI-", 0) == "AI-01"
+    assert cursor_label("AI-", 8) == "AI-09"
+    assert cursor_label("AI-", 9) == "AI-10"
+    assert cursor_label("AI-", 63) == "AI-64"
+    assert cursor_color(0) == cursor_color(16)
+    assert cursor_color(0) != cursor_color(1)
+}
+
+test "backend tier and conflict policy round-trip" {
+    assert BackendTier.parse(BackendTier.CdpBrowser.as_str())? == .CdpBrowser
+    assert BackendTier.parse("noca-lite")? == .NocaLite
+    assert BackendTier.parse(BackendTier.Mock.as_str())? == .Mock
+    assert ConflictPolicy.parse(ConflictPolicy.Switched.as_str())? == .Switched
+    assert ConflictPolicy.parse("parallel")? == .Parallel
+    assert VisualProfile.parse("spectacle")? == .Spectacle
+    assert ToolProfile.parse("browser")? == .Browser
+    assert BrowserEngine.parse("lightpanda")? == .Lightpanda
+
+    let bad = try {
+        let _ = BackendTier.parse("nonexistent")?
+        false
+    } catch {
+        PsyError { kind, .. } => kind == .InvalidInput
+    }
+    assert bad
+}
+
+test "target window keys" {
+    assert TargetWindow.primary().window_key() == "desktop:primary"
+    let w1 = TargetWindow { pid: .Some(123), window_id: .Some(45) }
+    assert w1.window_key() == "win:123:45"
+    let w2 = TargetWindow { pid: .Some(123) }
+    assert w2.window_key() == "win:123:*"
+    let w3 = TargetWindow { cdp_url: .Some("http://127.0.0.1:9222") }
+    assert w3.window_key() == "cdp:http://127.0.0.1:9222"
+    let w4 = TargetWindow { app: .Some("Chrome") }
+    assert w4.window_key() == "app:Chrome"
+}
+
+test "region bounds geometry and overlap" {
+    let a = RegionBounds.new(10.0, 20.0, 100.0, 50.0)
+    let b = RegionBounds.new(105.0, 60.0, 40.0, 40.0)
+    let c = RegionBounds.new(110.0, 20.0, 40.0, 50.0)
+    assert a.contains(10.0, 20.0)
+    assert a.contains(110.0, 70.0)
+    assert !a.contains(111.0, 70.0)
+    assert a.overlaps(b)
+    assert b.overlaps(a)
+    assert !a.overlaps(c)
+    assert a.area() == 5000.0
+    let p = a.clamp_point(-5.0, 999.0)
+    assert p.0 == 10.0 && p.1 == 70.0
+}
+
+test "seeded region bounds clamping invariant" (seed: u64) {
+    let rx = ((seed % 1000) .to_f64())
+    let ry = (((seed / 7) % 1000) .to_f64())
+    let rw = (((seed / 13) % 500) + 1).to_f64()
+    let rh = (((seed / 29) % 500) + 1).to_f64()
+    let box_r = RegionBounds.new(rx, ry, rw, rh)
+    let px = ((seed * 31) % 2000).to_f64() - 500.0
+    let py = ((seed * 17) % 2000).to_f64() - 500.0
+    let clamped = box_r.clamp_point(px, py)
+    assert box_r.contains(clamped.0, clamped.1)
+    assert box_r.overlaps(box_r)
+}
+
+test "cursor lease expiry and slot creation" {
+    let lease = CursorLease {
+        cursor_id: "c1",
+        owner: "agent-a",
+        window_key: "desktop:primary",
+        acquired_at_ms: 1000,
+        expires_at_ms: .Some(5000),
+    }
+    assert !lease.is_expired(4999)
+    assert lease.is_expired(5000)
+    assert lease.is_expired(9000)
+
+    let perm = CursorLease {
+        cursor_id: "c2",
+        owner: "agent-b",
+        window_key: "desktop:primary",
+    }
+    assert !perm.is_expired(999999999)
+
+    let slot = CursorSlot.new(0, "s", "AI-")
+    assert slot.cursor_id == "c1"
+    assert slot.label == "AI-01"
+}
+
+test "tuning presets overrides and recommendations" {
+    let turbo = tuning_preset("turbo")?
+    assert turbo.drag_steps == 6
+    let custom = apply_tuning_overrides(turbo, .None, .None, .Some(9), .None, .None, .None, .None, .None, .None, .None)
+    assert custom.drag_steps == 9
+    assert custom.preset == "turbo"
+
+    let recs = recommend_tuning("serialized_fallback", 3, 3, 2000, "balanced", false)
+    assert recs.len() == 4
+    let ok_recs = recommend_tuning("cdp_browser", 1, 4, 200, "turbo", true)
+    assert ok_recs.len() == 1
+
+    let encoded = std.json.encode(custom)
+    let decoded = std.json.decode<SwarmTuning>(encoded)?
+    assert decoded.drag_steps == 9
+    assert decoded.preset == "turbo"
+}

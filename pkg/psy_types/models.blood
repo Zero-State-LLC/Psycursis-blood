@@ -1,0 +1,354 @@
+namespace psy_types
+
+/// Execution backend tiers ordered by capability and abstraction.
+@derive(Copy, Eq, Hash, Show)
+pub enum BackendTier {
+    CuaDriver,
+    LinuxMpx,
+    WindowsTouch,
+    LinuxUinputTouch,
+    CdpBrowser,
+    NocaLite,
+    Mock,
+}
+
+pub fn BackendTier.as_str(t: BackendTier) -> str {
+    match t {
+        .CuaDriver => "cua_driver",
+        .LinuxMpx => "linux_mpx",
+        .WindowsTouch => "windows_touch",
+        .LinuxUinputTouch => "linux_uinput_touch",
+        .CdpBrowser => "cdp_browser",
+        .NocaLite => "noca_lite",
+        .Mock => "mock",
+    }
+}
+
+pub fn BackendTier.parse(s: str) -> BackendTier fails { PsyError } {
+    let key = s.trim()
+    if key == "cua_driver" || key == "cua-driver" { return .CuaDriver }
+    if key == "linux_mpx" || key == "mpx" { return .LinuxMpx }
+    if key == "windows_touch" { return .WindowsTouch }
+    if key == "linux_uinput_touch" { return .LinuxUinputTouch }
+    if key == "cdp_browser" || key == "cdp" { return .CdpBrowser }
+    if key == "noca_lite" || key == "noca-lite" { return .NocaLite }
+    if key == "mock" { return .Mock }
+    fail PsyError.invalid("unknown backend tier: $s")
+}
+
+/// Policy for pixel-level actions targeting the same native window.
+@derive(Copy, Eq, Hash, Show)
+pub enum ConflictPolicy {
+    Switched,
+    Parallel,
+    Serialize,
+}
+
+pub fn ConflictPolicy.as_str(p: ConflictPolicy) -> str {
+    match p {
+        .Switched => "switched",
+        .Parallel => "parallel",
+        .Serialize => "serialize",
+    }
+}
+
+pub fn ConflictPolicy.parse(s: str) -> ConflictPolicy fails { PsyError } {
+    let key = s.trim()
+    if key == "switched" { return .Switched }
+    if key == "parallel" { return .Parallel }
+    if key == "serialize" { return .Serialize }
+    fail PsyError.invalid("unknown conflict policy: $s")
+}
+
+/// Visual overlay quality/performance profile.
+@derive(Copy, Eq, Hash, Show)
+pub enum VisualProfile {
+    Auto,
+    Off,
+    Minimal,
+    Standard,
+    Spectacle,
+}
+
+pub fn VisualProfile.as_str(p: VisualProfile) -> str {
+    match p {
+        .Auto => "auto",
+        .Off => "off",
+        .Minimal => "minimal",
+        .Standard => "standard",
+        .Spectacle => "spectacle",
+    }
+}
+
+pub fn VisualProfile.parse(s: str) -> VisualProfile fails { PsyError } {
+    let key = s.trim()
+    if key == "auto" { return .Auto }
+    if key == "off" { return .Off }
+    if key == "minimal" { return .Minimal }
+    if key == "standard" { return .Standard }
+    if key == "spectacle" { return .Spectacle }
+    fail PsyError.invalid("unknown visual profile: $s")
+}
+
+/// MCP tool profile controlling prompt token budget.
+@derive(Copy, Eq, Hash, Show)
+pub enum ToolProfile {
+    Core,
+    Browser,
+    Qa,
+    Full,
+}
+
+pub fn ToolProfile.as_str(p: ToolProfile) -> str {
+    match p {
+        .Core => "core",
+        .Browser => "browser",
+        .Qa => "qa",
+        .Full => "full",
+    }
+}
+
+pub fn ToolProfile.parse(s: str) -> ToolProfile fails { PsyError } {
+    let key = s.trim()
+    if key == "core" { return .Core }
+    if key == "browser" { return .Browser }
+    if key == "qa" { return .Qa }
+    if key == "full" { return .Full }
+    fail PsyError.invalid("unknown tool profile: $s")
+}
+
+/// Browser engine routing choice.
+@derive(Copy, Eq, Hash, Show)
+pub enum BrowserEngine {
+    Chromium,
+    Lightpanda,
+    Remote,
+}
+
+pub fn BrowserEngine.as_str(e: BrowserEngine) -> str {
+    match e {
+        .Chromium => "chromium",
+        .Lightpanda => "lightpanda",
+        .Remote => "remote",
+    }
+}
+
+pub fn BrowserEngine.parse(s: str) -> BrowserEngine fails { PsyError } {
+    let key = s.trim()
+    if key == "chromium" || key == "chrome" || key == "edge" { return .Chromium }
+    if key == "lightpanda" { return .Lightpanda }
+    if key == "remote" { return .Remote }
+    fail PsyError.invalid("unknown browser engine: $s")
+}
+
+/// Identifies a target desktop or browser/Electron window.
+@derive(Eq, std.Json)
+pub struct TargetWindow {
+    pub pid: Option<i64> = .None,
+    pub window_id: Option<i64> = .None,
+    pub app: Option<str> = .None,
+    pub cdp_url: Option<str> = .None,
+}
+
+pub fn TargetWindow.primary() -> TargetWindow {
+    TargetWindow {}
+}
+
+pub fn TargetWindow.window_key(t: TargetWindow) -> str {
+    if t.pid.is_some() || t.window_id.is_some() {
+        let p = match t.pid {
+            .Some(v) => "$v",
+            .None => "*",
+        }
+        let w = match t.window_id {
+            .Some(v) => "$v",
+            .None => "*",
+        }
+        return "win:$p:$w"
+    }
+    if t.cdp_url is .Some(u) {
+        if !u.is_empty() {
+            return "cdp:$u"
+        }
+    }
+    if t.app is .Some(a) {
+        if !a.is_empty() {
+            return "app:$a"
+        }
+    }
+    "desktop:primary"
+}
+
+/// Axis-aligned rectangle for pane/region lease isolation and layout checks.
+@derive(Copy, Eq, std.Json)
+pub struct RegionBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+pub fn RegionBounds.new(x: f64, y: f64, width: f64, height: f64) -> RegionBounds {
+    RegionBounds { x, y, width, height }
+}
+
+pub fn RegionBounds.contains(b: RegionBounds, px: f64, py: f64) -> bool {
+    px >= b.x && px <= (b.x + b.width) && py >= b.y && py <= (b.y + b.height)
+}
+
+pub fn RegionBounds.overlaps(a: RegionBounds, b: RegionBounds) -> bool {
+    let disjoint = (a.x + a.width) <= b.x
+        || (b.x + b.width) <= a.x
+        || (a.y + a.height) <= b.y
+        || (b.y + b.height) <= a.y
+    !disjoint
+}
+
+pub fn RegionBounds.area(b: RegionBounds) -> f64 {
+    if b.width <= 0.0 || b.height <= 0.0 {
+        0.0
+    } else {
+        b.width * b.height
+    }
+}
+
+pub fn RegionBounds.clamp_point(b: RegionBounds, px: f64, py: f64) -> (f64, f64) {
+    let cx = if px < b.x { b.x } else if px > b.x + b.width { b.x + b.width } else { px }
+    let cy = if py < b.y { b.y } else if py > b.y + b.height { b.y + b.height } else { py }
+    (cx, cy)
+}
+
+/// Tracks ownership of a cursor, optional pane, optional region bounds, and TTL expiry.
+@derive(std.Json)
+pub struct CursorLease {
+    pub cursor_id: str,
+    pub owner: str,
+    pub window_key: str,
+    pub pane: Option<str> = .None,
+    pub bounds: Option<RegionBounds> = .None,
+    pub acquired_at_ms: i64 = 0,
+    pub expires_at_ms: Option<i64> = .None,
+}
+
+pub fn CursorLease.is_expired(l: CursorLease, now_ms: i64) -> bool {
+    match l.expires_at_ms {
+        .Some(exp) => now_ms >= exp,
+        .None => false,
+    }
+}
+
+/// State for one virtual cursor in the pool.
+@derive(std.Json)
+pub struct CursorSlot {
+    pub cursor_id: str,
+    pub index: u64,
+    pub session_name: str,
+    pub color: str,
+    pub label: str,
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    pub button_down: Option<str> = .None,
+    pub active_drag: bool = false,
+    pub pane: Option<str> = .None,
+    pub owner: Option<str> = .None,
+    pub cdp_target_id: Option<str> = .None,
+    pub paused: bool = false,
+}
+
+pub fn CursorSlot.new(index: u64, session_prefix: str, label_prefix: str) -> CursorSlot {
+    let id = "c${index + 1}"
+    CursorSlot {
+        cursor_id: id.clone(),
+        index,
+        session_name: "${session_prefix}-${id}",
+        color: cursor_color(index),
+        label: cursor_label(label_prefix, index),
+    }
+}
+
+/// One cursor's trajectory inside a parallel or single drag.
+@derive(std.Json)
+pub struct DragSpec {
+    pub cursor_id: str,
+    pub from_x: f64,
+    pub from_y: f64,
+    pub to_x: f64,
+    pub to_y: f64,
+    pub steps: u64 = 12,
+    pub duration_ms: u64 = 250,
+    pub button: str = "left",
+}
+
+/// Honest capability report for the current host and target.
+@derive(std.Json)
+pub struct Capabilities {
+    pub os: str,
+    pub display_server: str,
+    pub max_cursors: u64,
+    pub available_tiers: Vec<str>,
+    pub visual_multi_cursor: bool,
+    pub parallel_ax_actions: bool,
+    pub parallel_clicks: str,
+    pub parallel_drag_mode: str,
+    pub notes: Vec<str>,
+}
+
+/// Tunable speed, smoothness, safety, and caching parameters for Psycursis.
+@derive(std.Json)
+pub struct SwarmTuning {
+    pub preset: str = "balanced",
+    pub confidence_threshold: f64 = 0.65,
+    pub stuck_threshold: u64 = 3,
+    pub drag_steps: u64 = 12,
+    pub drag_duration_ms: u64 = 250,
+    pub move_steps: u64 = 1,
+    pub move_duration_ms: u64 = 0,
+    pub snapshot_ttl_ms: u64 = 100,
+    pub max_actions_per_cursor: u64 = 12,
+    pub max_elements_per_snapshot: u64 = 120,
+    pub wait_poll_ms: u64 = 120,
+}
+
+/// MCP ToolAnnotations hints (readOnlyHint, destructiveHint, idempotentHint, openWorldHint).
+@derive(Copy, Eq, std.Json)
+pub struct ToolAnnotation {
+    pub read_only_hint: bool = false,
+    pub destructive_hint: bool = false,
+    pub idempotent_hint: bool = false,
+    pub open_world_hint: bool = false,
+}
+
+/// Telemetry event emitted on the internal EventBus, SSE, and AG-UI 1.0 streams.
+@derive(std.Json)
+pub struct SwarmEvent {
+    pub seq: u64,
+    pub kind: str,
+    pub timestamp_ms: i64,
+    pub cursor_id: Option<str> = .None,
+    pub payload_json: str = "{}",
+}
+
+/// A 2D point used by geometry, trajectory, and heatmap modules.
+@derive(Copy, Eq, std.Json)
+pub struct Point2D {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// An RGBA 8-bit color value.
+@derive(Copy, Eq, std.Json)
+pub struct RgbaColor {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+/// An axis-aligned integer bounding box for vision/PNG algorithms.
+@derive(Copy, Eq, std.Json)
+pub struct IntRect {
+    pub x: u64,
+    pub y: u64,
+    pub width: u64,
+    pub height: u64,
+}

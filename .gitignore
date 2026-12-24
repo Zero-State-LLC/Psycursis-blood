@@ -1,0 +1,12 @@
+.blood/
+.looper/evidence/
+target/
+build/
+*.bin
+*.o
+*.so
+*.profdata
+*.profraw
+psycursis
+__pycache__/
+/tmp/

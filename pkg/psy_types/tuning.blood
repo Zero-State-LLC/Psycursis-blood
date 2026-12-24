@@ -1,0 +1,121 @@
+namespace psy_types
+
+pub fn tuning_preset(name: str) -> SwarmTuning fails { PsyError } {
+    let key = name.trim()
+    if key == "turbo" {
+        return SwarmTuning {
+            preset: "turbo",
+            confidence_threshold: 0.55,
+            stuck_threshold: 2,
+            drag_steps: 6,
+            drag_duration_ms: 80,
+            move_steps: 1,
+            move_duration_ms: 0,
+            snapshot_ttl_ms: 150,
+            max_actions_per_cursor: 10,
+            max_elements_per_snapshot: 100,
+            wait_poll_ms: 60,
+        }
+    }
+    if key == "balanced" {
+        return SwarmTuning {
+            preset: "balanced",
+            confidence_threshold: 0.65,
+            stuck_threshold: 3,
+            drag_steps: 12,
+            drag_duration_ms: 250,
+            move_steps: 1,
+            move_duration_ms: 0,
+            snapshot_ttl_ms: 100,
+            max_actions_per_cursor: 12,
+            max_elements_per_snapshot: 120,
+            wait_poll_ms: 120,
+        }
+    }
+    if key == "careful" {
+        return SwarmTuning {
+            preset: "careful",
+            confidence_threshold: 0.80,
+            stuck_threshold: 2,
+            drag_steps: 16,
+            drag_duration_ms: 350,
+            move_steps: 4,
+            move_duration_ms: 120,
+            snapshot_ttl_ms: 50,
+            max_actions_per_cursor: 12,
+            max_elements_per_snapshot: 140,
+            wait_poll_ms: 150,
+        }
+    }
+    if key == "showcase" {
+        return SwarmTuning {
+            preset: "showcase",
+            confidence_threshold: 0.65,
+            stuck_threshold: 3,
+            drag_steps: 20,
+            drag_duration_ms: 480,
+            move_steps: 8,
+            move_duration_ms: 220,
+            snapshot_ttl_ms: 100,
+            max_actions_per_cursor: 12,
+            max_elements_per_snapshot: 120,
+            wait_poll_ms: 120,
+        }
+    }
+    fail PsyError.invalid("unknown tuning preset '$name' (expected turbo, balanced, careful, or showcase)")
+}
+
+pub fn apply_tuning_overrides(
+    base: SwarmTuning,
+    confidence_threshold: Option<f64>,
+    stuck_threshold: Option<u64>,
+    drag_steps: Option<u64>,
+    drag_duration_ms: Option<u64>,
+    move_steps: Option<u64>,
+    move_duration_ms: Option<u64>,
+    snapshot_ttl_ms: Option<u64>,
+    max_actions_per_cursor: Option<u64>,
+    max_elements_per_snapshot: Option<u64>,
+    wait_poll_ms: Option<u64>,
+) -> SwarmTuning {
+    SwarmTuning {
+        preset: base.preset.clone(),
+        confidence_threshold: confidence_threshold ?? base.confidence_threshold,
+        stuck_threshold: stuck_threshold ?? base.stuck_threshold,
+        drag_steps: drag_steps ?? base.drag_steps,
+        drag_duration_ms: drag_duration_ms ?? base.drag_duration_ms,
+        move_steps: move_steps ?? base.move_steps,
+        move_duration_ms: move_duration_ms ?? base.move_duration_ms,
+        snapshot_ttl_ms: snapshot_ttl_ms ?? base.snapshot_ttl_ms,
+        max_actions_per_cursor: max_actions_per_cursor ?? base.max_actions_per_cursor,
+        max_elements_per_snapshot: max_elements_per_snapshot ?? base.max_elements_per_snapshot,
+        wait_poll_ms: wait_poll_ms ?? base.wait_poll_ms,
+    }
+}
+
+pub fn recommend_tuning(
+    drag_mode: str,
+    snapshot_evals: u64,
+    snapshot_requests: u64,
+    total_ms: u64,
+    preset: str,
+    guardrail_passed: bool,
+) -> Vec<str> {
+    let recs: Vec<str> = []
+    if drag_mode == "serialized_fallback" {
+        recs.push("Parallel drags used serialized_fallback; attach a CDP Chromium/Electron target or enable Linux X11 MPX / OS multi-touch for true concurrent drags.")
+    }
+    if snapshot_evals > 1 && snapshot_requests > 1 {
+        recs.push("Snapshot coalescing ran $snapshot_evals DOM walks for $snapshot_requests concurrent requests; increase snapshot_ttl_ms (120-200ms) for better same-tab throughput.")
+    }
+    if total_ms > 1500 && preset != "turbo" {
+        recs.push("Total benchmark exceeded 1500ms; switch to preset='turbo' (fewer drag steps & faster polling).")
+    }
+    if !guardrail_passed {
+        recs.push("Destructive guardrail stage failed; ensure block_destructive=true and review confidence_threshold.")
+    }
+    if recs.is_empty() {
+        recs.push("All benchmark stages are healthy and tuned well for this environment.")
+    }
+    recs
+}

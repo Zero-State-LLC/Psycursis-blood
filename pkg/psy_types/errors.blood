@@ -1,0 +1,110 @@
+namespace psy_types
+
+@derive(Copy, Eq, Show)
+pub enum ErrorKind {
+    InvalidInput,
+    NotFound,
+    PermissionDenied,
+    PolicyBlocked,
+    LeaseConflict,
+    Expired,
+    Timeout,
+    CycleDetected,
+    IoFailure,
+    NetworkFailure,
+    ProtocolFailure,
+    Unsupported,
+    IntegrityFailure,
+    Overflow,
+    Malformed,
+    Cancelled,
+    Internal,
+}
+
+@derive(Eq, Show)
+pub struct PsyError {
+    pub kind: ErrorKind,
+    pub message: str,
+}
+
+pub fn PsyError.new(kind: ErrorKind, message: str) -> PsyError {
+    PsyError { kind, message: message.clone() }
+}
+
+pub fn PsyError.invalid(message: str) -> PsyError {
+    PsyError.new(.InvalidInput, message)
+}
+
+pub fn PsyError.not_found(message: str) -> PsyError {
+    PsyError.new(.NotFound, message)
+}
+
+pub fn PsyError.permission(message: str) -> PsyError {
+    PsyError.new(.PermissionDenied, message)
+}
+
+pub fn PsyError.policy(message: str) -> PsyError {
+    PsyError.new(.PolicyBlocked, message)
+}
+
+pub fn PsyError.lease(message: str) -> PsyError {
+    PsyError.new(.LeaseConflict, message)
+}
+
+pub fn PsyError.timeout(message: str) -> PsyError {
+    PsyError.new(.Timeout, message)
+}
+
+pub fn PsyError.cycle(message: str) -> PsyError {
+    PsyError.new(.CycleDetected, message)
+}
+
+pub fn PsyError.io(message: str) -> PsyError {
+    PsyError.new(.IoFailure, message)
+}
+
+pub fn PsyError.net(message: str) -> PsyError {
+    PsyError.new(.NetworkFailure, message)
+}
+
+pub fn PsyError.protocol(message: str) -> PsyError {
+    PsyError.new(.ProtocolFailure, message)
+}
+
+pub fn PsyError.unsupported(message: str) -> PsyError {
+    PsyError.new(.Unsupported, message)
+}
+
+pub fn PsyError.integrity(message: str) -> PsyError {
+    PsyError.new(.IntegrityFailure, message)
+}
+
+pub fn PsyError.malformed(message: str) -> PsyError {
+    PsyError.new(.Malformed, message)
+}
+
+pub fn PsyError.internal(message: str) -> PsyError {
+    PsyError.new(.Internal, message)
+}
+
+pub fn ErrorKind.as_str(k: ErrorKind) -> str {
+    match k {
+        .InvalidInput => "invalid_input",
+        .NotFound => "not_found",
+        .PermissionDenied => "permission_denied",
+        .PolicyBlocked => "policy_blocked",
+        .LeaseConflict => "lease_conflict",
+        .Expired => "expired",
+        .Timeout => "timeout",
+        .CycleDetected => "cycle_detected",
+        .IoFailure => "io_failure",
+        .NetworkFailure => "network_failure",
+        .ProtocolFailure => "protocol_failure",
+        .Unsupported => "unsupported",
+        .IntegrityFailure => "integrity_failure",
+        .Overflow => "overflow",
+        .Malformed => "malformed",
+        .Cancelled => "cancelled",
+        .Internal => "internal",
+    }
+}
