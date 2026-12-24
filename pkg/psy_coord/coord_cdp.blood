@@ -484,26 +484,19 @@ pub fn tool_cdp_screenshot(
     let diff_base = json_str_opt(args, "diff_baseline")
 
     let png_bytes: Vec<u8> = []
-    let mode = "offline"
-    if ensure_cdp_connected(mut c) {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.capture_screenshot_png(hide_overlay)
-                put_cdp_session(mut c, move s)
-                match res { .Ok(b) => { png_bytes = b; mode = "cdp" }, .Err(e) => fail e }
-            },
-            .None => {},
-        }
-    } else {
-        // Synthesize honest fallback frame when offline? No, return explicit offline status unless baseline exists.
-        if save_base.is_none() && diff_base.is_none() && out_path_opt.is_none() {
-            return "{\"ok\":false,\"mode\":\"offline\",\"error\":\"no live CDP session connected\"}"
-        }
-        let img = psy_vision.RgbImage.filled(64, 36, 12, 18, 34)
-        png_bytes = psy_vision.encode_rgb_png(img)
-        mode = "synthetic_offline"
+    let mode = "cdp"
+    if !ensure_cdp_connected(mut c) {
+        fail psy_types.PsyError.unsupported("no active CDP browser session; connect via pool_init(cdp_url=...) first")
+    }
+    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+    match move sess_opt {
+        .Some(s_val) => {
+            let s = move s_val
+            let res = try s.capture_screenshot_png(hide_overlay)
+            put_cdp_session(mut c, move s)
+            match res { .Ok(b) => { png_bytes = b }, .Err(e) => fail e }
+        },
+        .None => fail psy_types.PsyError.unsupported("no active CDP browser session; connect via pool_init(cdp_url=...) first"),
     }
 
     if annotate && png_bytes.len() > 0 {
@@ -1019,13 +1012,19 @@ pub fn tool_cdp_locate_healed(
 pub fn tool_cdp_state_checkpoint(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
     let name = json_str(args, "name", "")
-    let passphrase = json_str(args, "passphrase", "psycursis-default-pass")
+    let pass_opt: Option<str> = match json_str_opt(args, "passphrase") {
+        .Some(p) => if p.is_empty() { std.sys.Env.var_non_empty("PSYCURSIS_PROFILE_PASSPHRASE") } else { .Some(p) },
+        .None => std.sys.Env.var_non_empty("PSYCURSIS_PROFILE_PASSPHRASE"),
+    }
 
     if act == "save_profile" {
         if name.is_empty() { fail psy_types.PsyError.invalid("save_profile requires 'name'") }
+        let .Some(passphrase) = pass_opt else {
+            fail psy_types.PsyError.invalid("passphrase required (pass passphrase arg or set PSYCURSIS_PROFILE_PASSPHRASE)")
+        }
         let cookies_json = "[]"
         if c.cdp_session.is_some() {
             let sess_opt = std.mem.replace(mut c.cdp_session, .None)
@@ -1044,8 +1043,35 @@ pub fn tool_cdp_state_checkpoint(
     }
     if act == "load_profile" {
         if name.is_empty() { fail psy_types.PsyError.invalid("load_profile requires 'name'") }
+        let .Some(passphrase) = pass_opt else {
+            fail psy_types.PsyError.invalid("passphrase required (pass passphrase arg or set PSYCURSIS_PROFILE_PASSPHRASE)")
+        }
         let payload = c.auth_profiles.load_profile(name, passphrase)?
-        return "{\"ok\":true,\"action\":\"load_profile\",\"name\":\"${psy_domain.escape_json_str(name)}\",\"payload_bytes\":${payload.len()}}"
+        let restored = false
+        if c.cdp_session.is_some() {
+            let cookies_arg = if payload.trim().starts_with("{") {
+                match json_field_raw(payload, "cookies") {
+                    .Some(carr) => carr,
+                    .None => "[]",
+                }
+            } else {
+                payload.clone()
+            }
+            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+            match move sess_opt {
+                .Some(s_val) => {
+                    let s = move s_val
+                    let r = try s.set_cookies(cookies_arg)
+                    put_cdp_session(mut c, move s)
+                    match r {
+                        .Ok(_) => { restored = true },
+                        .Err(e) => fail e,
+                    }
+                },
+                .None => {},
+            }
+        }
+        return "{\"ok\":true,\"action\":\"load_profile\",\"name\":\"${psy_domain.escape_json_str(name)}\",\"payload_bytes\":${payload.len()},\"restored\":$restored}"
     }
     if act == "list_profiles" {
         let profs = c.auth_profiles.list_profiles()
@@ -1141,19 +1167,19 @@ pub fn tool_cdp_a11y_audit(
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let inc_hm = json_bool(args, "include_heatmap", true)
-    let audit_json = "{\"score\":100,\"issue_count\":0,\"issues\":[]}"
-    let mode = "offline"
-    if ensure_cdp_connected(mut c) {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.a11y_audit()
-                put_cdp_session(mut c, move s)
-                match res { .Ok(aj) => { audit_json = aj; mode = "cdp" }, .Err(e) => fail e }
-            },
-            .None => {},
-        }
+    if !ensure_cdp_connected(mut c) {
+        fail psy_types.PsyError.unsupported("no active CDP browser session; connect via pool_init(cdp_url=...) first")
+    }
+    let audit_json = "{}"
+    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+    match move sess_opt {
+        .Some(s_val) => {
+            let s = move s_val
+            let res = try s.a11y_audit()
+            put_cdp_session(mut c, move s)
+            match res { .Ok(aj) => { audit_json = aj }, .Err(e) => fail e }
+        },
+        .None => fail psy_types.PsyError.unsupported("no active CDP browser session; connect via pool_init(cdp_url=...) first"),
     }
     let hm_json = if inc_hm {
         let buckets = c.heatmap.snapshot(64)
@@ -1163,7 +1189,7 @@ pub fn tool_cdp_a11y_audit(
     } else {
         "null"
     }
-    "{\"ok\":true,\"mode\":\"$mode\",\"audit\":$audit_json,\"heatmap\":$hm_json}"
+    "{\"ok\":true,\"mode\":\"cdp\",\"audit\":$audit_json,\"heatmap\":$hm_json}"
 }
 
 pub fn tool_cdp_layout_audit(
@@ -1202,22 +1228,22 @@ pub fn tool_cdp_perf_audit(
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let inc_findings = json_bool(args, "include_findings", false)
-    if ensure_cdp_connected(mut c) {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.perf_audit(inc_findings)
-                put_cdp_session(mut c, move s)
-                match res {
-                    .Ok(pj) => return "{\"ok\":true,\"mode\":\"cdp\",\"perf\":$pj}",
-                    .Err(e) => fail e,
-                }
-            },
-            .None => {},
-        }
+    if !ensure_cdp_connected(mut c) {
+        fail psy_types.PsyError.unsupported("no active CDP browser session; connect via pool_init(cdp_url=...) first")
     }
-    "{\"ok\":true,\"mode\":\"offline\",\"perf\":{\"navigation\":{\"ttfb_ms\":0,\"dom_nodes\":0},\"console_errors\":0,\"network_failures\":0}}"
+    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+    match move sess_opt {
+        .Some(s_val) => {
+            let s = move s_val
+            let res = try s.perf_audit(inc_findings)
+            put_cdp_session(mut c, move s)
+            match res {
+                .Ok(pj) => return "{\"ok\":true,\"mode\":\"cdp\",\"perf\":$pj}",
+                .Err(e) => fail e,
+            }
+        },
+        .None => fail psy_types.PsyError.unsupported("no active CDP browser session; connect via pool_init(cdp_url=...) first"),
+    }
 }
 
 pub fn tool_cdp_windows(

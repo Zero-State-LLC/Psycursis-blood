@@ -134,18 +134,51 @@ test "check_origin_allowed allows loopback by default and honors explicit allowl
     let no_origin = HttpRequest {
         method: "GET", target: "/", path: "/", query: "", headers: [], body: [],
     }
+    let localhost_req = HttpRequest {
+        method: "GET", target: "/", path: "/", query: "",
+        headers: [HttpHeader { name: "Origin", value: "http://localhost" }], body: [],
+    }
     let local_req = HttpRequest {
         method: "GET", target: "/", path: "/", query: "",
         headers: [HttpHeader { name: "Origin", value: "http://127.0.0.1:8790" }], body: [],
     }
+    let ipv6_req = HttpRequest {
+        method: "GET", target: "/", path: "/", query: "",
+        headers: [HttpHeader { name: "Origin", value: "http://[::1]:8790" }], body: [],
+    }
     let evil_req = HttpRequest {
         method: "GET", target: "/", path: "/", query: "",
-        headers: [HttpHeader { name: "Origin", value: "https://evil.example" }], body: [],
+        headers: [HttpHeader { name: "Origin", value: "https://evil.com" }], body: [],
+    }
+    let bypass_localhost_sub = HttpRequest {
+        method: "GET", target: "/", path: "/", query: "",
+        headers: [HttpHeader { name: "Origin", value: "http://localhost.evil.com" }], body: [],
+    }
+    let bypass_ip_sub = HttpRequest {
+        method: "GET", target: "/", path: "/", query: "",
+        headers: [HttpHeader { name: "Origin", value: "http://127.0.0.1.evil.com" }], body: [],
+    }
+    let bypass_userinfo = HttpRequest {
+        method: "GET", target: "/", path: "/", query: "",
+        headers: [HttpHeader { name: "Origin", value: "http://localhost@evil.com" }], body: [],
+    }
+    let bypass_userinfo_rev = HttpRequest {
+        method: "GET", target: "/", path: "/", query: "",
+        headers: [HttpHeader { name: "Origin", value: "http://evil.com@localhost" }], body: [],
     }
     assert check_origin_allowed(no_origin, [])
+    assert check_origin_allowed(localhost_req, [])
     assert check_origin_allowed(local_req, [])
+    assert check_origin_allowed(ipv6_req, [])
     assert !check_origin_allowed(evil_req, [])
-    assert check_origin_allowed(evil_req, ["https://evil.example"])
+    assert !check_origin_allowed(bypass_localhost_sub, [])
+    assert !check_origin_allowed(bypass_ip_sub, [])
+    assert !check_origin_allowed(bypass_userinfo, [])
+    assert !check_origin_allowed(bypass_userinfo_rev, [])
+    assert check_origin_allowed(evil_req, ["https://evil.com"])
+    assert check_origin_allowed(evil_req, ["https://evil.com:443"])
+    assert !check_origin_allowed(evil_req, ["https://evil.com:8443"])
+    assert !check_origin_allowed(bypass_localhost_sub, ["http://localhost"])
 }
 
 test "static file path-traversal guard rejects unsafe paths" {

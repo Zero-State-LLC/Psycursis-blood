@@ -422,6 +422,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     let port = opts.port
     let tok = match opts.auth_token { .Some(t) => t.clone(), .None => "" }
     let cdp_opt = opts.cdp_url.clone()
+    let verify_visual = false
     let pos: Vec<str> = []
     let i: u64 = 1
     while i < opts.sub_args.len() {
@@ -442,6 +443,9 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         } else if a == "--cdp-url" && i + 1 < opts.sub_args.len() {
             cdp_opt = .Some(nv.clone())
             i = i + 2
+        } else if a == "--verify-visual" {
+            verify_visual = true
+            i = i + 1
         } else {
             pos.push(a.clone())
             i = i + 1
@@ -625,8 +629,13 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         return call_daemon_tool(st, "cdp_snapshot", "{\"format\":\"webmcp\",\"include_webmcp\":true}")
     }
     if action == "act" {
-        let cmd_text = std.text.join(pos, " ")
-        return call_daemon_tool(st, "swarm_command", "{\"utterance\":\"${psy_domain.escape_json_str(cmd_text)}\"}")
+        let intent_text = std.text.join(pos, " ")
+        let args_j = if verify_visual {
+            "{\"cursor_id\":\"c1\",\"intent\":\"${psy_domain.escape_json_str(intent_text)}\",\"verify_visual\":true}"
+        } else {
+            "{\"cursor_id\":\"c1\",\"intent\":\"${psy_domain.escape_json_str(intent_text)}\"}"
+        }
+        return call_daemon_tool(st, "cursor_click", args_j)
     }
 
     std.sys.Stdio.eprintln("psycursis do: unknown action '$action'")

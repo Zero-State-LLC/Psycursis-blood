@@ -210,24 +210,72 @@ pub const WEBMCP_BOOTSTRAP_JS: str = r#"(() => {
         contextNames.clear();
       });
     };
+    const list = () => Array.from(tools.values()).map((e) => ({
+      name: e.name,
+      description: e.description,
+      kind: "imperative",
+      inputSchema: cloneSchema(e.inputSchema),
+      hasExecute: typeof e.execute === "function",
+      readOnly: Boolean(e.annotations && e.annotations.readOnlyHint),
+      destructive: Boolean(e.annotations && e.annotations.destructiveHint)
+    }));
+    const get = (name) => tools.get(trunc(name, 160)) || null;
+    const callTool = (name, args) => {
+      const key = trunc(name, 160);
+      const e = tools.get(key);
+      if (!e) return Promise.reject(new Error("WebMCP tool not found: " + key));
+      if (typeof e.execute !== "function") return Promise.reject(new Error("WebMCP tool has no execute handler: " + key));
+      try {
+        return Promise.resolve(e.execute(args == null ? {} : args));
+      } catch (err) {
+        return Promise.reject(err);
+      }
+    };
+    const ensureModelContext = () => {
+      if (typeof navigator === "undefined") return;
+      const mc = navigator.modelContext;
+      if (mc && typeof mc.registerTool === "function") {
+        attach(mc);
+        return;
+      }
+      if (mc && (typeof mc === "object" || typeof mc === "function")) {
+        attach(mc);
+        try {
+          if (typeof mc.registerTool !== "function") mc.registerTool = register;
+          if (typeof mc.unregisterTool !== "function") mc.unregisterTool = unregister;
+          if (typeof mc.listTools !== "function") mc.listTools = list;
+          if (typeof mc.callTool !== "function") mc.callTool = callTool;
+        } catch (_) {}
+        return;
+      }
+      const shim = {
+        registerTool: register,
+        unregisterTool: unregister,
+        listTools: list,
+        callTool
+      };
+      if (wrapped) wrapped.add(shim);
+      try {
+        Object.defineProperty(navigator, "modelContext", {
+          value: shim,
+          configurable: true,
+          writable: true,
+          enumerable: true
+        });
+      } catch (_) {
+        try {
+          navigator.modelContext = shim;
+        } catch (__) {}
+      }
+    };
     window.__psyWebMcp = {
       __installed: true,
       register,
       unregister,
       attach,
-      get: (name) => tools.get(trunc(name, 160)) || null,
-      list: () => Array.from(tools.values()).map((e) => ({
-        name: e.name,
-        description: e.description,
-        kind: "imperative",
-        inputSchema: cloneSchema(e.inputSchema),
-        hasExecute: typeof e.execute === "function",
-        readOnly: Boolean(e.annotations && e.annotations.readOnlyHint),
-        destructive: Boolean(e.annotations && e.annotations.destructiveHint)
-      }))
+      get,
+      list
     };
-    if (typeof navigator !== "undefined" && navigator.modelContext) {
-      attach(navigator.modelContext);
-    }
+    ensureModelContext();
   } catch (_) {}
 })();"#

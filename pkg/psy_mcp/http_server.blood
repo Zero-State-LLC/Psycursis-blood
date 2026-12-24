@@ -65,6 +65,7 @@ priv fn render_overlay_png(coord: psy_coord.Coordinator, width: u64, height: u64
 
 priv fn handle_control_post(
     mut coord: psy_coord.Coordinator,
+    cfg: McpServerConfig,
     path: str,
     body_str: str,
 ) -> psy_net.HttpResponse needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
@@ -112,11 +113,22 @@ priv fn handle_control_post(
     }
     if path == "/control/act" {
         let tool = psy_coord.json_str(body, "tool", psy_coord.json_str(body, "name", "cursor_click"))
-        let args = match psy_coord.json_field_raw(body, "arguments") {
-            .Some(a) => a,
+        let spec = match find_tool_spec(tool) {
+            .Some(s) => s,
+            .None => return psy_net.HttpResponse.error_json(404, "unknown tool: $tool"),
+        }
+        if !tool_in_profile(spec.profile, cfg.tool_profile) {
+            return psy_net.HttpResponse.error_json(403, "forbidden: tool '$tool' is not enabled in profile '${cfg.tool_profile.as_str()}'")
+        }
+        let raw_args = match psy_coord.json_field_raw(body, "arguments") {
+            .Some(a) => psy_coord.normalize_json_obj(a),
             .None => body,
         }
-        let res = try psy_coord.dispatch_tool(mut coord, tool, args)
+        let norm_args = normalize_tool_args(tool, raw_args)
+        if validate_required_args(spec, norm_args) is .Some(msg) {
+            return psy_net.HttpResponse.bad_request(msg)
+        }
+        let res = try psy_coord.dispatch_tool(mut coord, tool, norm_args)
         return match res {
             .Ok(j) => psy_net.HttpResponse.ok_json(j),
             .Err(e) => psy_net.HttpResponse.error_json(400, e.message),
@@ -353,7 +365,12 @@ priv fn handle_http_connection(
     }
 
     if req.method == "GET" && req.path == "/control/webmcp" {
-        let _ = write_resp_quiet(fd, psy_net.HttpResponse.ok_json("{\"tools\":[]}"))
+        let res = try psy_coord.dispatch_tool(mut coord, "cdp_snapshot", "{\"format\":\"webmcp\"}")
+        let resp = match res {
+            .Ok(j) => psy_net.HttpResponse.ok_json(j),
+            .Err(e) => psy_net.HttpResponse.error_json(503, e.message),
+        }
+        let _ = write_resp_quiet(fd, resp)
         return
     }
 
@@ -370,7 +387,7 @@ priv fn handle_http_connection(
 
     if req.method == "POST" && (req.path.starts_with("/control/") || req.path == "/api/smart_act") {
         let body_str = psy_net.bytes_to_str_lossy(req.body.view_of())
-        let resp = handle_control_post(mut coord, req.path, body_str)
+        let resp = handle_control_post(mut coord, cfg, req.path, body_str)
         let _ = write_resp_quiet(fd, resp)
         return
     }

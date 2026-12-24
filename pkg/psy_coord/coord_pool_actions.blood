@@ -505,7 +505,12 @@ pub fn tool_cursor_batch(
             }
         }
         match r {
-            .Ok(ok_json) => results.push(ok_json),
+            .Ok(ok_json) => {
+                if act == "webmcp_call" && json_bool_opt(ok_json, "ok") == .Some(false) {
+                    errors = errors + 1
+                }
+                results.push(ok_json)
+            },
             .Err(err) => {
                 errors = errors + 1
                 results.push("{\"ok\":false,\"error\":\"${psy_domain.escape_json_str(err.message)}\",\"kind\":\"${err.kind.as_str()}\"}")
@@ -547,25 +552,32 @@ pub fn tool_cursor_parallel_drag(
     let caps = capabilities_now(c)
     let chosen_tier = if preferred != "auto" { preferred } else { caps.parallel_drag_mode }
 
-    // Tier 1: live CDP browser drag
+    // Tier 1: live CDP browser parallel drag
+    let cdp_warn: Option<str> = .None
     if c.cdp_session.is_some() && (preferred == "auto" || preferred == "cdp_browser") {
         let sess_opt = std.mem.replace(mut c.cdp_session, .None)
         match move sess_opt {
             .Some(s_val) => {
                 let s = move s_val
                 let res = try {
-                    for i in 0..specs.len() {
-                        let sp = specs[i]
-                        s.drag_xy(sp.from_x, sp.from_y, sp.to_x, sp.to_y, sp.steps, sp.button)?
+                    if c.cdp_mode == "touch" {
+                        s.parallel_drag_touch(specs)?
+                    } else {
+                        s.parallel_drag_pointer(specs)?
                     }
                 }
                 put_cdp_session(mut c, move s)
-                if res is .Ok(_) {
-                    for i in 0..specs.len() {
-                        update_cursor_pos(mut c, specs[i].cursor_id, specs[i].to_x, specs[i].to_y)
-                    }
-                    emit_event(mut c, "parallel_drag", .None, "{\"tier\":\"cdp_browser\",\"mode\":\"cdp_${psy_domain.escape_json_str(c.cdp_mode)}\",\"count\":${specs.len()}}")
-                    return "{\"ok\":true,\"tier\":\"cdp_browser\",\"execution_mode\":\"cdp_${psy_domain.escape_json_str(c.cdp_mode)}\",\"count\":${specs.len()},\"warning\":null}"
+                match res {
+                    .Ok(dispatched) => {
+                        for i in 0..specs.len() {
+                            update_cursor_pos(mut c, specs[i].cursor_id, specs[i].to_x, specs[i].to_y)
+                        }
+                        emit_event(mut c, "parallel_drag", .None, "{\"tier\":\"cdp_browser\",\"mode\":\"cdp_${psy_domain.escape_json_str(c.cdp_mode)}\",\"count\":$dispatched}")
+                        return "{\"ok\":true,\"tier\":\"cdp_browser\",\"execution_mode\":\"cdp_${psy_domain.escape_json_str(c.cdp_mode)}\",\"count\":$dispatched,\"warning\":null}"
+                    },
+                    .Err(e) => {
+                        cdp_warn = .Some(e.message)
+                    },
                 }
             },
             .None => {},
@@ -577,10 +589,6 @@ pub fn tool_cursor_parallel_drag(
     for i in 0..specs.len() {
         update_cursor_pos(mut c, specs[i].cursor_id, specs[i].to_x, specs[i].to_y)
     }
-    let warn_json = match mr.warning {
-        .Some(w) => "\"${psy_domain.escape_json_str(w)}\"",
-        .None => "null",
-    }
     let honest_mode = if mr.mode == "x11_mpx" {
         "x11_mpx"
     } else if c.mpx_backend.is_available() && (preferred == "auto" || preferred == "linux_mpx") {
@@ -589,6 +597,21 @@ pub fn tool_cursor_parallel_drag(
         "os_multitouch"
     } else {
         "serialized_fallback"
+    }
+    let warn_opt: Option<str> = match cdp_warn {
+        .Some(cw) => .Some(cw),
+        .None => match mr.warning {
+            .Some(mw) => .Some(mw),
+            .None => if honest_mode == "serialized_fallback" {
+                .Some("serialized_fallback: no live parallel drag backend available")
+            } else {
+                .None
+            },
+        },
+    }
+    let warn_json = match warn_opt {
+        .Some(w) => "\"${psy_domain.escape_json_str(w)}\"",
+        .None => "null",
     }
     emit_event(mut c, "parallel_drag", .None, "{\"tier\":\"$chosen_tier\",\"mode\":\"$honest_mode\",\"count\":${specs.len()}}")
     "{\"ok\":${mr.ok},\"tier\":\"$honest_mode\",\"execution_mode\":\"$honest_mode\",\"requested_tier\":\"${psy_domain.escape_json_str(preferred)}\",\"count\":${specs.len()},\"warning\":$warn_json,\"detail\":${mr.detail_json}}"

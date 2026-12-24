@@ -16,16 +16,33 @@ pub fn SecurityPolicy.default() -> SecurityPolicy {
     SecurityPolicy {}
 }
 
-/// Extract lowercased URL scheme (before `://`), or empty string if absent.
-pub fn extract_url_scheme(url: str) -> str {
-    let s = url.trim()
-    let idx = s.find("://") catch {
-        NotFound => {
-            let cidx = s.find(":") catch { NotFound => return "" }
-            return ascii_lower(s[0..cidx].clone())
+fn trim_ctl_ws(s: str) -> str {
+    let start: u64 = 0
+    let end = s.len()
+    while start < end {
+        let b = s.byte(start)
+        if b <= 32 || b == 127 {
+            start += 1
+        } else {
+            break
         }
     }
-    ascii_lower(s[0..idx].clone())
+    while end > start {
+        let b = s.byte(end - 1)
+        if b <= 32 || b == 127 {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    s[start..end].clone()
+}
+
+/// Extract lowercased URL scheme (before the first `:`), or empty string if absent.
+pub fn extract_url_scheme(url: str) -> str {
+    let s = trim_ctl_ws(url)
+    let cidx = s.find(":") catch { NotFound => return "" }
+    ascii_lower(s[0..cidx].clone())
 }
 
 fn url_authority_slice(url: str) -> str {
@@ -103,21 +120,29 @@ pub fn is_local_host(host: str) -> bool {
 }
 
 /// Return true if `url` matches the configured host allowlist (exact or subdomain).
+/// Unconditionally rejects `javascript:` and `file:` schemes, allows exact `about:blank`,
+/// and when `allowed_hosts` is non-empty requires `http://` or `https://` with an allowed host.
 pub fn is_url_allowed(url: str, allowed_hosts: [str]) -> bool {
+    let cleaned = trim_ctl_ws(url)
+    let scheme = extract_url_scheme(cleaned)
+    if scheme == "javascript" || scheme == "file" {
+        return false
+    }
+    if cleaned == "about:blank" {
+        return true
+    }
     if allowed_hosts.len() == 0 {
         return true
     }
-    let trimmed = url.trim()
-    if trimmed.is_empty()
-        || trimmed.starts_with("about:")
-        || trimmed.starts_with("data:")
-        || trimmed.starts_with("#")
-    {
-        return true
+    if scheme != "http" && scheme != "https" {
+        return false
     }
-    let host = extract_url_host(trimmed)
+    if !cleaned.contains("://") {
+        return false
+    }
+    let host = extract_url_host(cleaned)
     if host.is_empty() {
-        return true
+        return false
     }
     for i in 0..allowed_hosts.len() {
         let e = ascii_lower(allowed_hosts[i].trim())

@@ -143,12 +143,14 @@ pub linear struct CdpSession {
 }
 
 /// Connect to a CDP target's WebSocket debugger URL.
+/// Performs best-effort domain enables (`Page`, `Runtime`, `Network`) and registers
+/// `psy_domain.WEBMCP_BOOTSTRAP_JS` for new documents, recording any unexpected errors.
 pub fn CdpSession.connect(
     ws_url: str,
     target_id: str,
-) -> CdpSession needs { std.sys.Net, std.sys.Dns, std.sys.Random } fails { psy_types.PsyError } {
+) -> CdpSession needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let ws = WsClient.connect(ws_url, DEFAULT_WS_MAX_FRAME_BYTES)?
-    CdpSession {
+    let sess = CdpSession {
         ws,
         next_id: 1,
         session_id: .None,
@@ -159,6 +161,32 @@ pub fn CdpSession.connect(
         fault_patterns: [],
         overlay_visible: true,
     }
+    let _ = sess.send_command("Page.enable", "{}") catch {
+        err => {
+            record_cdp_error(mut sess, "connect Page.enable", err)
+            "{}"
+        }
+    }
+    let _ = sess.send_command("Runtime.enable", "{}") catch {
+        err => {
+            record_cdp_error(mut sess, "connect Runtime.enable", err)
+            "{}"
+        }
+    }
+    let _ = sess.send_command("Network.enable", "{}") catch {
+        err => {
+            record_cdp_error(mut sess, "connect Network.enable", err)
+            "{}"
+        }
+    }
+    let esc_boot = psy_domain.escape_json_str(psy_domain.WEBMCP_BOOTSTRAP_JS)
+    let _ = sess.send_command("Page.addScriptToEvaluateOnNewDocument", "{\"source\":\"$esc_boot\"}") catch {
+        err => {
+            record_cdp_error(mut sess, "connect Page.addScriptToEvaluateOnNewDocument", err)
+            "{}"
+        }
+    }
+    sess
 }
 
 /// Record a non-fatal CDP error message in the bounded `console_errors` ring.
@@ -408,11 +436,12 @@ pub fn CdpSession.snapshot_webmcp(
     mut s: CdpSession,
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let _ = s.evaluate_js(psy_domain.WEBMCP_BOOTSTRAP_JS, false)?
-    let js = "(() => { const tools = []; const mc = window.__psyWebMcp; if (mc && mc.tools) { for (const [name, t] of Object.entries(mc.tools)) { tools.push({ name, description: t.description || '', kind: 'imperative', annotations: t.annotations || {}, input_schema_json: JSON.stringify(t.inputSchema || {}) }); } } if (navigator.modelContext && typeof navigator.modelContext.getTools === 'function') { try { for (const t of navigator.modelContext.getTools()) { if (t && t.name) tools.push({ name: t.name, description: t.description || '', kind: 'imperative', annotations: t.annotations || {}, input_schema_json: JSON.stringify(t.inputSchema || {}) }); } } catch (_) {} } for (const f of document.querySelectorAll('form[toolname]')) { const name = f.getAttribute('toolname') || ''; if (!name) continue; tools.push({ name, description: f.getAttribute('tooldescription') || '', kind: 'declarative', annotations: {}, input_schema_json: '{}' }); } return JSON.stringify(tools); })()"
-    s.evaluate_js(js, false)?
+    let js = "(async () => { const tools = []; const seen = new Set(); const pushTool = (t, kind) => { if (!t || !t.name) return; const name = String(t.name).trim(); if (!name || seen.has(name)) return; seen.add(name); const ann = (t.annotations && typeof t.annotations === 'object') ? t.annotations : { readOnlyHint: Boolean(t.readOnly), destructiveHint: Boolean(t.destructive) }; tools.push({ name, description: String(t.description || ''), kind: kind || t.kind || 'imperative', annotations: ann, input_schema_json: JSON.stringify(t.inputSchema || t.parameters || {}) }); }; const bridge = window.__psyWebMcp; if (bridge && typeof bridge.list === 'function') { for (const t of (bridge.list() || [])) pushTool(t, 'imperative'); } const mc = (typeof navigator !== 'undefined') ? navigator.modelContext : null; if (mc && typeof mc.listTools === 'function') { try { const listed = await mc.listTools(); if (Array.isArray(listed)) { for (const t of listed) pushTool(t, 'imperative'); } } catch (e) { console.warn('webmcp listTools failed', e); } } for (const f of document.querySelectorAll('form[toolname]')) { const name = (f.getAttribute('toolname') || '').trim(); if (!name || seen.has(name)) continue; seen.add(name); tools.push({ name, description: f.getAttribute('tooldescription') || '', kind: 'declarative', annotations: {}, input_schema_json: '{}' }); } return JSON.stringify(tools); })()"
+    s.evaluate_js(js, true)?
 }
 
-/// Invoke a WebMCP tool registered in the page via `navigator.modelContext` or declarative form.
+/// Invoke a WebMCP tool registered in the page via `window.__psyWebMcp.get(name)`,
+/// `navigator.modelContext.callTool(name, args)`, or declarative `<form toolname="...">`.
 pub fn CdpSession.call_webmcp_tool(
     mut s: CdpSession,
     tool_name: str,
@@ -421,7 +450,7 @@ pub fn CdpSession.call_webmcp_tool(
     let esc_name = psy_domain.escape_json_str(tool_name)
     let a_lit = if args_json.trim().is_empty() { "{}" } else { args_json.trim() }
     let esc_args = psy_domain.escape_json_str(a_lit)
-    let js = "(async () => { try { const name = \"$esc_name\"; const args = JSON.parse(\"$esc_args\"); const mc = window.__psyWebMcp; if (mc && mc.tools && mc.tools[name] && typeof mc.tools[name].execute === 'function') { const out = await mc.tools[name].execute(args); return JSON.stringify({ ok: true, result: out }); } const form = document.querySelector('form[toolname=\"' + name.replace(/\"/g, '') + '\"]'); if (form) { for (const [k, v] of Object.entries(args || {})) { const inp = form.querySelector('[name=\"' + k.replace(/\"/g, '') + '\"]'); if (inp) inp.value = String(v); } form.requestSubmit ? form.requestSubmit() : form.submit(); return JSON.stringify({ ok: true, result: 'form_submitted' }); } return JSON.stringify({ ok: false, error: 'tool_not_found' }); } catch (e) { return JSON.stringify({ ok: false, error: String(e) }); } })()"
+    let js = "(async () => { try { const name = \"$esc_name\"; const args = JSON.parse(\"$esc_args\"); const bridge = window.__psyWebMcp; if (bridge && typeof bridge.get === 'function') { const t = bridge.get(name); if (t && typeof t.execute === 'function') { const out = await t.execute(args); return JSON.stringify({ ok: true, tool: name, result: out }); } } const mc = (typeof navigator !== 'undefined') ? navigator.modelContext : null; if (mc && typeof mc.callTool === 'function') { const out = await mc.callTool(name, args); return JSON.stringify({ ok: true, tool: name, result: out }); } const form = Array.from(document.querySelectorAll('form[toolname]')).find(f => f.getAttribute('toolname') === name); if (form) { for (const [k, v] of Object.entries(args || {})) { const inp = Array.from(form.querySelectorAll('[name]')).find(el => el.getAttribute('name') === k); if (inp) inp.value = String(v); } if (typeof form.requestSubmit === 'function') { form.requestSubmit(); } else { form.submit(); } return JSON.stringify({ ok: true, tool: name, result: 'form_submitted' }); } return JSON.stringify({ ok: false, error: 'tool_not_found' }); } catch (e) { return JSON.stringify({ ok: false, error: String(e) }); } })()"
     s.evaluate_js(js, true)?
 }
 
@@ -483,6 +512,95 @@ pub fn CdpSession.drag_xy(
         let _ = s.send_command("Input.dispatchMouseEvent", "{\"type\":\"mouseMoved\",\"x\":$x,\"y\":$y,\"button\":\"$btn\",\"buttons\":1}")?
     }
     let _ = s.send_command("Input.dispatchMouseEvent", "{\"type\":\"mouseReleased\",\"x\":$to_x,\"y\":$to_y,\"button\":\"$btn\",\"clickCount\":1}")?
+}
+
+/// Dispatch true simultaneous parallel drags via interleaved `PointerEvent`
+/// (`pointerdown`/`pointermove`/`pointerup`) frames inside one async `Runtime.evaluate`,
+/// assigning a distinct `pointerId = 101 + idx` to each drag.
+pub fn CdpSession.parallel_drag_pointer(
+    mut s: CdpSession,
+    drags: Vec<psy_types.DragSpec>,
+) -> u64 needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    if drags.is_empty() {
+        return 0
+    }
+    let parts: Vec<str> = []
+    let max_steps: u64 = 1
+    let max_dur: u64 = 0
+    for i in 0..drags.len() {
+        let d = drags[i]
+        let steps = if d.steps == 0 { 1 } else { d.steps }
+        if steps > max_steps { max_steps = steps }
+        if d.duration_ms > max_dur { max_dur = d.duration_ms }
+        let btn_code: u64 = if d.button == "right" {
+            2
+        } else if d.button == "middle" {
+            1
+        } else {
+            0
+        }
+        let buttons_mask: u64 = if d.button == "right" {
+            2
+        } else if d.button == "middle" {
+            4
+        } else {
+            1
+        }
+        let ptr_id = 101 + i
+        parts.push("{\"id\":$ptr_id,\"fx\":${d.from_x},\"fy\":${d.from_y},\"tx\":${d.to_x},\"ty\":${d.to_y},\"steps\":$steps,\"btn\":$btn_code,\"buttons\":$buttons_mask}")
+    }
+    let drags_json = "[${std.text.join(parts, ",")}]"
+    let step_delay_ms = if max_dur > 0 && max_steps > 0 { max_dur / max_steps } else { 0 }
+    let esc_drags = psy_domain.escape_json_str(drags_json)
+    let js = "(async () => { const drags = JSON.parse(\"$esc_drags\"); const maxSteps = $max_steps; const delayMs = $step_delay_ms; const emit = (type, d, x, y, buttons) => { const target = document.elementFromPoint(x, y) || d.target || document.body || document.documentElement; if (!target) return null; const ev = new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: d.id, pointerType: 'mouse', isPrimary: d.id === 101, clientX: x, clientY: y, button: type === 'pointermove' ? -1 : d.btn, buttons }); target.dispatchEvent(ev); return target; }; for (const d of drags) { emit('pointermove', d, d.fx, d.fy, 0); d.target = emit('pointerdown', d, d.fx, d.fy, d.buttons); } for (let step = 1; step <= maxSteps; step++) { for (const d of drags) { if (step <= d.steps) { const t = step / d.steps; const x = d.fx + (d.tx - d.fx) * t; const y = d.fy + (d.ty - d.fy) * t; emit('pointermove', d, x, y, d.buttons); } } if (delayMs > 0 && step < maxSteps) { await new Promise(r => setTimeout(r, delayMs)); } } for (const d of drags) { emit('pointerup', d, d.tx, d.ty, 0); } return drags.length; })()"
+    let _ = s.evaluate_js(js, true)?
+    drags.len()
+}
+
+/// Dispatch true simultaneous parallel drags via CDP `Input.dispatchTouchEvent`,
+/// packing all active `touchPoints` with distinct `id: idx` into each
+/// `touchStart`/`touchMove`/`touchEnd` frame.
+pub fn CdpSession.parallel_drag_touch(
+    mut s: CdpSession,
+    drags: Vec<psy_types.DragSpec>,
+) -> u64 needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    if drags.is_empty() {
+        return 0
+    }
+    let max_steps: u64 = 1
+    let max_dur: u64 = 0
+    for i in 0..drags.len() {
+        let d = drags[i]
+        let steps = if d.steps == 0 { 1 } else { d.steps }
+        if steps > max_steps { max_steps = steps }
+        if d.duration_ms > max_dur { max_dur = d.duration_ms }
+    }
+    let start_pts: Vec<str> = []
+    for i in 0..drags.len() {
+        let d = drags[i]
+        start_pts.push("{\"x\":${d.from_x},\"y\":${d.from_y},\"id\":$i,\"radiusX\":1,\"radiusY\":1,\"force\":1}")
+    }
+    let _ = s.send_command("Input.dispatchTouchEvent", "{\"type\":\"touchStart\",\"touchPoints\":[${std.text.join(start_pts, ",")}]}")?
+
+    let step_delay_ms = if max_dur > 0 && max_steps > 0 { max_dur / max_steps } else { 0 }
+    for step in 1..(max_steps + 1) {
+        let move_pts: Vec<str> = []
+        for i in 0..drags.len() {
+            let d = drags[i]
+            let steps = if d.steps == 0 { 1 } else { d.steps }
+            let t = if step >= steps { 1.0 } else { step.to_f64() / steps.to_f64() }
+            let x = d.from_x + (d.to_x - d.from_x) * t
+            let y = d.from_y + (d.to_y - d.from_y) * t
+            move_pts.push("{\"x\":$x,\"y\":$y,\"id\":$i,\"radiusX\":1,\"radiusY\":1,\"force\":1}")
+        }
+        let _ = s.send_command("Input.dispatchTouchEvent", "{\"type\":\"touchMove\",\"touchPoints\":[${std.text.join(move_pts, ",")}]}")?
+        if step_delay_ms > 0 && step < max_steps {
+            std.sys.Clock.sleep(std.time.Duration { ns: (step_delay_ms * 1_000_000).to_i64() })
+        }
+    }
+
+    let _ = s.send_command("Input.dispatchTouchEvent", "{\"type\":\"touchEnd\",\"touchPoints\":[]}")?
+    drags.len()
 }
 
 fn selector_for_target(target: str) -> str {
@@ -874,7 +992,7 @@ pub fn CdpPool.open_tab_for_cursor(
 pub fn CdpPool.connect_target(
     p: CdpPool,
     target_id: str,
-) -> CdpSession needs { std.sys.Net, std.sys.Dns, std.sys.Random } fails { psy_types.PsyError } {
+) -> CdpSession needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     for i in 0..p.targets.len() {
         let t = p.targets[i]
         if t.id == target_id && !t.ws_url.is_empty() {

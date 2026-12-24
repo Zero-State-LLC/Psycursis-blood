@@ -22,6 +22,24 @@ test "policy url allowlist and ssrf fleet guard" {
     assert !is_url_allowed("https://evil.com/a", hosts)
     assert is_url_allowed("about:blank", hosts)
 
+    let single = ["example.com"]
+    assert is_url_allowed("https://example.com/ok", single)
+    assert is_url_allowed("about:blank", single)
+    assert !is_url_allowed("file:///etc/passwd", single)
+    assert !is_url_allowed("javascript:alert(1)", single)
+    assert !is_url_allowed("JavaScript:alert(1)", single)
+    assert !is_url_allowed("\u{0001}  \tJavaScript:alert(1)", single)
+    assert !is_url_allowed("javascript:alert('https://example.com')", single)
+    assert !is_url_allowed("data:text/html,<script>1</script>", single)
+    assert !is_url_allowed("ftp://example.com/x", single)
+    assert !is_url_allowed("https:///nohost", single)
+    assert !is_url_allowed("about:settings", single)
+    let empty_hosts: [str] = []
+    assert !is_url_allowed("file:///etc/passwd", empty_hosts)
+    assert !is_url_allowed("javascript:alert(1)", empty_hosts)
+    assert !is_url_allowed("JavaScript:alert(1)", empty_hosts)
+    assert is_url_allowed("about:blank", empty_hosts)
+
     let pol = SecurityPolicy.default()
     assert validate_fleet_url("https://worker.example.com/", pol, true)? == "https://worker.example.com"
     assert validate_fleet_url("http://127.0.0.1:8787", pol, true)? == "http://127.0.0.1:8787"

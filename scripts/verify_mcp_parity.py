@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
-import sys
 import time
 import urllib.error
 import urllib.request
@@ -32,7 +31,6 @@ def stdio_exchange(bin_path: str, profile: str, calls: list[dict]) -> tuple[list
     for line in out.splitlines():
         if not line.strip():
             continue
-        # Clean NDJSON framing: EVERY non-empty stdout line must be valid JSON-RPC 2.0
         obj = json.loads(line)
         assert obj.get("jsonrpc") == "2.0", f"invalid jsonrpc frame: {obj}"
         responses.append(obj)
@@ -62,10 +60,8 @@ def test_stdio_profiles(bin_path: str) -> None:
             got_names = sorted(t["name"] for t in tools)
             want_names = ref["profiles"][profile]
             assert got_names == want_names, f"profile {profile} name mismatch:\n  missing={set(want_names)-set(got_names)}\n  extra={set(got_names)-set(want_names)}"
-        resources = by_id[3]["result"]["resources"]
-        assert len(resources) == EXPECTED_RESOURCES, f"got {len(resources)} resources, want {EXPECTED_RESOURCES}"
-        prompts = by_id[4]["result"]["prompts"]
-        assert len(prompts) == EXPECTED_PROMPTS, f"got {len(prompts)} prompts, want {EXPECTED_PROMPTS}"
+        assert len(by_id[3]["result"]["resources"]) == EXPECTED_RESOURCES
+        assert len(by_id[4]["result"]["prompts"]) == EXPECTED_PROMPTS
     print("ok: stdio profiles (15/35/47/75), annotations, 14 resources, 5 prompts, exact v8.6.0 parity")
 
 
@@ -88,15 +84,15 @@ def test_stdio_tool_execution(bin_path: str) -> None:
     resps, _ = stdio_exchange(bin_path, "full", calls)
     by_id = {r["id"]: r for r in resps}
     assert not by_id[2]["result"].get("isError"), by_id[2]
-    # Lease conflict must deny beta acting on alpha's leased cursor c1
     assert by_id[5]["result"].get("isError") is True, f"expected lease denial for beta: {by_id[5]}"
     assert not by_id[6]["result"].get("isError"), by_id[6]
-    # Honest fallback warning when mock has no true parallel drag tier
     assert not by_id[10]["result"].get("isError"), by_id[10]
+    drag_payload = json.loads(by_id[10]["result"]["content"][0]["text"])
+    assert drag_payload.get("warning"), f"expected honest serialized_fallback warning offline: {drag_payload}"
     assert "psycursis://status" in json.dumps(by_id[11]["result"])
     assert "verify blood" in json.dumps(by_id[12]["result"])
     assert not by_id[13]["result"].get("isError"), by_id[13]
-    print("ok: stdio execution, lease enforcement, DAG, trajectory, resource read, prompt get")
+    print("ok: stdio execution, lease enforcement, DAG, trajectory, honest fallback warning, resource read, prompt get")
 
 
 def http_req(url: str, method: str = "GET", headers: dict | None = None, body: bytes | None = None):
@@ -107,6 +103,17 @@ def http_req(url: str, method: str = "GET", headers: dict | None = None, body: b
             return resp.status, dict(resp.headers.items()), resp.read()
     except urllib.error.HTTPError as e:
         return e.code, dict(e.headers.items()), e.read()
+
+
+def wait_health(base: str) -> None:
+    for _ in range(50):
+        try:
+            code, _, _ = http_req(f"{base}/health")
+            if code == 200:
+                return
+        except Exception:
+            time.sleep(0.1)
+    raise AssertionError("HTTP server failed to start")
 
 
 def test_http_transport(bin_path: str) -> None:
@@ -120,74 +127,81 @@ def test_http_transport(bin_path: str) -> None:
     )
     base = f"http://127.0.0.1:{port}"
     try:
-        for _ in range(50):
-            try:
-                code, _, data = http_req(f"{base}/health")
-                if code == 200:
-                    break
-            except Exception:
-                time.sleep(0.1)
-        else:
-            raise AssertionError("HTTP server failed to start")
-
-        # 1. /health is public liveness
+        wait_health(base)
         code, _, data = http_req(f"{base}/health")
         assert code == 200 and b"ok" in data.lower()
 
-        # 2. Protected routes return 401 without Bearer token
-        for route in ("/metrics", "/watch", "/control/telemetry"):
+        # Protected routes return 401 without Bearer or with ?token=
+        for route in ("/metrics", "/watch", "/control/telemetry", "/events", "/events/recent"):
             code, _, _ = http_req(f"{base}{route}")
             assert code == 401, f"{route} without auth returned {code}"
+            code, _, _ = http_req(f"{base}{route}?token={token}")
+            assert code == 401, f"{route} with ?token= returned {code}"
 
         auth = {"Authorization": f"Bearer {token}"}
 
-        # 3. /watch has zero unsafe DOM sinks
+        # Origin bypass defense
+        for bad_origin in ("http://localhost.evil.com", "http://127.0.0.1.evil.com", "https://evil.com"):
+            code, _, _ = http_req(f"{base}/metrics", headers={**auth, "Origin": bad_origin})
+            assert code == 403, f"Origin {bad_origin} returned {code}, expected 403"
+
+        # /watch zero unsafe DOM sinks
         code, _, watch_html = http_req(f"{base}/watch", headers=auth)
         assert code == 200
         text = watch_html.decode("utf-8")
         for bad in (".innerHTML", ".outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
             assert bad not in text, f"/watch contains unsafe sink {bad}"
 
-        # 4. /metrics returns Prometheus exposition
         code, _, metrics = http_req(f"{base}/metrics", headers=auth)
         assert code == 200 and b"psycursis_" in metrics
 
-        # 5. Streamable HTTP MCP initialize -> Mcp-Session-Id -> tools/list -> DELETE /mcp
         init_body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}).encode()
         code, hdrs, data = http_req(
-            f"{base}/mcp",
-            method="POST",
+            f"{base}/mcp", method="POST",
             headers={**auth, "Content-Type": "application/json", "Mcp-Protocol-Version": "2025-11-25"},
             body=init_body,
         )
         assert code == 200, f"POST /mcp init got {code}: {data}"
-        hdrs_lower = {k.lower(): v for k, v in hdrs.items()}
-        sid = hdrs_lower.get("mcp-session-id")
+        sid = {k.lower(): v for k, v in hdrs.items()}.get("mcp-session-id")
         assert sid, f"missing Mcp-Session-Id header: {hdrs}"
 
         list_body = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).encode()
-        code, _, data = http_req(
-            f"{base}/mcp",
-            method="POST",
-            headers={**auth, "Content-Type": "application/json", "Mcp-Session-Id": sid},
-            body=list_body,
-        )
-        assert code == 200
-        assert len(json.loads(data)["result"]["tools"]) == 75
+        code, _, data = http_req(f"{base}/mcp", method="POST", headers={**auth, "Content-Type": "application/json", "Mcp-Session-Id": sid}, body=list_body)
+        assert code == 200 and len(json.loads(data)["result"]["tools"]) == 75
 
         code, _, _ = http_req(f"{base}/mcp", method="DELETE", headers={**auth, "Mcp-Session-Id": sid})
         assert code in (200, 204), f"DELETE /mcp got {code}"
-
-        # 6. /events/recent and /events?format=ag-ui
         code, _, _ = http_req(f"{base}/events/recent", headers=auth)
         assert code == 200
-        print("ok: HTTP transport, /health, 401 Bearer guard, /watch 0-innerHTML, /metrics, Mcp-Session-Id + DELETE /mcp")
     finally:
         proc.terminate()
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+    # Verify POST /control/act enforces --tool-profile core
+    port2 = 18792
+    proc2 = subprocess.Popen(
+        [bin_path, "--backend", "mock", "--tool-profile", "core", "--transport", "http", "--host", "127.0.0.1", "--port", str(port2), "--auth-token", token],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    base2 = f"http://127.0.0.1:{port2}"
+    try:
+        wait_health(base2)
+        code, _, data = http_req(
+            f"{base2}/control/act", method="POST",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            body=json.dumps({"tool": "policy_set", "arguments": {"block_destructive": False}}).encode(),
+        )
+        assert code == 403, f"POST /control/act bypassed --tool-profile core: got {code} {data}"
+    finally:
+        proc2.terminate()
+        try:
+            proc2.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc2.kill()
+    print("ok: HTTP transport, /health, 401 Bearer & ?token=, 403 Origin bypass guard, 403 /control/act profile guard, /watch 0-innerHTML, /metrics, Mcp-Session-Id + DELETE /mcp")
 
 
 def main() -> None:

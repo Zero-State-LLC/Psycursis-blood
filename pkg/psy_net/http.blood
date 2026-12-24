@@ -667,24 +667,46 @@ pub fn check_bearer_auth(req: HttpRequest, expected_token: Option<str>) -> bool 
 /// Requests without an `Origin` header (non-browser CLI/MCP clients) are allowed.
 pub fn check_origin_allowed(req: HttpRequest, allowed_origins: Vec<str>) -> bool {
     let origin = match req.header("origin") {
-        .Some(o) => psy_domain.ascii_lower(o.trim()),
+        .Some(o) => o.trim(),
         .None => return true,
     }
     if origin.is_empty() {
         return true
     }
-    if allowed_origins.is_empty() {
-        // Default: allow loopback origins only.
-        return origin.starts_with("http://127.0.0.1")
-            || origin.starts_with("https://127.0.0.1")
-            || origin.starts_with("http://localhost")
-            || origin.starts_with("https://localhost")
-            || origin.starts_with("http://[::1]")
-            || origin.starts_with("https://[::1]")
+    // Origins must not contain userinfo (`@`).
+    if origin.contains("@") {
+        return false
     }
+    let parsed_origin = parse_url(origin) catch {
+        psy_types.PsyError { .. } => return false,
+    }
+    if parsed_origin.scheme != "http" && parsed_origin.scheme != "https" {
+        return false
+    }
+    let origin_host = psy_domain.ascii_lower(parsed_origin.host)
+    if allowed_origins.is_empty() {
+        // Default: allow loopback origins only (strict parsed host comparison).
+        return origin_host == "localhost"
+            || origin_host == "127.0.0.1"
+            || origin_host == "::1"
+    }
+    let origin_lower = psy_domain.ascii_lower(origin)
     for i in 0..allowed_origins.len() {
-        let pat = psy_domain.ascii_lower(allowed_origins[i].trim())
-        if pat == "*" || pat == origin {
+        let pat_raw = allowed_origins[i].trim()
+        let pat_lower = psy_domain.ascii_lower(pat_raw)
+        if pat_lower == "*" || pat_lower == origin_lower {
+            return true
+        }
+        if pat_raw.contains("@") {
+            continue
+        }
+        let parsed_pat = parse_url(pat_raw) catch {
+            psy_types.PsyError { .. } => continue,
+        }
+        if parsed_pat.scheme == parsed_origin.scheme
+            && psy_domain.ascii_lower(parsed_pat.host) == origin_host
+            && parsed_pat.port == parsed_origin.port
+        {
             return true
         }
     }

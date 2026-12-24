@@ -207,3 +207,94 @@ test "trajectory, boids physics, native status, and overlay frame" {
         }?
     }
 }
+
+test "offline CDP audits and screenshot fail honestly with Unsupported" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_cdp_unsup_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let ss = try dispatch_tool(mut c, "cdp_screenshot", "{}")
+            match ss {
+                .Ok(_) => assert false,
+                .Err(e) => assert e.kind == .Unsupported,
+            }
+            let a11y = try dispatch_tool(mut c, "cdp_a11y_audit", "{}")
+            match a11y {
+                .Ok(_) => assert false,
+                .Err(e) => assert e.kind == .Unsupported,
+            }
+            let perf = try dispatch_tool(mut c, "cdp_perf_audit", "{}")
+            match perf {
+                .Ok(_) => assert false,
+                .Err(e) => assert e.kind == .Unsupported,
+            }
+            c.close()
+        }?
+    }
+}
+
+test "cdp_state_checkpoint save_profile without passphrase fails with InvalidInput" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_ckpt_pass_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let res = try dispatch_tool(mut c, "cdp_state_checkpoint", r#"{"action":"save_profile","name":"acct1"}"#)
+            match res {
+                .Ok(_) => assert false,
+                .Err(e) => assert e.kind == .InvalidInput,
+            }
+            c.close()
+        }?
+    }
+}
+
+test "cursor_batch reports ok:false and errors:1 on failing webmcp_call" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_batch_wm_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let _ = dispatch_tool(mut c, "pool_init", r#"{"count":2}"#)?
+                let _ = dispatch_tool(mut c, "policy_set", r#"{"block_destructive":true}"#)?
+                let out = dispatch_tool(mut c, "cursor_batch", r#"{"actions":[{"action":"webmcp_call","tool_name":"delete_account"}]}"#)?
+                assert out.contains("\"ok\":false")
+                assert out.contains("\"errors\":1")
+            }
+            c.close()
+            r?
+        }?
+    }
+}
+
+test "reflex_manage and playbook_manage run execute stored steps" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_run_steps_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let _ = dispatch_tool(mut c, "pool_init", r#"{"count":2}"#)?
+
+                let _ = dispatch_tool(mut c, "reflex_manage", r#"{"action":"compile","name":"mv_stat","steps":[{"action":"move","x":123,"y":456},{"action":"pool_status"}]}"#)?
+                let r_out = dispatch_tool(mut c, "reflex_manage", r#"{"action":"run","name":"mv_stat"}"#)?
+                assert r_out.contains("\"ok\":true")
+                assert r_out.contains("\"executed_steps\":2")
+                assert r_out.contains("\"errors\":0")
+                assert r_out.contains("123")
+
+                let st_after_r = dispatch_tool(mut c, "pool_status", "{}")?
+                assert st_after_r.contains("123")
+                assert st_after_r.contains("456")
+
+                let _ = dispatch_tool(mut c, "playbook_manage", r#"{"action":"save","name":"nav_mv","steps":[{"tool":"cdp_navigate","url":"https://example.com/{page}"},{"tool":"cursor_move","cursor_id":"c1","x":77,"y":88},{"tool":"pool_status"}]}"#)?
+                let p_out = dispatch_tool(mut c, "playbook_manage", r#"{"action":"run","name":"nav_mv","params":{"page":"hello"}}"#)?
+                assert p_out.contains("\"ok\":true")
+                assert p_out.contains("\"executed_steps\":3")
+                assert p_out.contains("\"errors\":0")
+                assert p_out.contains("https://example.com/hello")
+                assert p_out.contains("77")
+
+                let st_after_p = dispatch_tool(mut c, "pool_status", "{}")?
+                assert st_after_p.contains("77")
+                assert st_after_p.contains("88")
+            }
+            c.close()
+            r?
+        }?
+    }
+}

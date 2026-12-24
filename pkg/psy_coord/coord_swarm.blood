@@ -237,13 +237,29 @@ pub fn tool_swarm_relay(
 pub fn tool_qa_race_test(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Clock } {
+) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
     let scenario = json_str(args, "scenario", "simultaneous_click")
     let targets = json_raw_array(args, "targets")
     let iters = json_u64(args, "iterations", 1)
     let cap_iters = if iters == 0 { 1 } else if iters > 20 { 20 } else { iters }
     let dispatches: u64 = 0
     let errors: u64 = 0
+    let anomalies: Vec<str> = []
+    let use_cdp = c.cdp_session.is_some()
+    let console_before: u64 = 0
+    let net_before: u64 = 0
+    if use_cdp {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                console_before = s.console_errors.len()
+                net_before = s.network_failures.len()
+                put_cdp_session(mut c, move s)
+            },
+            .None => { use_cdp = false },
+        }
+    }
     for _ in 0..cap_iters {
         for ti in 0..targets.len() {
             let tj = targets[ti]
@@ -252,12 +268,71 @@ pub fn tool_qa_race_test(
             let target = parse_target_override(c, tj)
             let x = json_f64(tj, "x", 0.0)
             let y = json_f64(tj, "y", 0.0)
-            let _ = c.mock_backend.click(slot, target, .Some(x), .Some(y), "left", 1, .None, "race")
+            let button = json_str(tj, "button", "left")
+            let sel_opt: Option<str> = match json_str_opt(tj, "ref") {
+                .Some(r) => if r.trim().is_empty() { json_str_opt(tj, "selector") } else { .Some(r) },
+                .None => json_str_opt(tj, "selector"),
+            }
+            if use_cdp && c.cdp_session.is_some() {
+                let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+                match move sess_opt {
+                    .Some(s_val) => {
+                        let s = move s_val
+                        let res = try {
+                            match sel_opt {
+                                .Some(tgt) => {
+                                    if !tgt.trim().is_empty() {
+                                        s.click_selector_or_ref(tgt)?
+                                    } else {
+                                        s.click_xy(x, y, button, 1)?
+                                    }
+                                },
+                                .None => s.click_xy(x, y, button, 1)?,
+                            }
+                        }
+                        put_cdp_session(mut c, move s)
+                        if res is .Err(e) {
+                            errors = errors + 1
+                            anomalies.push("click_error: ${e.message}")
+                        }
+                    },
+                    .None => {},
+                }
+            } else {
+                let _ = c.mock_backend.click(slot, target, .Some(x), .Some(y), button, 1, .None, "race")
+            }
             dispatches = dispatches + 1
         }
     }
-    emit_event(mut c, "qa_race_test", .None, "{\"scenario\":\"${psy_domain.escape_json_str(scenario)}\",\"dispatches\":$dispatches}")
-    "{\"ok\":true,\"scenario\":\"${psy_domain.escape_json_str(scenario)}\",\"iterations\":$cap_iters,\"dispatches\":$dispatches,\"errors\":$errors,\"anomalies\":[]}"
+    if use_cdp && c.cdp_session.is_some() {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                for ci in console_before..s.console_errors.len() {
+                    let msg = if c.policy.redact_secrets {
+                        psy_domain.redact_sensitive_text(s.console_errors[ci])
+                    } else {
+                        s.console_errors[ci].clone()
+                    }
+                    anomalies.push("console_error: $msg")
+                }
+                for ni in net_before..s.network_failures.len() {
+                    let msg = if c.policy.redact_secrets {
+                        psy_domain.redact_sensitive_text(s.network_failures[ni])
+                    } else {
+                        s.network_failures[ni].clone()
+                    }
+                    anomalies.push("network_failure: $msg")
+                }
+                put_cdp_session(mut c, move s)
+            },
+            .None => {},
+        }
+    }
+    let mode = if use_cdp { "cdp" } else { "mock" }
+    emit_event(mut c, "qa_race_test", .None, "{\"scenario\":\"${psy_domain.escape_json_str(scenario)}\",\"mode\":\"$mode\",\"dispatches\":$dispatches,\"anomalies\":${anomalies.len()}}")
+    "{\"ok\":${errors == 0},\"mode\":\"$mode\",\"scenario\":\"${psy_domain.escape_json_str(scenario)}\",\"iterations\":$cap_iters,\"dispatches\":$dispatches,\"errors\":$errors,\"anomalies\":${encode_str_array(anomalies)}}"
 }
 
 pub fn tool_qa_chaos_swarm(
@@ -282,10 +357,47 @@ pub fn tool_coop_set_human_bubble(mut c: Coordinator, args: str) -> str needs { 
     std.json.encode(c.human_bubble)
 }
 
+priv fn reflex_step_to_call(st: psy_domain.ReflexStep) -> (str, str) {
+    let act = psy_domain.ascii_lower(st.action.trim())
+    if act == "move" {
+        return ("cursor_move", "{\"cursor_id\":\"c1\",\"x\":${st.x},\"y\":${st.y}}")
+    }
+    if act == "click" {
+        let tgt_part = if !st.target.trim().is_empty() {
+            ",\"ref\":\"${psy_domain.escape_json_str(st.target)}\""
+        } else {
+            ""
+        }
+        return ("cursor_click", "{\"cursor_id\":\"c1\",\"x\":${st.x},\"y\":${st.y}$tgt_part}")
+    }
+    if act == "type" || act == "fill" || act == "type_text" {
+        let tgt_part = if !st.target.trim().is_empty() {
+            ",\"ref\":\"${psy_domain.escape_json_str(st.target)}\""
+        } else {
+            ""
+        }
+        return ("cursor_type", "{\"cursor_id\":\"c1\",\"text\":\"${psy_domain.escape_json_str(st.value)}\",\"x\":${st.x},\"y\":${st.y}$tgt_part}")
+    }
+    if act == "scroll" {
+        return ("cursor_scroll", "{\"cursor_id\":\"c1\",\"x\":${st.x},\"y\":${st.y},\"dx\":0,\"dy\":0}")
+    }
+    if act == "navigate" {
+        let url = if !st.target.trim().is_empty() { st.target } else { st.value }
+        return ("cdp_navigate", "{\"url\":\"${psy_domain.escape_json_str(url)}\"}")
+    }
+    let val_trim = st.value.trim()
+    let args_j = if val_trim.starts_with("{") {
+        val_trim
+    } else {
+        "{\"cursor_id\":\"c1\",\"x\":${st.x},\"y\":${st.y}}"
+    }
+    (st.action.clone(), args_j)
+}
+
 pub fn tool_reflex_manage(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
     let name = json_str(args, "name", "")
     if act == "compile" {
@@ -310,10 +422,45 @@ pub fn tool_reflex_manage(
         return "{\"ok\":true,\"action\":\"delete\",\"deleted\":$deleted}"
     }
     if act == "run" {
-        match c.reflexes.get(name) {
-            .Some(r) => return "{\"ok\":true,\"action\":\"run\",\"name\":\"${psy_domain.escape_json_str(r.name)}\",\"steps_count\":${r.steps.len()}}",
+        let (r_name, steps_copy) = match c.reflexes.get(name) {
+            .Some(r) => {
+                let sc: Vec<psy_domain.ReflexStep> = []
+                for i in 0..r.steps.len() {
+                    let st = r.steps[i]
+                    sc.push(psy_domain.ReflexStep {
+                        action: st.action.clone(),
+                        target: st.target.clone(),
+                        value: st.value.clone(),
+                        x: st.x,
+                        y: st.y,
+                        delay_ms: st.delay_ms,
+                    })
+                }
+                (r.name.clone(), sc)
+            },
             .None => fail psy_types.PsyError.not_found("reflex not found: '$name'"),
         }
+        let results: Vec<str> = []
+        let executed: u64 = 0
+        let errors: u64 = 0
+        for i in 0..steps_copy.len() {
+            let (step_tool, step_args) = reflex_step_to_call(steps_copy[i])
+            let sr = try dispatch_tool(mut c, step_tool, step_args)
+            executed = executed + 1
+            match sr {
+                .Ok(out_json) => {
+                    if json_bool_opt(out_json, "ok") == .Some(false) {
+                        errors = errors + 1
+                    }
+                    results.push("{\"step\":$i,\"tool\":\"${psy_domain.escape_json_str(step_tool)}\",\"ok\":${json_bool_opt(out_json, "ok") != .Some(false)},\"result\":$out_json}")
+                },
+                .Err(e) => {
+                    errors = errors + 1
+                    results.push("{\"step\":$i,\"tool\":\"${psy_domain.escape_json_str(step_tool)}\",\"ok\":false,\"error\":\"${psy_domain.escape_json_str(e.message)}\"}")
+                },
+            }
+        }
+        return "{\"ok\":${errors == 0},\"action\":\"run\",\"name\":\"${psy_domain.escape_json_str(r_name)}\",\"steps_count\":${steps_copy.len()},\"executed_steps\":$executed,\"errors\":$errors,\"results\":[${std.text.join(results, ",")}]}"
     }
     let names = c.reflexes.list_names()
     "{\"ok\":true,\"action\":\"list\",\"reflexes\":${encode_str_array(names)}}"
@@ -532,10 +679,50 @@ pub fn tool_swarm_matrix(
     std.json.encode(report)
 }
 
+priv fn apply_json_placeholders(template: str, obj_json: str, skip_meta: bool) -> str {
+    let out = template.clone()
+    let t = normalize_json_obj(obj_json)
+    let bytes = std.bytes.of_str(t)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return out }
+    if kind != .Object { return out }
+    while true {
+        let nf = cur.next_field() catch { std.json.Bad { .. } => break }
+        let .Some(field) = nf else { break }
+        let key = match try field.key_str() {
+            .Ok(k) => k,
+            .Err(_) => continue,
+        }
+        if skip_meta && (key == "action" || key == "name" || key == "steps" || key == "params" || key == "description") {
+            continue
+        }
+        let fk = field.value.kind() catch { std.json.Bad { .. } => continue }
+        let val_str = if fk == .Str {
+            let s = field.value.as_str() catch { std.json.Bad { .. } => continue }
+            psy_domain.escape_json_str(s)
+        } else if fk == .Number || fk == .Bool {
+            let rb = field.value.raw() catch { std.json.Bad { .. } => continue }
+            raw_bytes_to_str(rb)
+        } else {
+            continue
+        }
+        out = std.text.replace(out, "{$key}", val_str)
+    }
+    out
+}
+
+priv fn substitute_playbook_params(template: str, args_json: str) -> str {
+    let out = template.clone()
+    if json_field_raw(args_json, "params") is .Some(params_raw) {
+        out = apply_json_placeholders(out, params_raw, false)
+    }
+    apply_json_placeholders(out, args_json, true)
+}
+
 pub fn tool_playbook_manage(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
     let name = json_str(args, "name", "")
     if act == "save" {
@@ -563,10 +750,40 @@ pub fn tool_playbook_manage(
         return "{\"ok\":true,\"action\":\"delete\",\"deleted\":$deleted}"
     }
     if act == "run" {
-        match c.playbooks.load(name)? {
-            .Some(pb) => return "{\"ok\":true,\"action\":\"run\",\"name\":\"${psy_domain.escape_json_str(pb.name)}\",\"step_count\":${pb.steps.len()}}",
+        let pb = match c.playbooks.load(name)? {
+            .Some(p) => p,
             .None => fail psy_types.PsyError.not_found("playbook not found: '$name'"),
         }
+        let results: Vec<str> = []
+        let executed: u64 = 0
+        let errors: u64 = 0
+        for i in 0..pb.steps.len() {
+            let st = pb.steps[i]
+            let step_tool = substitute_playbook_params(st.tool, args)
+            let raw_step_args = match json_field_raw(st.args_json, "arguments") {
+                .Some(a) => a,
+                .None => match json_field_raw(st.args_json, "args") {
+                    .Some(a2) => a2,
+                    .None => st.args_json.clone(),
+                },
+            }
+            let step_args = substitute_playbook_params(raw_step_args, args)
+            let sr = try dispatch_tool(mut c, step_tool, step_args)
+            executed = executed + 1
+            match sr {
+                .Ok(out_json) => {
+                    if json_bool_opt(out_json, "ok") == .Some(false) {
+                        errors = errors + 1
+                    }
+                    results.push("{\"step\":$i,\"tool\":\"${psy_domain.escape_json_str(step_tool)}\",\"ok\":${json_bool_opt(out_json, "ok") != .Some(false)},\"result\":$out_json}")
+                },
+                .Err(e) => {
+                    errors = errors + 1
+                    results.push("{\"step\":$i,\"tool\":\"${psy_domain.escape_json_str(step_tool)}\",\"ok\":false,\"error\":\"${psy_domain.escape_json_str(e.message)}\"}")
+                },
+            }
+        }
+        return "{\"ok\":${errors == 0},\"action\":\"run\",\"name\":\"${psy_domain.escape_json_str(pb.name)}\",\"step_count\":${pb.steps.len()},\"executed_steps\":$executed,\"errors\":$errors,\"results\":[${std.text.join(results, ",")}]}"
     }
     let list = c.playbooks.list()
     let parts: Vec<str> = []

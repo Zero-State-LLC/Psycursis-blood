@@ -35,6 +35,8 @@ WEBMCP_PAGE = """<!doctype html>
   <div id="puck2" style="width:40px;height:40px;background:#06b6d4;position:absolute;left:120px;top:300px">2</div>
   <button id="raceBtn" type="button" onclick="window.__clicks=(window.__clicks||0)+1">Race</button>
   <script>
+    window.__pdown = [];
+    document.addEventListener('pointerdown', (e) => { window.__pdown.push(e.pointerId); });
     if (navigator.modelContext && typeof navigator.modelContext.registerTool === 'function') {
       navigator.modelContext.registerTool({
         name: 'compute_checksum',
@@ -92,23 +94,16 @@ def main() -> None:
     handler = functools.partial(QuietHandler, directory=str(web_dir))
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     web_port = httpd.server_address[1]
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     cdp_port = 19225
     chrome = subprocess.Popen(
         [
             CHROME_PATH,
-            "--headless=new",
-            "--no-sandbox",
-            "--disable-gpu",
-            "--disable-dev-shm-usage",
-            f"--user-data-dir={tmp_dir}/chrome",
-            f"--remote-debugging-port={cdp_port}",
-            "about:blank",
+            "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+            f"--user-data-dir={tmp_dir}/chrome", f"--remote-debugging-port={cdp_port}", "about:blank",
         ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     proc = None
     try:
@@ -125,38 +120,48 @@ def main() -> None:
 
         proc = subprocess.Popen(
             [args.bin, "--backend", "cdp", "--cdp-url", f"http://127.0.0.1:{cdp_port}"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         rid = 1
         init = rpc_call(proc, rid, "initialize", {"protocolVersion": "2025-11-25"})
-        assert init["result"]["protocolVersion"] == "2025-11-25"
-        rid += 1
+        assert init["result"]["protocolVersion"] == "2025-11-25"; rid += 1
 
         r = call_tool(proc, rid, "pool_init", {"count": 4, "cdp_url": f"http://127.0.0.1:{cdp_port}", "cdp_mode": "pointer"})
-        assert not r["isError"], r
-        rid += 1
+        assert not r["isError"], r; rid += 1
 
         r = call_tool(proc, rid, "cdp_navigate", {"cursor_id": "c1", "url": f"http://127.0.0.1:{web_port}/webmcp.html"})
-        assert not r["isError"], r
-        rid += 1
+        assert not r["isError"], r; rid += 1
 
+        # Snapshot default + ax_compact
         snap = call_tool(proc, rid, "cdp_snapshot", {"cursor_id": "c1"})
-        assert not snap["isError"], snap
-        rid += 1
-
+        assert not snap["isError"], snap; rid += 1
         ax = call_tool(proc, rid, "cdp_snapshot", {"cursor_id": "c1", "format": "ax_compact", "interactive_only": True})
-        assert not ax["isError"], ax
-        assert "@e1" in ax["payload"].get("ax_text", ""), f"expected @e1 in ax_compact: {ax}"
-        rid += 1
+        assert not ax["isError"] and "@e1" in ax["payload"].get("ax_text", ""), ax; rid += 1
 
+        # WebMCP: BOTH declarative (reserve_cluster) AND imperative (compute_checksum)
         wmcp = call_tool(proc, rid, "cdp_snapshot", {"cursor_id": "c1", "format": "webmcp"})
         assert not wmcp["isError"], wmcp
-        assert len(wmcp["payload"].get("tools", [])) >= 1, f"expected >=1 WebMCP tool: {wmcp}"
+        tool_names = {t.get("name") for t in wmcp["payload"].get("tools", [])}
+        assert "reserve_cluster" in tool_names, f"missing declarative WebMCP tool: {wmcp}"
+        assert "compute_checksum" in tool_names, f"missing imperative WebMCP tool: {wmcp}"
         rid += 1
 
+        # Execute imperative WebMCP tool via cursor_batch
+        batch = call_tool(proc, rid, "cursor_batch", {
+            "actions": [{"cursor_id": "c1", "action": "webmcp_call", "tool_name": "compute_checksum", "arguments": {"text": "hello"}}]
+        })
+        assert not batch["isError"] and batch["payload"].get("ok") is True and batch["payload"].get("errors") == 0, batch
+        assert batch["payload"]["results"][0].get("ok") is True, batch
+        rid += 1
+
+        # Verify failing webmcp_call reports ok:false & errors:1
+        batch_bad = call_tool(proc, rid, "cursor_batch", {
+            "actions": [{"cursor_id": "c1", "action": "webmcp_call", "tool_name": "does_not_exist", "arguments": {}}]
+        })
+        assert batch_bad["payload"].get("ok") is False and batch_bad["payload"].get("errors", 0) >= 1, batch_bad
+        rid += 1
+
+        # Fill form + click with expect
         fill = call_tool(proc, rid, "fill_form_parallel", {
             "fields": [
                 {"selector": "#name", "value": "Ada"},
@@ -166,48 +171,67 @@ def main() -> None:
             ],
             "observe": True,
         })
-        assert not fill["isError"], fill
-        assert all(x.get("mode") == "cdp_fill" for x in fill["payload"].get("results", [])), f"expected cdp_fill: {fill}"
+        assert not fill["isError"] and all(x.get("mode") == "cdp_fill" for x in fill["payload"].get("results", [])), fill
         rid += 1
 
         click = call_tool(proc, rid, "cursor_click", {
-            "cursor_id": "c1",
-            "selector": "#submitBtn",
-            "expect": {"text": "Saved Ada"},
+            "cursor_id": "c1", "selector": "#submitBtn", "expect": {"text": "Saved Ada"},
         })
-        assert not click["isError"], click
-        assert click["payload"].get("check", {}).get("ok") is True, f"expect failed: {click}"
+        assert not click["isError"] and click["payload"].get("check", {}).get("ok") is True, click
         rid += 1
 
+        # Intent + verify_visual smart_act click
+        smart = call_tool(proc, rid, "cursor_click", {
+            "cursor_id": "c1", "intent": "click Save", "verify_visual": True,
+        })
+        assert not smart["isError"], smart; rid += 1
+
+        # True parallel multi-pointer drag
+        pdrag = call_tool(proc, rid, "cursor_parallel_drag", {
+            "drags": [
+                {"cursor_id": "c1", "from_x": 40, "from_y": 320, "to_x": 140, "to_y": 360, "steps": 4},
+                {"cursor_id": "c2", "from_x": 140, "from_y": 320, "to_x": 240, "to_y": 360, "steps": 4},
+            ]
+        })
+        assert not pdrag["isError"] and pdrag["payload"].get("execution_mode") == "cdp_pointer" and pdrag["payload"].get("warning") is None, pdrag
+        rid += 1
+
+        # Screenshot hide_overlay=True (0 px leak) + annotated shot
+        bare_path = f"{tmp_dir}/bare.png"
+        clean_path = f"{tmp_dir}/clean.png"
         shot_path = f"{tmp_dir}/shot.png"
+        r1 = call_tool(proc, rid, "cdp_screenshot", {"cursor_id": "c1", "out_path": bare_path, "hide_overlay": True}); rid += 1
+        r2 = call_tool(proc, rid, "cdp_screenshot", {"cursor_id": "c1", "out_path": clean_path, "hide_overlay": True}); rid += 1
+        assert not r1["isError"] and not r2["isError"]
+        assert Path(bare_path).read_bytes() == Path(clean_path).read_bytes(), "hide_overlay screenshots differed!"
         shot = call_tool(proc, rid, "cdp_screenshot", {"cursor_id": "c1", "out_path": shot_path, "annotate": True})
-        assert not shot["isError"], shot
-        assert os.path.exists(shot_path) and os.path.getsize(shot_path) > 100
+        assert not shot["isError"] and os.path.exists(shot_path) and os.path.getsize(shot_path) > 100
         rid += 1
 
+        # Audits + network fault + real CDP race test
         perf = call_tool(proc, rid, "cdp_perf_audit", {"cursor_id": "c1", "include_findings": True})
-        assert not perf["isError"], perf
-        assert perf["payload"].get("perf", {}).get("navigation", {}).get("dom_nodes", 0) > 0, perf
-        rid += 1
+        assert not perf["isError"] and perf["payload"]["perf"]["navigation"]["dom_nodes"] > 0, perf; rid += 1
 
         a11y = call_tool(proc, rid, "cdp_a11y_audit", {"cursor_id": "c1"})
-        assert not a11y["isError"], a11y
-        assert a11y["payload"].get("audit", {}).get("score", 0) > 0, a11y
-        rid += 1
+        assert not a11y["isError"] and a11y["payload"]["audit"]["score"] > 0, a11y; rid += 1
 
         layout = call_tool(proc, rid, "cdp_layout_audit", {"cursor_id": "c1"})
-        assert not layout["isError"], layout
-        assert layout["payload"].get("layout", {}).get("element_count", 0) >= 4, layout
-        rid += 1
+        assert not layout["isError"] and layout["payload"]["layout"]["element_count"] >= 4, layout; rid += 1
 
-        race = call_tool(proc, rid, "qa_race_test", {"scenario": "simultaneous_click", "targets": [{"selector": "#raceBtn"}], "iterations": 2})
-        assert not race["isError"], race
+        fault = call_tool(proc, rid, "cdp_network_fault", {"action": "add", "pattern": "*missing*", "status": 503})
+        assert not fault["isError"], fault; rid += 1
+        fault_clr = call_tool(proc, rid, "cdp_network_fault", {"action": "clear"})
+        assert not fault_clr["isError"], fault_clr; rid += 1
+
+        race = call_tool(proc, rid, "qa_race_test", {"scenario": "simultaneous_click", "targets": [{"selector": "#raceBtn"}], "iterations": 3})
+        assert not race["isError"] and race["payload"].get("mode") == "cdp", race
+        assert race["payload"].get("errors", 0) == 0 and len(race["payload"].get("anomalies", [])) == 0, race
         rid += 1
 
         close = call_tool(proc, rid, "pool_close", {})
         assert not close["isError"], close
 
-        print("ok: live Chromium 159 E2E passed (navigate, snapshot, ax_compact, webmcp, fill_form_parallel, click+expect, screenshot+annotate, perf/a11y/layout audits, race test, pool_close)")
+        print("ok: live Chromium 159 E2E passed (declarative+imperative WebMCP, batch err accounting, fill_form_parallel, click+expect, intent+verify_visual, parallel_drag cdp_pointer, 0-px clean screenshot+annotate, perf/a11y/layout audits, network fault, live CDP race test, 0 anomalies, pool_close)")
     finally:
         if proc is not None:
             proc.terminate()
