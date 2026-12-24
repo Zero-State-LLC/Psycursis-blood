@@ -1,0 +1,349 @@
+namespace psy_domain
+
+test "domain helpers and invisible unicode stripping" {
+    assert DOMAIN_READY
+    assert ascii_lower("HeLLo-123") == "hello-123"
+    assert ascii_upper("abC") == "ABC"
+    let dirty = "pay\u{200B}now\u{FEFF}!"
+    assert strip_invisible_unicode(dirty) == "paynow!"
+    assert collapse_ws("  a   b\t\nc  ") == "a b c"
+    assert escape_html("<a href=\"x\">'&'</a>") == "&lt;a href=&quot;x&quot;&gt;&#x27;&amp;&#x27;&lt;/a&gt;"
+    assert escape_json_str("a\"b\\c\nd") == "a\\\"b\\\\c\\nd"
+    assert split_ident_words("deleteUserAccount_v2") == "delete User Account v2"
+    let digest = sha256_hex("abc")
+    assert digest == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+
+test "policy url allowlist and ssrf fleet guard" {
+    let hosts = ["example.com", ".trusted.org"]
+    assert is_url_allowed("https://example.com/a", hosts)
+    assert is_url_allowed("https://sub.example.com/a", hosts)
+    assert is_url_allowed("https://api.trusted.org", hosts)
+    assert !is_url_allowed("https://evil.com/a", hosts)
+    assert is_url_allowed("about:blank", hosts)
+
+    let pol = SecurityPolicy.default()
+    assert validate_fleet_url("https://worker.example.com/", pol, true)? == "https://worker.example.com"
+    assert validate_fleet_url("http://127.0.0.1:8787", pol, true)? == "http://127.0.0.1:8787"
+
+    let bad_scheme = try {
+        let _ = validate_fleet_url("file:///etc/passwd", pol, false)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .PolicyBlocked
+    }
+    assert bad_scheme
+
+    let bad_creds = try {
+        let _ = validate_fleet_url("https://user:pass@worker.example.com", pol, true)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .PolicyBlocked
+    }
+    assert bad_creds
+
+    let bad_http_tok = try {
+        let _ = validate_fleet_url("http://remote.example.com:8787", pol, true)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .PolicyBlocked
+    }
+    assert bad_http_tok
+
+    let allow_http = SecurityPolicy { allow_insecure_remote_http: true }
+    assert validate_fleet_url("http://remote.example.com:8787", allow_http, true)? == "http://remote.example.com:8787"
+}
+
+test "policy secret redaction destructive and sanitize" {
+    let sample = "Authorization: Bearer abcdef123456 sk-1234567890abcdef ghp_1234567890abcdef AKIAIOSFODNN7EXAMPLE AIzaSyD1234567890abcdefg password=supersecret https://admin:pw@example.com/path"
+    let red = redact_sensitive_text(sample)
+    assert !red.contains("abcdef123456")
+    assert !red.contains("sk-1234567890abcdef")
+    assert !red.contains("ghp_1234567890abcdef")
+    assert !red.contains("AKIAIOSFODNN7EXAMPLE")
+    assert !red.contains("AIzaSyD1234567890abcdefg")
+    assert !red.contains("supersecret")
+    assert !red.contains("admin:pw")
+    assert red.contains("[REDACTED]")
+
+    let jwt = "tok eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+    assert !redact_sensitive_text(jwt).contains("eyJhbGciOiJIUzI1NiJ9")
+
+    assert is_destructive_text("Delete Account")
+    assert is_destructive_text("purchaseOrderNow")
+    assert !is_destructive_text("Open Settings")
+
+    let san = sanitize_untrusted_text("hello\u{200B}   world", 64)
+    assert san == "<untrusted_page_content>hello world</untrusted_page_content>"
+}
+
+test "action checks parse and evaluate expect" {
+    let spec = parse_expect_json("{\"text\":\"Saved\",\"no_selector\":\".spinner\",\"change\":true,\"timeout_ms\":1500}")?
+    assert spec.text == .Some("Saved")
+    assert spec.no_selector == .Some(".spinner")
+    assert spec.change
+    assert spec.timeout_ms == 1500
+
+    let before = PageStateSnapshot {
+        url: "http://127.0.0.1/app",
+        visible_text: "Editing",
+        raw_text: "Editing Saved",
+        visible_selectors: [".spinner"],
+        text_sig: "a1",
+        controls_sig: "c1",
+        lines: ["Editing"],
+    }
+    let after = PageStateSnapshot {
+        url: "http://127.0.0.1/app",
+        visible_text: "Saved OK",
+        raw_text: "Saved OK",
+        visible_selectors: [],
+        text_sig: "a2",
+        controls_sig: "c1",
+        lines: ["Saved OK"],
+    }
+    let res = evaluate_expect(spec, before, after)
+    assert res.ok
+    assert !res.already_true
+    assert res.missing.is_empty()
+    assert res.appeared.len() == 1
+    assert res.gone.len() == 1
+
+    let hidden_spec = parse_expect_json("{\"text\":\"Saved\"}")?
+    let hidden_res = evaluate_expect(hidden_spec, before, before)
+    assert !hidden_res.ok
+    assert (hidden_res.why.lookup("text") ?? "") == "on the page, but not visible"
+}
+
+test "ax snapshot formatting and diff" {
+    let el1 = DomElement { ref_id: "e1", role: "button", tag: "button", label: "Sign In", x: 100.4, y: 200.6, testid: "btn-login" }
+    let el2 = DomElement { ref_id: "e2", role: "textbox", tag: "input", label: "Email", value: .Some("a@b.co"), x: 50.0, y: 80.0 }
+    let el3 = DomElement { ref_id: "e3", role: "generic", tag: "div", label: "wrapper", x: 0.0, y: 0.0 }
+    let snap = format_ax_snapshot([el1.clone(), el2.clone(), el3], true, true, .None, 50, "https://example.com", "Login")
+    assert snap.element_count == 2
+    assert snap.ax_text.contains("@e1 [button] \"Sign In\" (100,201)")
+    assert snap.ax_text.contains("@e2 [textbox] \"Email\" ='a@b.co' (50,80)")
+
+    let el1_moved = DomElement { ref_id: "e1", role: "button", tag: "button", label: "Sign In", x: 140.0, y: 200.6 }
+    let el4 = DomElement { ref_id: "e4", role: "link", tag: "a", label: "Help", x: 10.0, y: 10.0 }
+    let diff = diff_snapshots([el1, el2], [el1_moved, el4])
+    assert diff.added.len() == 1
+    assert diff.removed.len() == 1
+    assert diff.changed.len() == 1
+}
+
+test "swarm eventbus blackboard bubble reflex sketch heatmap" {
+    let bus = EventBus.new(10)
+    for i in 0..15 {
+        let _ = bus.publish("tick", i.to_i64(), .Some("c1"), "token=secret$i")
+    }
+    assert bus.seq == 15
+    assert bus.events.len() == 10
+    let recent = bus.recent(3, .Some("tick"))
+    assert recent.len() == 3
+    assert !recent[0].payload_json.contains("secret")
+
+    let bb = SwarmBlackboard.new(16)
+    let e = bb.set("api_token", "my-secret-val", 100)
+    assert e.value == "[REDACTED]"
+    assert bb.get("api_token").is_some()
+
+    let bubble = HumanBubble { x: 200.0, y: 200.0, radius: 100.0, active: true }
+    let deflected = bubble.deflect_point(210.0, 200.0, 10.0)
+    assert deflected.0 == 310.0 && deflected.1 == 200.0
+
+    let rc = ReflexCompiler.new()
+    let _ = rc.compile("login", [ReflexStep { action: "type", target: "#pw", value: "password=abc" }], 10)?
+    assert rc.list_names().len() == 1
+    assert rc.get("login").is_some()
+    assert rc.delete("login")
+
+    let board = CognitiveSketchBoard.new("arch")
+    board.add_node(SketchNode { id: "a", label: "Hub", x: 0.2, y: 0.5 })
+    board.add_node(SketchNode { id: "b", label: "Worker", x: 0.8, y: 0.5 })
+    board.add_edge(SketchEdge { from_id: "a", to_id: "b" })
+    assert board.rev == 3
+
+    let hm = FrictionHeatmap.new(64)
+    hm.record(10.0, 10.0, 2.0, "click", .Some("c1"))
+    hm.record(15.0, 15.0, 3.0, "esc", .Some("c1"))
+    let buckets = hm.snapshot(80)
+    assert buckets.len() == 1
+    assert buckets[0].count == 2
+    assert buckets[0].weight == 5.0
+}
+
+test "kahn dag waves and cycle detection" {
+    let nodes = [
+        DagNode { id: "a", label: "init" },
+        DagNode { id: "b", label: "fetch", depends_on: ["a"] },
+        DagNode { id: "c", label: "parse", depends_on: ["a"] },
+        DagNode { id: "d", label: "merge", depends_on: ["b", "c"] },
+    ]
+    let plan = plan_dag_waves(nodes)?
+    assert plan.total_nodes == 4
+    assert plan.waves.len() == 3
+    assert plan.waves[0].len() == 1
+    assert plan.waves[1].len() == 2
+    assert plan.waves[2].len() == 1
+
+    let cyc = [
+        DagNode { id: "x", depends_on: ["y"] },
+        DagNode { id: "y", depends_on: ["x"] },
+    ]
+    let got_cycle = try {
+        let _ = plan_dag_waves(cyc)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .CycleDetected
+    }
+    assert got_cycle
+}
+
+test "wormhole hub work stealing and sha256 verification" {
+    let hub = WormholeHub.new(16)
+    let p1 = hub.push("ch1", "task_a", "payload-1", "task", "c1", "c2", 100)?
+    let p2 = hub.push("ch1", "session_data", "cookie=xyz", "session", "c1", "c2", 101)?
+    assert p2.preview == "[SESSION REDACTED]"
+    assert verify_sha256("payload-1", p1.sha256)
+    assert !verify_sha256("tampered", p1.sha256)
+    assert hub.queued_count("ch1") == 2
+
+    let pulled = hub.pull("ch1", "worker-1", 1)
+    assert pulled.len() == 1
+    assert pulled[0].key == "task_a"
+    assert pulled[0].consumer == "worker-1"
+    assert hub.queued_count("ch1") == 1
+}
+
+test "planning window layouts fleet allocation conductor ghost heal smart_act schema" {
+    let g = compute_window_layout("grid", 4, 1600.0, 900.0, 10.0)
+    assert g.len() == 4
+    let sh = compute_window_layout("split_h", 2, 1000.0, 600.0, 0.0)
+    assert sh[0].width == 500.0 && sh[1].x == 500.0
+    let sv = compute_window_layout("split_v", 2, 1000.0, 600.0, 0.0)
+    assert sv[0].height == 300.0 && sv[1].y == 300.0
+    let fs = compute_window_layout("focus_sidebar", 3, 1000.0, 600.0, 10.0)
+    assert fs.len() == 3 && fs[0].width > fs[1].width
+    let cas = compute_window_layout("cascade", 3, 1000.0, 600.0, 0.0)
+    assert cas[2].x > cas[0].x
+
+    let portals = compute_facing_portal_points(sh[0], sh[1], 30.0)
+    assert portals.0.0 == 470.0 && portals.1.0 == 30.0
+
+    let alloc = plan_fleet_allocation(10, [
+        FleetWorkerSpec { name: "w1", max_browsers: 8, weight: 3.0 },
+        FleetWorkerSpec { name: "w2", max_browsers: 8, weight: 1.0 },
+    ])
+    assert alloc[0].count + alloc[1].count == 10
+    assert alloc[0].count >= 7
+
+    assert parse_voice_command("run responsive matrix").intent == "matrix"
+    assert parse_voice_command("restore checkpoint now").action == "restore"
+
+    let gd = ghost_compare(
+        [GhostStep { action: "click", x: 10.0, y: 10.0, latency_ms: 20.0 }],
+        [GhostStep { action: "click", x: 12.0, y: 10.0, latency_ms: 22.0 }],
+        24.0,
+        50.0,
+    )
+    assert gd.verdict == "pass"
+
+    let els = [
+        DomElement { ref_id: "e9", role: "button", tag: "button", label: "Confirm Save", testid: "save-btn", css_path: "#save-btn", x: 0.5, y: 0.5, width: 10.0, height: 10.0 },
+    ]
+    let healed = heal_score(els, ElementFingerprint { ref_id: "e1", testid: "save-btn", label: "Confirm Save" }, .None)
+    assert healed.found && healed.healed && healed.strategy == "testid" && healed.ref_id == "e9"
+
+    let cands = [
+        IntentCandidate { ref_id: "e1", role: "button", tag: "button", label: "Cancel" },
+        IntentCandidate { ref_id: "e2", role: "button", tag: "button", label: "Delete Account" },
+    ]
+    let ranked = score_smart_act_candidates("click Delete Account", cands, 2)
+    assert ranked[0].ref_id == "e2"
+    assert ranked[0].destructive
+    assert ranked[0].probability > ranked[1].probability
+
+    let ex = extract_with_schema_json(
+        "{\"name\":\"Alice\",\"count\":3,\"price\":9.5,\"active\":true}",
+        [
+            SchemaField { name: "name", field_type: "string" },
+            SchemaField { name: "count", field_type: "integer" },
+            SchemaField { name: "price", field_type: "number" },
+            SchemaField { name: "active", field_type: "boolean" },
+        ],
+    )?
+    assert ex.valid
+    assert ex.missing_fields.is_empty()
+    assert ex.type_errors.is_empty()
+}
+
+test "seeded fleet allocation sum invariant" (seed: u64) {
+    let total = (seed % 25) + 1
+    let c1 = (seed % 8) + 1
+    let c2 = ((seed / 3) % 8) + 1
+    let c3 = ((seed / 7) % 8) + 1
+    let res = plan_fleet_allocation(total, [
+        FleetWorkerSpec { name: "a", max_browsers: c1, weight: ((seed % 5) + 1).to_f64() },
+        FleetWorkerSpec { name: "b", max_browsers: c2, weight: (((seed / 5) % 5) + 1).to_f64() },
+        FleetWorkerSpec { name: "c", max_browsers: c3, weight: (((seed / 11) % 5) + 1).to_f64() },
+    ])
+    let sum: u64 = 0
+    for i in 0..res.len() {
+        assert res[i].count <= res[i].max_browsers
+        sum += res[i].count
+    }
+    let cap_sum = c1 + c2 + c3
+    let want = if total < cap_sum { total } else { cap_sum }
+    assert sum == want
+}
+
+test "webmcp catalog destructive guard and zero unsafe sinks" {
+    let cat = parse_webmcp_catalog("[{\"name\":\"listUsers\",\"description\":\"Read users\",\"annotations\":{\"readOnlyHint\":true}},{\"name\":\"deleteProject\",\"description\":\"Wipe data\"}]")?
+    assert cat.len() == 2
+    assert !is_webmcp_destructive(cat[0], "{}")
+    assert is_webmcp_destructive(cat[1], "{}")
+    assert is_webmcp_destructive(cat[0], "{\"action\":\"drop\"}")
+    assert verify_no_unsafe_dom_sinks(WEBMCP_BOOTSTRAP_JS).is_empty()
+}
+
+test "ag_ui sse round trip and pawl normalizer" {
+    let sw = psy_types.SwarmEvent { seq: 7, kind: "pawl_gate", timestamp_ms: 12345, payload_json: "{\"token\":\"sk-1234567890abcdef\"}" }
+    let ag = translate_swarm_event_to_ag_ui(sw)
+    assert ag.event_type == "CUSTOM"
+    assert ag.name == "psycursis.pawl_gate"
+    let frame = encode_ag_ui_sse(ag)
+    assert !frame.contains("sk-1234567890abcdef")
+    let parsed = parse_ag_ui_sse_frame(frame)
+    let .Some(p) = parsed else {
+        assert false
+        return
+    }
+    assert p.event_type == "CUSTOM"
+    assert p.name == "psycursis.pawl_gate"
+    assert p.timestamp_ms == 12345
+
+    let pv_pass = normalize_pawl_report("{\"schema_version\":1,\"kind\":\"check\",\"status\":\"pass\",\"tightened\":true}", "c1", 101)?
+    assert pv_pass.ratchet_state == "tightened" && !pv_pass.blocked
+    let pv_block = normalize_pawl_report("{\"schema_version\":1,\"kind\":\"guard\",\"status\":\"fail\",\"rules\":[{\"rule\":\"NEW_ERROR\",\"message\":\"bad\"}]}", "", 102)?
+    assert pv_block.ratchet_state == "blocked" && pv_block.blocked && pv_block.rules.len() == 1
+    let pv_tamper = normalize_pawl_report("{\"schema_version\":1,\"kind\":\"guard\",\"exit_code\":2,\"tamper\":true}", "c3", 103)?
+    assert pv_tamper.ratchet_state == "tamper" && pv_tamper.blocked
+}
+
+test "overlay js compactor and watch ui zero unsafe sinks" {
+    let src = "  // full line comment\n  const s = \"http://a//b /*keep*/\"; /* drop */ \n\n  const x = 1; // tail\n"
+    let comp = compact_js_module(src)
+    assert comp.contains("\"http://a//b /*keep*/\"")
+    assert !comp.contains("full line comment")
+    assert !comp.contains("drop")
+    assert !comp.contains("tail")
+
+    let html = render_watch_html()
+    assert html.contains("Viewport")
+    assert html.contains("2D Map")
+    assert html.contains("3D Strata")
+    assert html.contains("Authorization")
+    assert !html.contains("?token=")
+    assert verify_no_unsafe_dom_sinks(html).is_empty()
+}

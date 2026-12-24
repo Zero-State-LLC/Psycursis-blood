@@ -1,0 +1,403 @@
+namespace psy_vision
+
+/// Return the 7-row, 5-bit bitmap mask for an uppercase ASCII glyph (matching `annotator.py`).
+fn glyph_5x7(ch: u8) -> [u8; 7] {
+    let c = if ch >= 97 && ch <= 122 { ch - 32 } else { ch }
+    match c {
+        65 => [14, 17, 17, 31, 17, 17, 17], // A
+        66 => [30, 17, 17, 30, 17, 17, 30], // B
+        67 => [14, 17, 16, 16, 16, 17, 14], // C
+        68 => [30, 17, 17, 17, 17, 17, 30], // D
+        69 => [31, 16, 16, 30, 16, 16, 31], // E
+        70 => [31, 16, 16, 30, 16, 16, 16], // F
+        71 => [14, 17, 16, 23, 17, 17, 15], // G
+        72 => [17, 17, 17, 31, 17, 17, 17], // H
+        73 => [14, 4, 4, 4, 4, 4, 14],      // I
+        74 => [7, 2, 2, 2, 18, 18, 12],     // J
+        75 => [17, 18, 20, 24, 20, 18, 17], // K
+        76 => [16, 16, 16, 16, 16, 16, 31], // L
+        77 => [17, 27, 21, 21, 17, 17, 17], // M
+        78 => [17, 25, 21, 19, 17, 17, 17], // N
+        79 => [14, 17, 17, 17, 17, 17, 14], // O
+        80 => [30, 17, 17, 30, 16, 16, 16], // P
+        81 => [14, 17, 17, 17, 21, 18, 13], // Q
+        82 => [30, 17, 17, 30, 20, 18, 17], // R
+        83 => [15, 16, 16, 14, 1, 1, 30],   // S
+        84 => [31, 4, 4, 4, 4, 4, 4],       // T
+        85 => [17, 17, 17, 17, 17, 17, 14], // U
+        86 => [17, 17, 17, 17, 17, 10, 4],  // V
+        87 => [17, 17, 17, 21, 21, 27, 17], // W
+        88 => [17, 17, 10, 4, 10, 17, 17],  // X
+        89 => [17, 17, 10, 4, 4, 4, 4],     // Y
+        90 => [31, 1, 2, 4, 8, 16, 31],     // Z
+        48 => [14, 17, 19, 21, 25, 17, 14], // 0
+        49 => [4, 12, 4, 4, 4, 4, 14],      // 1
+        50 => [14, 17, 1, 6, 8, 16, 31],    // 2
+        51 => [30, 1, 1, 14, 1, 1, 30],     // 3
+        52 => [2, 6, 10, 18, 31, 2, 2],     // 4
+        53 => [31, 16, 30, 1, 1, 17, 14],   // 5
+        54 => [6, 8, 16, 30, 17, 17, 14],   // 6
+        55 => [31, 1, 2, 4, 8, 8, 8],       // 7
+        56 => [14, 17, 17, 14, 17, 17, 14], // 8
+        57 => [14, 17, 17, 15, 1, 2, 12],   // 9
+        64 => [14, 17, 23, 21, 23, 16, 14], // @
+        35 => [10, 31, 10, 10, 31, 10, 0],  // #
+        37 => [24, 25, 2, 4, 8, 19, 3],     // %
+        58 => [0, 4, 4, 0, 4, 4, 0],        // :
+        45 => [0, 0, 0, 31, 0, 0, 0],       // -
+        46 => [0, 0, 0, 0, 0, 12, 12],      // .
+        47 => [1, 1, 2, 4, 8, 16, 16],      // /
+        91 => [14, 8, 8, 8, 8, 8, 14],      // [
+        93 => [14, 2, 2, 2, 2, 2, 14],      // ]
+        40 => [4, 8, 8, 8, 8, 8, 4],        // (
+        41 => [4, 2, 2, 2, 2, 2, 4],        // )
+        95 => [0, 0, 0, 0, 0, 0, 31],       // _
+        33 => [4, 4, 4, 4, 4, 0, 4],        // !
+        _ => [0, 0, 0, 0, 0, 0, 0],         // space / fallback
+    }
+}
+
+fn blend_rgb_px(mut img: RgbImage, x: i64, y: i64, c: psy_types.RgbaColor) {
+    if x < 0 || y < 0 || c.a == 0 {
+        return
+    }
+    let ux = x.to_u64()
+    let uy = y.to_u64()
+    if ux >= img.width || uy >= img.height {
+        return
+    }
+    let i = (uy * img.width + ux) * 3
+    if c.a == 255 {
+        img.data[i] = c.r
+        img.data[i + 1] = c.g
+        img.data[i + 2] = c.b
+    } else {
+        let sa = c.a.to_u64()
+        let inv = 255 - sa
+        img.data[i] = ((img.data[i].to_u64() * inv + c.r.to_u64() * sa) / 255).to_u8()
+        img.data[i + 1] = ((img.data[i + 1].to_u64() * inv + c.g.to_u64() * sa) / 255).to_u8()
+        img.data[i + 2] = ((img.data[i + 2].to_u64() * inv + c.b.to_u64() * sa) / 255).to_u8()
+    }
+}
+
+/// Fill an axis-aligned rectangle on an `RgbImage` with alpha blending.
+pub fn fill_rect(
+    mut img: RgbImage,
+    x: i64,
+    y: i64,
+    width: u64,
+    height: u64,
+    color: psy_types.RgbaColor,
+) {
+    if width == 0 || height == 0 || color.a == 0 {
+        return
+    }
+    let iw = img.width.to_i64()
+    let ih = img.height.to_i64()
+    let x0 = if x < 0 { 0 } else { x }
+    let y0 = if y < 0 { 0 } else { y }
+    let x1_raw = x + width.to_i64()
+    let y1_raw = y + height.to_i64()
+    let x1 = if x1_raw > iw { iw } else { x1_raw }
+    let y1 = if y1_raw > ih { ih } else { y1_raw }
+    if x1 <= x0 || y1 <= y0 {
+        return
+    }
+    let py = y0
+    while py < y1 {
+        let px = x0
+        while px < x1 {
+            blend_rgb_px(mut img, px, py, color)
+            px += 1
+        }
+        py += 1
+    }
+}
+
+/// Draw a rectangular outline of the given pixel thickness on an `RgbImage`.
+pub fn draw_rect_outline(
+    mut img: RgbImage,
+    x: i64,
+    y: i64,
+    width: u64,
+    height: u64,
+    thickness: u64,
+    color: psy_types.RgbaColor,
+) {
+    if width == 0 || height == 0 || thickness == 0 {
+        return
+    }
+    let t = if thickness > width { width } else { thickness }
+    let ty = if thickness > height { height } else { thickness }
+    fill_rect(mut img, x, y, width, ty, color)
+    fill_rect(mut img, x, y + (height - ty).to_i64(), width, ty, color)
+    fill_rect(mut img, x, y, t, height, color)
+    fill_rect(mut img, x + (width - t).to_i64(), y, t, height, color)
+}
+
+/// Render uppercase ASCII text using the embedded 5x7 bitmap font onto an `RgbImage`.
+pub fn draw_text_5x7(
+    mut img: RgbImage,
+    x: i64,
+    y: i64,
+    text: str,
+    color: psy_types.RgbaColor,
+    scale: u64,
+) {
+    let sc = if scale == 0 { 1 } else { scale }
+    let bytes: [u8] = text
+    let cursor = x
+    for idx in 0..bytes.len() {
+        let glyph = glyph_5x7(bytes[idx])
+        for row in 0..7 {
+            let mask = glyph[row]
+            for col in 0..5 {
+                let shift = (4 - col).to_u8()
+                if (mask & (1u8 << shift)) != 0 {
+                    if sc == 1 {
+                        blend_rgb_px(mut img, cursor + col.to_i64(), y + row.to_i64(), color)
+                    } else {
+                        fill_rect(
+                            mut img,
+                            cursor + (col * sc).to_i64(),
+                            y + (row * sc).to_i64(),
+                            sc,
+                            sc,
+                            color,
+                        )
+                    }
+                }
+            }
+        }
+        cursor += (6 * sc).to_i64()
+    }
+}
+
+/// Render colored bounding boxes, `@ref` pill badges, and an optional bottom reasoning legend onto an `RgbImage`.
+pub fn render_annotated_rgb(img: RgbImage, boxes: Vec<AnnotationBox>, show_legend: bool) -> RgbImage {
+    let out = RgbImage.clone_img(img)
+    if boxes.is_empty() || out.width == 0 || out.height == 0 {
+        return out
+    }
+    let w = out.width
+    let h = out.height
+
+    for i in 0..boxes.len() {
+        let item = boxes[i]
+        let b = item.bounds
+        let x0 = b.x.to_i64()
+        let y0 = b.y.to_i64()
+        let bw = if b.width == 0 { 24 } else { b.width }
+        let bh = if b.height == 0 { 18 } else { b.height }
+        let tint = psy_types.RgbaColor {
+            r: item.color.r,
+            g: item.color.g,
+            b: item.color.b,
+            a: 36, // ~0.14 alpha
+        }
+        let solid = psy_types.RgbaColor {
+            r: item.color.r,
+            g: item.color.g,
+            b: item.color.b,
+            a: 255,
+        }
+        fill_rect(mut out, x0, y0, bw, bh, tint)
+        draw_rect_outline(mut out, x0, y0, bw, bh, 2, solid)
+
+        let badge = "@${item.ref_id}"
+        let badge_w = badge.len() * 6 + 6
+        let badge_h: u64 = 11
+        let by0 = if y0 >= badge_h.to_i64() { y0 - badge_h.to_i64() } else { 0 }
+        let badge_bg = psy_types.RgbaColor {
+            r: item.color.r,
+            g: item.color.g,
+            b: item.color.b,
+            a: 242,
+        }
+        let badge_fg = psy_types.RgbaColor { r: 6, g: 10, b: 18, a: 255 }
+        fill_rect(mut out, x0, by0, badge_w, badge_h, badge_bg)
+        draw_text_5x7(mut out, x0 + 3, by0 + 2, badge, badge_fg, 1)
+    }
+
+    if show_legend {
+        let rows = if boxes.len() < 6 { boxes.len() } else { 6 }
+        let max_strip = h / 3
+        let wanted = rows * 14 + 10
+        let strip_h = if wanted < max_strip { wanted } else { max_strip }
+        if strip_h >= 20 {
+            let sy0 = (h - strip_h).to_i64()
+            let leg_bg = psy_types.RgbaColor { r: 8, g: 12, b: 22, a: 219 }
+            let accent = psy_types.RgbaColor { r: 34, g: 211, b: 238, a: 230 }
+            let fg = psy_types.RgbaColor { r: 230, g: 238, b: 248, a: 255 }
+            fill_rect(mut out, 0, sy0, w, strip_h, leg_bg)
+            fill_rect(mut out, 0, sy0, w, 2, accent)
+
+            for idx in 0..rows {
+                let ry = sy0 + 6 + (idx * 14).to_i64()
+                if ry + 10 > h.to_i64() {
+                    break
+                }
+                let item = boxes[idx]
+                let swatch = psy_types.RgbaColor {
+                    r: item.color.r,
+                    g: item.color.g,
+                    b: item.color.b,
+                    a: 255,
+                }
+                fill_rect(mut out, 8, ry + 1, 8, 8, swatch)
+                let pct = (item.priority.clamp(0.0, 1.0) * 100.0).round().to_u64()
+                let line = "@${item.ref_id} [$pct%] ${item.label} - ${item.reason}"
+                let max_chars = if w > 30 { (w - 30) / 6 } else { 12 }
+                let clipped = if line.len() > max_chars {
+                    let end = line.floor_char_boundary(max_chars)
+                    line[0..end].clone()
+                } else {
+                    line
+                }
+                draw_text_5x7(mut out, 22, ry + 1, clipped, fg, 1)
+            }
+        }
+    }
+
+    out
+}
+
+/// Decode a PNG, render annotation boxes and legend, and re-encode to PNG.
+pub fn render_annotated_png(
+    png_bytes: [u8],
+    boxes: Vec<AnnotationBox>,
+    show_legend: bool,
+) -> Vec<u8> fails { psy_types.PsyError } {
+    let img = decode_png_to_rgb(png_bytes)?
+    let annotated = render_annotated_rgb(img, boxes, show_legend)
+    encode_rgb_png(annotated)
+}
+
+fn blend_rgba_px(mut frame: RgbaImage, x: i64, y: i64, r: u8, g: u8, b: u8, a: f64) {
+    if x < 0 || y < 0 || a <= 0.005 {
+        return
+    }
+    let ux = x.to_u64()
+    let uy = y.to_u64()
+    if ux >= frame.width || uy >= frame.height {
+        return
+    }
+    let i = (uy * frame.width + ux) * 4
+    let sa = a.clamp(0.0, 1.0)
+    let da = frame.data[i + 3].to_f64() / 255.0
+    let out_a = sa + da * (1.0 - sa)
+    if out_a <= 1e-4 {
+        return
+    }
+    let inv = da * (1.0 - sa)
+    frame.data[i] = ((r.to_f64() * sa + frame.data[i].to_f64() * inv) / out_a).clamp(0.0, 255.0).to_u8()
+    frame.data[i + 1] = ((g.to_f64() * sa + frame.data[i + 1].to_f64() * inv) / out_a).clamp(0.0, 255.0).to_u8()
+    frame.data[i + 2] = ((b.to_f64() * sa + frame.data[i + 2].to_f64() * inv) / out_a).clamp(0.0, 255.0).to_u8()
+    frame.data[i + 3] = (out_a * 255.0).clamp(0.0, 255.0).to_u8()
+}
+
+/// Software RGBA desktop overlay compositor (glowing halos, pointer arrows, dashed Co-Op Shield).
+/// Replaces `rust/psycursis-overlay`'s headless compositor.
+pub fn composite_overlay_rgba(
+    width: u64,
+    height: u64,
+    cursors: Vec<OverlayCursor>,
+    shield_opt: Option<(f64, f64, f64)>,
+) -> RgbaImage {
+    let frame = RgbaImage.new(width, height)
+    if width == 0 || height == 0 {
+        return frame
+    }
+
+    // Dashed Co-Op Shield circle
+    if shield_opt is .Some(shield) {
+        let hx = shield.0
+        let hy = shield.1
+        let hr = shield.2
+        if hr.is_finite() && hr > 4.0 {
+            let clamped_r = if hr < 4096.0 { hr } else { 4096.0 }
+            let raw_steps = (clamped_r * std.f64.TAU).to_i64()
+            let steps = if raw_steps < 64 { 64 } else if raw_steps > 4096 { 4096 } else { raw_steps }
+            let s: i64 = 0
+            while s < steps {
+                if ((s / 8) % 2) == 0 {
+                    let ang = (s.to_f64() / steps.to_f64()) * std.f64.TAU
+                    let px = (hx + ang.cos() * hr).round().to_i64()
+                    let py = (hy + ang.sin() * hr).round().to_i64()
+                    for oy in -1i64..=1i64 {
+                        for ox in -1i64..=1i64 {
+                            blend_rgba_px(mut frame, px + ox, py + oy, 34, 211, 238, 0.72)
+                        }
+                    }
+                }
+                s += 1
+            }
+        }
+    }
+
+    // Glowing halo + crisp arrow marker for every cursor
+    for i in 0..cursors.len() {
+        let c = cursors[i]
+        let cx = c.x.round().to_i64()
+        let cy = c.y.round().to_i64()
+        let cr: u8 = if c.escalated { 245 } else { c.r }
+        let cg: u8 = if c.escalated { 158 } else { c.g }
+        let cb: u8 = if c.escalated { 11 } else { c.b }
+
+        for dy in -18i64..=18i64 {
+            for dx in -18i64..=18i64 {
+                let d2 = (dx * dx + dy * dy).to_f64()
+                if d2 <= 324.0 {
+                    let t = 1.0 - d2.sqrt() / 18.0
+                    let fall = t * t * 0.45
+                    blend_rgba_px(mut frame, cx + dx, cy + dy, cr, cg, cb, fall)
+                }
+            }
+        }
+
+        // Stylized filled arrow tip pointing up-left at (cx, cy)
+        for dy in 0i64..16i64 {
+            let max_dx = (dy * 11) / 16
+            for dx in 0i64..=max_dx {
+                let edge = dx == 0 || dx == max_dx || dy == 15
+                if edge {
+                    blend_rgba_px(mut frame, cx + dx, cy + dy, 248, 250, 252, 0.98)
+                } else {
+                    blend_rgba_px(mut frame, cx + dx, cy + dy, cr, cg, cb, 0.95)
+                }
+            }
+        }
+    }
+
+    frame
+}
+
+/// Encode an `RgbImage` as a binary Netpbm P6 PPM byte stream.
+pub fn encode_ppm(img: RgbImage) -> Vec<u8> {
+    let header = "P6\n${img.width} ${img.height}\n255\n"
+    let out = Vec.with_capacity_u8(header.len() + img.data.len())
+    out.push_str(header)
+    out.push_bytes(img.data.view_of())
+    out
+}
+
+/// Composite an `RgbaImage` over the Psycursis dark slate backdrop `(4, 8, 18)` and encode as P6 PPM.
+pub fn rgba_to_ppm(img: RgbaImage) -> Vec<u8> {
+    let pixels = img.width * img.height
+    let rgb = Vec.with_capacity_u8(pixels * 3)
+    for i in 0..pixels {
+        let si = i * 4
+        let a = img.data[si + 3].to_f64() / 255.0
+        let r = (img.data[si].to_f64() * a + 4.0 * (1.0 - a)).round().clamp(0.0, 255.0).to_u8()
+        let g = (img.data[si + 1].to_f64() * a + 8.0 * (1.0 - a)).round().clamp(0.0, 255.0).to_u8()
+        let b = (img.data[si + 2].to_f64() * a + 18.0 * (1.0 - a)).round().clamp(0.0, 255.0).to_u8()
+        rgb.push(r)
+        rgb.push(g)
+        rgb.push(b)
+    }
+    encode_ppm(RgbImage {
+        width: img.width,
+        height: img.height,
+        data: rgb,
+    })
+}

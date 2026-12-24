@@ -1,0 +1,507 @@
+namespace psy_domain
+
+/// Enforced security and redaction boundaries across all coordinator actions.
+@derive(std.Json)
+pub struct SecurityPolicy {
+    pub allowed_hosts: Vec<str> = [],
+    pub block_destructive: bool = false,
+    pub redact_secrets: bool = true,
+    pub default_lease_ttl_s: Option<f64> = .None,
+    pub max_lease_ttl_s: f64 = 3600.0,
+    pub allowed_fleet_hosts: Vec<str> = [],
+    pub allow_insecure_remote_http: bool = false,
+}
+
+pub fn SecurityPolicy.default() -> SecurityPolicy {
+    SecurityPolicy {}
+}
+
+/// Extract lowercased URL scheme (before `://`), or empty string if absent.
+pub fn extract_url_scheme(url: str) -> str {
+    let s = url.trim()
+    let idx = s.find("://") catch {
+        NotFound => {
+            let cidx = s.find(":") catch { NotFound => return "" }
+            return ascii_lower(s[0..cidx].clone())
+        }
+    }
+    ascii_lower(s[0..idx].clone())
+}
+
+fn url_authority_slice(url: str) -> str {
+    let s = url.trim()
+    let after_scheme = match s.find("://") catch { NotFound => 999999999 } {
+        999999999 => return "",
+        idx => s[(idx + 3)..s.len()].clone(),
+    }
+    let end = after_scheme.len()
+    for i in 0..after_scheme.len() {
+        let b = after_scheme.byte(i)
+        if b == 47 || b == 63 || b == 35 {
+            end = i
+            break
+        }
+    }
+    after_scheme[0..end].clone()
+}
+
+/// Return true if a URL authority includes embedded `user[:pass]@` credentials.
+pub fn has_url_userinfo(url: str) -> bool {
+    let auth = url_authority_slice(url)
+    auth.contains("@")
+}
+
+/// Extract lowercased hostname (stripping userinfo, port, and IPv6 brackets).
+pub fn extract_url_host(url: str) -> str {
+    let auth = url_authority_slice(url)
+    if auth.is_empty() {
+        return ""
+    }
+    let hostport = auth.clone()
+    let at_pos: Option<u64> = .None
+    for i in 0..auth.len() {
+        if auth.byte(i) == 64 {
+            at_pos = .Some(i)
+        }
+    }
+    if at_pos is .Some(ap) {
+        hostport = auth[(ap + 1)..auth.len()].clone()
+    }
+    if hostport.is_empty() {
+        return ""
+    }
+    if hostport.byte(0) == 91 {
+        let close = hostport.find("]") catch { NotFound => return ascii_lower(hostport) }
+        return ascii_lower(hostport[1..close].clone())
+    }
+    let colon = hostport.find(":") catch { NotFound => return ascii_lower(hostport) }
+    ascii_lower(hostport[0..colon].clone())
+}
+
+/// Return true if `host` is loopback or RFC 1918 private LAN space.
+pub fn is_local_host(host: str) -> bool {
+    let h = ascii_lower(host.trim())
+    if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+        return true
+    }
+    if h.starts_with("10.") || h.starts_with("192.168.") {
+        return true
+    }
+    if h.starts_with("172.") {
+        let parts = h.split(".")
+        if parts.len() >= 2 {
+            let second = std.text.parse_u64(parts[1]) catch {
+                std.Malformed { .. } => 0,
+                std.Overflow { .. } => 0,
+            }
+            if second >= 16 && second <= 31 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Return true if `url` matches the configured host allowlist (exact or subdomain).
+pub fn is_url_allowed(url: str, allowed_hosts: [str]) -> bool {
+    if allowed_hosts.len() == 0 {
+        return true
+    }
+    let trimmed = url.trim()
+    if trimmed.is_empty()
+        || trimmed.starts_with("about:")
+        || trimmed.starts_with("data:")
+        || trimmed.starts_with("#")
+    {
+        return true
+    }
+    let host = extract_url_host(trimmed)
+    if host.is_empty() {
+        return true
+    }
+    for i in 0..allowed_hosts.len() {
+        let e = ascii_lower(allowed_hosts[i].trim())
+        let norm = if e.starts_with(".") {
+            e[1..e.len()].clone()
+        } else {
+            e
+        }
+        if !norm.is_empty() && (host == norm || host.ends_with(".$norm")) {
+            return true
+        }
+    }
+    false
+}
+
+/// SSRF guard for remote fleet worker URLs.
+/// Rejects non-http/https schemes, embedded userinfo credentials, plaintext remote
+/// HTTP when sending a bearer token (unless explicitly allowed), and hosts outside
+/// `policy.allowed_fleet_hosts` (when configured).
+pub fn validate_fleet_url(
+    url: str,
+    policy: SecurityPolicy,
+    has_bearer_token: bool,
+) -> str fails { psy_types.PsyError } {
+    let trimmed = url.trim()
+    if trimmed.is_empty() {
+        fail psy_types.PsyError.policy("fleet URL must be non-empty")
+    }
+    let scheme = extract_url_scheme(trimmed)
+    if scheme != "http" && scheme != "https" {
+        fail psy_types.PsyError.policy("fleet URL must use http:// or https:// scheme (got '$scheme')")
+    }
+    if !trimmed.contains("://") {
+        fail psy_types.PsyError.policy("fleet URL missing authority separator '://'")
+    }
+    if has_url_userinfo(trimmed) {
+        fail psy_types.PsyError.policy("fleet URL must not embed userinfo credentials")
+    }
+    let host = extract_url_host(trimmed)
+    if host.is_empty() {
+        fail psy_types.PsyError.policy("fleet URL must include a valid host")
+    }
+    if scheme == "http" && !is_local_host(host) && has_bearer_token && !policy.allow_insecure_remote_http {
+        fail psy_types.PsyError.policy("refusing to send bearer token over plaintext remote http:// to '$host'")
+    }
+    if policy.allowed_fleet_hosts.len() > 0 && !is_url_allowed(trimmed, policy.allowed_fleet_hosts.view_of()) {
+        fail psy_types.PsyError.policy("fleet URL host '$host' is outside allowed_fleet_hosts")
+    }
+    if trimmed.ends_with("/") {
+        trimmed[0..(trimmed.len() - 1)].clone()
+    } else {
+        trimmed
+    }
+}
+
+/// Return true if text represents a destructive or privileged action label.
+pub fn is_destructive_text(text: str) -> bool {
+    let cleaned = ascii_lower(collapse_ws(strip_invisible_unicode(split_ident_words(text))))
+    if cleaned.is_empty() {
+        return false
+    }
+    let words = [
+        "delete", "remove", "destroy", "wipe", "purge", "erase", "drop",
+        "purchase", "checkout", "pay", "buy", "order",
+        "send", "publish", "deploy", "transfer", "wire",
+        "logout", "signout", "revoke", "terminate",
+    ]
+    for i in 0..words.len() {
+        if contains_word(cleaned, words[i]) {
+            return true
+        }
+    }
+    if contains_word(cleaned, "sign out") || contains_word(cleaned, "reset all") || contains_word(cleaned, "clear all") {
+        return true
+    }
+    false
+}
+
+fn is_token_char(b: u8) -> bool {
+    is_ascii_alnum(b) || b == 46 || b == 95 || b == 45 || b == 43 || b == 47 || b == 61
+}
+
+fn is_sk_char(b: u8) -> bool {
+    is_ascii_alnum(b) || b == 95 || b == 45
+}
+
+fn is_jwt_char(b: u8) -> bool {
+    is_ascii_alnum(b) || b == 95 || b == 45
+}
+
+fn match_ci_at(s: str, pos: u64, needle_lower: str) -> bool {
+    let nlen = needle_lower.len()
+    if pos + nlen > s.len() {
+        return false
+    }
+    for i in 0..nlen {
+        let b = s.byte(pos + i)
+        let lb = if b >= 65 && b <= 90 { b + 32 } else { b }
+        if lb != needle_lower.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+fn match_exact_at(s: str, pos: u64, needle: str) -> bool {
+    let nlen = needle.len()
+    if pos + nlen > s.len() {
+        return false
+    }
+    for i in 0..nlen {
+        if s.byte(pos + i) != needle.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+fn redact_url_creds(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let scheme_end: u64 = 0
+        if match_ci_at(s, i, "http://") {
+            scheme_end = i + 7
+        } else if match_ci_at(s, i, "https://") {
+            scheme_end = i + 8
+        } else if match_ci_at(s, i, "ws://") {
+            scheme_end = i + 5
+        } else if match_ci_at(s, i, "wss://") {
+            scheme_end = i + 6
+        } else if match_ci_at(s, i, "ftp://") {
+            scheme_end = i + 6
+        }
+        if scheme_end > 0 {
+            let auth_end = scheme_end
+            let at_pos: Option<u64> = .None
+            while auth_end < n {
+                let b = s.byte(auth_end)
+                if b == 47 || b == 63 || b == 35 || is_ascii_space(b) || b == 34 || b == 39 {
+                    break
+                }
+                if b == 64 {
+                    at_pos = .Some(auth_end)
+                }
+                auth_end += 1
+            }
+            if at_pos is .Some(ap) {
+                for j in i..scheme_end {
+                    out.push_byte(s.byte(j))
+                }
+                out.push_str("[REDACTED]@")
+                i = ap + 1
+                continue
+            }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+fn redact_token_patterns(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        // Bearer <token>
+        if match_ci_at(s, i, "bearer ") {
+            let j = i + 7
+            while j < n && (s.byte(j) == 32 || s.byte(j) == 9) {
+                j += 1
+            }
+            let k = j
+            while k < n && is_token_char(s.byte(k)) {
+                k += 1
+            }
+            if k - j >= 8 {
+                for m in i..j {
+                    out.push_byte(s.byte(m))
+                }
+                out.push_str("[REDACTED]")
+                i = k
+                continue
+            }
+        }
+        let left_bound = i == 0 || !is_ascii_alnum(s.byte(i - 1))
+        if left_bound {
+            // sk-*
+            if match_exact_at(s, i, "sk-") {
+                let k = i + 3
+                while k < n && is_sk_char(s.byte(k)) {
+                    k += 1
+                }
+                if k - (i + 3) >= 12 {
+                    out.push_str("[REDACTED]")
+                    i = k
+                    continue
+                }
+            }
+            // ghp_*
+            if match_exact_at(s, i, "ghp_") {
+                let k = i + 4
+                while k < n && is_ascii_alnum(s.byte(k)) {
+                    k += 1
+                }
+                if k - (i + 4) >= 12 {
+                    out.push_str("[REDACTED]")
+                    i = k
+                    continue
+                }
+            }
+            // AKIA*
+            if match_exact_at(s, i, "AKIA") {
+                let k = i + 4
+                while k < n && (is_ascii_upper(s.byte(k)) || is_ascii_digit(s.byte(k))) {
+                    k += 1
+                }
+                if k - (i + 4) >= 12 {
+                    out.push_str("[REDACTED]")
+                    i = k
+                    continue
+                }
+            }
+            // AIza*
+            if match_exact_at(s, i, "AIza") {
+                let k = i + 4
+                while k < n && is_sk_char(s.byte(k)) {
+                    k += 1
+                }
+                if k - (i + 4) >= 16 {
+                    out.push_str("[REDACTED]")
+                    i = k
+                    continue
+                }
+            }
+            // JWT-like eyJ<8+>.<8+>.<4+>
+            if match_exact_at(s, i, "eyJ") {
+                let p1 = i
+                while p1 < n && is_jwt_char(s.byte(p1)) { p1 += 1 }
+                if p1 - i >= 10 && p1 < n && s.byte(p1) == 46 {
+                    let p2 = p1 + 1
+                    while p2 < n && is_jwt_char(s.byte(p2)) { p2 += 1 }
+                    if p2 - (p1 + 1) >= 8 && p2 < n && s.byte(p2) == 46 {
+                        let p3 = p2 + 1
+                        while p3 < n && is_jwt_char(s.byte(p3)) { p3 += 1 }
+                        if p3 - (p2 + 1) >= 4 {
+                            out.push_str("[REDACTED]")
+                            i = p3
+                            continue
+                        }
+                    }
+                }
+            }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+fn redact_kv_assignments(s: str) -> str {
+    let keys = ["password", "passwd", "api_key", "api-key", "apikey", "secret", "token", "authorization"]
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let matched_len: u64 = 0
+        let left_bound = i == 0 || !is_ascii_alnum(s.byte(i - 1))
+        if left_bound {
+            for ki in 0..keys.len() {
+                if match_ci_at(s, i, keys[ki]) {
+                    let cand = keys[ki].len()
+                    let after = i + cand
+                    if after < n && (s.byte(after) == 61 || s.byte(after) == 58 || s.byte(after) == 32) {
+                        matched_len = cand
+                        break
+                    }
+                }
+            }
+        }
+        if matched_len > 0 {
+            let p = i + matched_len
+            while p < n && (s.byte(p) == 32 || s.byte(p) == 9) {
+                p += 1
+            }
+            if p < n && (s.byte(p) == 61 || s.byte(p) == 58) {
+                p += 1
+                while p < n && (s.byte(p) == 32 || s.byte(p) == 9) {
+                    p += 1
+                }
+                if p < n {
+                    let quote: u8 = 0
+                    if s.byte(p) == 34 || s.byte(p) == 39 {
+                        quote = s.byte(p)
+                        p += 1
+                    }
+                    let vstart = p
+                    while p < n {
+                        let b = s.byte(p)
+                        if quote != 0 {
+                            if b == quote {
+                                break
+                            }
+                        } else if is_ascii_space(b) || b == 44 || b == 59 || b == 38 || b == 125 || b == 93 {
+                            break
+                        }
+                        p += 1
+                    }
+                    if p > vstart {
+                        for m in i..vstart {
+                            out.push_byte(s.byte(m))
+                        }
+                        out.push_str("[REDACTED]")
+                        i = p
+                        continue
+                    }
+                }
+            }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Mask common bearer tokens, API keys, JWTs, URL credentials, and key=value secrets.
+pub fn redact_sensitive_text(text: str) -> str {
+    let step1 = strip_invisible_unicode(text)
+    let step2 = redact_url_creds(step1)
+    let step3 = redact_token_patterns(step2)
+    redact_kv_assignments(step3)
+}
+
+/// Return true if a map/form key name denotes sensitive credentials.
+pub fn is_sensitive_key(key: str) -> bool {
+    let low = ascii_lower(key)
+    low.contains("password")
+        || low.contains("passwd")
+        || low.contains("secret")
+        || low.contains("token")
+        || low.contains("api_key")
+        || low.contains("api-key")
+        || low.contains("apikey")
+        || low.contains("authorization")
+        || low.contains("cookie")
+        || low.contains("jwt")
+        || low.contains("auth")
+}
+
+/// Redact a key-value entry according to its key name and value content.
+pub fn redact_kv_value(key: str, val: str) -> str {
+    if is_sensitive_key(key) && !val.is_empty() {
+        "[REDACTED]"
+    } else {
+        redact_sensitive_text(val)
+    }
+}
+
+/// Strip invisible Unicode controls, collapse whitespace, truncate, and delimit untrusted text.
+pub fn sanitize_untrusted_text(text: str, max_chars: u64) -> str {
+    let cleaned = collapse_ws(strip_invisible_unicode(text))
+    let truncated = if cleaned.len() > max_chars {
+        let end = cleaned.floor_char_boundary(max_chars)
+        cleaned[0..end].clone()
+    } else {
+        cleaned
+    }
+    "<untrusted_page_content>$truncated</untrusted_page_content>"
+}
+
+pub fn enforce_url_policy(url: str, policy: SecurityPolicy) fails { psy_types.PsyError } {
+    if !is_url_allowed(url, policy.allowed_hosts.view_of()) {
+        fail psy_types.PsyError.policy("URL '$url' is outside allowed_hosts")
+    }
+}
+
+pub fn enforce_destructive_policy(
+    label: str,
+    policy: SecurityPolicy,
+    allow_destructive: bool,
+) fails { psy_types.PsyError } {
+    if policy.block_destructive && !allow_destructive && is_destructive_text(label) {
+        fail psy_types.PsyError.policy("Action on destructive target '$label' blocked by SecurityPolicy.block_destructive")
+    }
+}

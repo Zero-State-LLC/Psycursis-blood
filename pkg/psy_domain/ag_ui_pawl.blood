@@ -1,0 +1,277 @@
+namespace psy_domain
+
+pub const AG_UI_PROTOCOL_VERSION: str = "1.0"
+pub const PAWL_SCHEMA_VERSION: u64 = 1
+
+@derive(std.Json)
+pub struct AgUiEvent {
+    pub event_type: str,
+    pub name: str = "",
+    pub timestamp_ms: i64 = 0,
+    pub payload_json: str = "{}",
+}
+
+/// Encode an AG-UI 1.0 event as a single redacted SSE frame (`data: {...}\n\n`).
+pub fn encode_ag_ui_sse(ev: AgUiEvent) -> str {
+    let safe_type = escape_json_str(redact_sensitive_text(ev.event_type))
+    let safe_name = escape_json_str(redact_sensitive_text(ev.name))
+    let safe_payload = redact_sensitive_text(ev.payload_json)
+    let payload_lit = if safe_payload.trim().is_empty() { "{}" } else { safe_payload.trim() }
+    if safe_name.is_empty() {
+        "data: {\"type\":\"$safe_type\",\"protocolVersion\":\"$AG_UI_PROTOCOL_VERSION\",\"timestamp\":${ev.timestamp_ms},\"value\":$payload_lit}\n\n"
+    } else {
+        "data: {\"type\":\"$safe_type\",\"name\":\"$safe_name\",\"protocolVersion\":\"$AG_UI_PROTOCOL_VERSION\",\"timestamp\":${ev.timestamp_ms},\"value\":$payload_lit}\n\n"
+    }
+}
+
+/// Parse a single SSE frame into an `AgUiEvent`, skipping comments and `[DONE]`.
+pub fn parse_ag_ui_sse_frame(frame: str) -> Option<AgUiEvent> {
+    let lines = frame.lines()
+    let data_parts: Vec<str> = []
+    for i in 0..lines.len() {
+        let line = lines[i].trim_end()
+        if line.is_empty() || line.starts_with(":") {
+            continue
+        }
+        if line.starts_with("data:") {
+            let v = line[5..line.len()].clone()
+            if v.starts_with(" ") {
+                data_parts.push(v[1..v.len()].clone())
+            } else {
+                data_parts.push(v)
+            }
+        }
+    }
+    if data_parts.is_empty() {
+        return .None
+    }
+    let raw = std.text.join(data_parts, "\n").trim()
+    if raw.is_empty() || raw == "[DONE]" {
+        return .None
+    }
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return .None }
+    if kind != .Object {
+        return .None
+    }
+    let ev_type = ""
+    let ev_name = ""
+    let ts_ms: i64 = 0
+    while true {
+        let next = cur.next_field() catch { std.json.Bad { .. } => break }
+        let .Some(field) = next else { break }
+        let k = field.key_str() catch { std.json.Bad { .. } => "" }
+        if k == "type" {
+            ev_type = field.value.as_str() catch { std.json.Bad { .. } => "" }
+        } else if k == "name" {
+            ev_name = field.value.as_str() catch { std.json.Bad { .. } => "" }
+        } else if k == "timestamp" {
+            ts_ms = field.value.as_i64() catch { std.json.Bad { .. } => 0 }
+        }
+    }
+    if ev_type.is_empty() {
+        return .None
+    }
+    .Some(AgUiEvent {
+        event_type: ev_type,
+        name: ev_name,
+        timestamp_ms: ts_ms,
+        payload_json: raw,
+    })
+}
+
+/// Translate an internal `SwarmEvent` into an AG-UI 1.0 `CUSTOM` (or mapped lifecycle) event.
+pub fn translate_swarm_event_to_ag_ui(ev: psy_types.SwarmEvent) -> AgUiEvent {
+    let ev_type = if ev.kind == "run_started" {
+        "RUN_STARTED"
+    } else if ev.kind == "run_finished" {
+        "RUN_FINISHED"
+    } else if ev.kind == "run_error" {
+        "RUN_ERROR"
+    } else if ev.kind == "step_started" {
+        "STEP_STARTED"
+    } else if ev.kind == "step_finished" {
+        "STEP_FINISHED"
+    } else {
+        "CUSTOM"
+    }
+    let name = if ev_type == "CUSTOM" {
+        "psycursis.${ev.kind}"
+    } else {
+        ev.kind.clone()
+    }
+    AgUiEvent {
+        event_type: ev_type,
+        name,
+        timestamp_ms: ev.timestamp_ms,
+        payload_json: redact_sensitive_text(ev.payload_json),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pawl `schema_version: 1` Normalizer & Ratchet State
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct PawlRule {
+    pub rule: str,
+    pub severity: str,
+    pub message: str,
+}
+
+@derive(std.Json)
+pub struct PawlVerdict {
+    pub schema_version: u64,
+    pub tool: str,
+    pub kind: str,
+    pub status: str,
+    pub ratchet_state: str, // "pass" | "tightened" | "blocked" | "tamper"
+    pub exit_code: i64,
+    pub blocked: bool,
+    pub tightened: bool,
+    pub cursor_id: str,
+    pub pointer_id: i64,
+    pub rules: Vec<PawlRule>,
+}
+
+/// Normalize a Pawl `schema_version: 1` JSON report into a redacted visual verdict.
+pub fn normalize_pawl_report(
+    report_json: str,
+    cursor_id: str,
+    pointer_id: i64,
+) -> PawlVerdict fails { psy_types.PsyError } {
+    let trimmed = report_json.trim()
+    if trimmed.is_empty() {
+        fail psy_types.PsyError.invalid("pawl report JSON must not be empty")
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let rk = cur.kind() catch {
+        std.json.Bad { .. } => fail psy_types.PsyError.malformed("invalid pawl report JSON")
+    }
+    if rk != .Object {
+        fail psy_types.PsyError.invalid("pawl report must be a JSON object")
+    }
+
+    let schema_ver: u64 = PAWL_SCHEMA_VERSION
+    let kind = "check"
+    let raw_status = ""
+    let has_exit = false
+    let exit_code: i64 = 0
+    let explicit_tightened = false
+    let ok_flag = true
+    let tamper_flag = false
+    let rules: Vec<PawlRule> = []
+
+    while true {
+        let next = cur.next_field() catch {
+            std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed field in pawl report")
+        }
+        let .Some(field) = next else { break }
+        let k = field.key_str() catch { std.json.Bad { .. } => "" }
+        if k == "schema_version" {
+            schema_ver = field.value.as_u64() catch { std.json.Bad { .. } => PAWL_SCHEMA_VERSION }
+        } else if k == "kind" {
+            kind = ascii_lower(field.value.as_str() catch { std.json.Bad { .. } => "check" })
+        } else if k == "status" {
+            raw_status = ascii_lower(field.value.as_str() catch { std.json.Bad { .. } => "" })
+        } else if k == "exit_code" {
+            has_exit = true
+            exit_code = field.value.as_i64() catch { std.json.Bad { .. } => 1 }
+        } else if k == "tightened" {
+            explicit_tightened = field.value.as_bool() catch { std.json.Bad { .. } => false }
+        } else if k == "ok" {
+            ok_flag = field.value.as_bool() catch { std.json.Bad { .. } => true }
+        } else if k == "tamper" {
+            tamper_flag = field.value.as_bool() catch { std.json.Bad { .. } => false }
+        } else if k == "rules" || k == "problems" || k == "findings" {
+            let ak = field.value.kind() catch { std.json.Bad { .. } => .Null }
+            if ak == .Array {
+                while true {
+                    let ne = field.value.next_elem() catch { std.json.Bad { .. } => break }
+                    let .Some(item) = ne else { break }
+                    let ik = item.kind() catch { std.json.Bad { .. } => .Null }
+                    if ik != .Object { continue }
+                    let r_code = ""
+                    let r_sev = if k == "findings" { "warn" } else { "error" }
+                    let r_msg = ""
+                    while true {
+                        let rf = item.next_field() catch { std.json.Bad { .. } => break }
+                        let .Some(rfield) = rf else { break }
+                        let rkey = rfield.key_str() catch { std.json.Bad { .. } => "" }
+                        if rkey == "rule" || rkey == "code" {
+                            r_code = rfield.value.as_str() catch { std.json.Bad { .. } => "" }
+                        } else if rkey == "severity" {
+                            r_sev = ascii_lower(rfield.value.as_str() catch { std.json.Bad { .. } => r_sev })
+                        } else if rkey == "message" || rkey == "detail" {
+                            r_msg = redact_sensitive_text(rfield.value.as_str() catch { std.json.Bad { .. } => "" })
+                        }
+                    }
+                    if !r_code.is_empty() {
+                        if r_code.contains("TAMPER") {
+                            tamper_flag = true
+                        }
+                        if r_code == "BASELINE_TIGHTENED" {
+                            explicit_tightened = true
+                        }
+                        if rules.len() < 12 {
+                            rules.push(PawlRule {
+                                rule: r_code,
+                                severity: r_sev,
+                                message: r_msg,
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let status = if raw_status == "pass" || raw_status == "fail" || raw_status == "error" || raw_status == "tamper" {
+        raw_status
+    } else if has_exit {
+        if exit_code == 0 { "pass" } else if exit_code == 1 { "fail" } else { "error" }
+    } else if ok_flag {
+        "pass"
+    } else {
+        "fail"
+    }
+
+    let is_tamper = tamper_flag || status == "tamper" || status == "error"
+    let blocked = status != "pass" || is_tamper
+    let tightened = !blocked && explicit_tightened
+    let ratchet_state = if is_tamper {
+        "tamper"
+    } else if blocked {
+        "blocked"
+    } else if tightened {
+        "tightened"
+    } else {
+        "pass"
+    }
+    let resolved_exit = if has_exit {
+        exit_code
+    } else if !blocked {
+        0
+    } else if is_tamper {
+        2
+    } else {
+        1
+    }
+    let cid = if cursor_id.trim().is_empty() { "p$pointer_id" } else { cursor_id.trim() }
+
+    PawlVerdict {
+        schema_version: schema_ver,
+        tool: "pawl",
+        kind,
+        status,
+        ratchet_state,
+        exit_code: resolved_exit,
+        blocked,
+        tightened,
+        cursor_id: cid,
+        pointer_id,
+        rules,
+    }
+}

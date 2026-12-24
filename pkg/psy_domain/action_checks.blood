@@ -1,0 +1,251 @@
+namespace psy_domain
+
+pub const DEFAULT_EXPECT_TIMEOUT_MS: u64 = 3000
+pub const MAX_EXPECT_TIMEOUT_MS: u64 = 30000
+
+@derive(std.Json)
+pub struct ExpectSpec {
+    pub text: Option<str> = .None,
+    pub no_text: Option<str> = .None,
+    pub selector: Option<str> = .None,
+    pub no_selector: Option<str> = .None,
+    pub url: Option<str> = .None,
+    pub value: Option<str> = .None,
+    pub change: bool = false,
+    pub timeout_ms: u64 = 3000,
+}
+
+@derive(std.Json)
+pub struct PageStateSnapshot {
+    pub url: str = "",
+    pub visible_text: str = "",
+    pub raw_text: str = "",
+    pub visible_selectors: Vec<str> = [],
+    pub hidden_selectors: Vec<str> = [],
+    pub control_values: Vec<str> = [],
+    pub text_sig: str = "",
+    pub controls_sig: str = "",
+    pub lines: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct ExpectResult {
+    pub ok: bool,
+    pub already_true: bool,
+    pub missing: Vec<str>,
+    pub why: Map<str, str>,
+    pub appeared: Vec<str>,
+    pub gone: Vec<str>,
+    pub timeout_ms: u64,
+}
+
+pub fn ExpectSpec.has_condition(s: ExpectSpec) -> bool {
+    s.text.is_some()
+        || s.no_text.is_some()
+        || s.selector.is_some()
+        || s.no_selector.is_some()
+        || s.url.is_some()
+        || s.value.is_some()
+        || s.change
+}
+
+fn clamp_timeout(ms: u64) -> u64 {
+    if ms == 0 {
+        DEFAULT_EXPECT_TIMEOUT_MS
+    } else if ms > MAX_EXPECT_TIMEOUT_MS {
+        MAX_EXPECT_TIMEOUT_MS
+    } else {
+        ms
+    }
+}
+
+/// Parse an `expect` specification from JSON, validating supported fields and bounds.
+pub fn parse_expect_json(json_str: str) -> ExpectSpec fails { psy_types.PsyError } {
+    let trimmed = json_str.trim()
+    if trimmed.is_empty() {
+        fail psy_types.PsyError.invalid("expect JSON must not be empty")
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch {
+        std.json.Bad { .. } => fail psy_types.PsyError.malformed("invalid expect JSON")
+    }
+    if kind != .Object {
+        fail psy_types.PsyError.invalid("expect must be a JSON object")
+    }
+    let spec = ExpectSpec { timeout_ms: DEFAULT_EXPECT_TIMEOUT_MS }
+    while true {
+        let next = cur.next_field() catch {
+            std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed field in expect JSON")
+        }
+        let .Some(field) = next else { break }
+        let key = field.key_str() catch {
+            std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed key in expect JSON")
+        }
+        if key == "text" {
+            spec.text = .Some(field.value.as_str() catch {
+                std.json.Bad { .. } => fail psy_types.PsyError.invalid("expect.text must be a string")
+            })
+        } else if key == "no_text" {
+            spec.no_text = .Some(field.value.as_str() catch {
+                std.json.Bad { .. } => fail psy_types.PsyError.invalid("expect.no_text must be a string")
+            })
+        } else if key == "selector" {
+            spec.selector = .Some(field.value.as_str() catch {
+                std.json.Bad { .. } => fail psy_types.PsyError.invalid("expect.selector must be a string")
+            })
+        } else if key == "no_selector" {
+            spec.no_selector = .Some(field.value.as_str() catch {
+                std.json.Bad { .. } => fail psy_types.PsyError.invalid("expect.no_selector must be a string")
+            })
+        } else if key == "url" {
+            spec.url = .Some(field.value.as_str() catch {
+                std.json.Bad { .. } => fail psy_types.PsyError.invalid("expect.url must be a string")
+            })
+        } else if key == "value" {
+            spec.value = .Some(field.value.as_str() catch {
+                std.json.Bad { .. } => fail psy_types.PsyError.invalid("expect.value must be a string")
+            })
+        } else if key == "change" {
+            spec.change = field.value.as_bool() catch {
+                std.json.Bad { .. } => fail psy_types.PsyError.invalid("expect.change must be a boolean")
+            }
+        } else if key == "timeout_ms" {
+            let raw_t = field.value.as_u64() catch {
+                std.json.Bad { .. } => fail psy_types.PsyError.invalid("expect.timeout_ms must be a non-negative integer")
+            }
+            spec.timeout_ms = clamp_timeout(raw_t)
+        } else {
+            fail psy_types.PsyError.invalid("unknown expect field '$key'")
+        }
+    }
+    if !spec.has_condition() {
+        fail psy_types.PsyError.invalid("expect must specify at least one condition (text, no_text, selector, no_selector, url, value, change)")
+    }
+    spec
+}
+
+fn vec_contains_str(xs: [str], target: str) -> bool {
+    for i in 0..xs.len() {
+        if xs[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+fn compute_line_diff(before_lines: [str], after_lines: [str]) -> (Vec<str>, Vec<str>) {
+    let appeared: Vec<str> = []
+    let gone: Vec<str> = []
+    for i in 0..after_lines.len() {
+        let line = after_lines[i]
+        if !line.is_empty() && !vec_contains_str(before_lines, line) && appeared.len() < 8 {
+            appeared.push(line.clone())
+        }
+    }
+    for i in 0..before_lines.len() {
+        let line = before_lines[i]
+        if !line.is_empty() && !vec_contains_str(after_lines, line) && gone.len() < 8 {
+            gone.push(line.clone())
+        }
+    }
+    (appeared, gone)
+}
+
+fn check_single_state(
+    spec: ExpectSpec,
+    snap: PageStateSnapshot,
+    check_change: bool,
+    before: PageStateSnapshot,
+) -> (Vec<str>, Map<str, str>) {
+    let missing: Vec<str> = []
+    let why: Map<str, str> = Map.new()
+    let norm_vis = ascii_lower(collapse_ws(snap.visible_text))
+    let norm_raw = ascii_lower(collapse_ws(snap.raw_text))
+
+    if spec.text is .Some(want) {
+        let nw = ascii_lower(collapse_ws(want))
+        if !norm_vis.contains(nw) {
+            missing.push("text")
+            if norm_raw.contains(nw) {
+                why.insert("text", "on the page, but not visible")
+            } else {
+                why.insert("text", "not on the page")
+            }
+        }
+    }
+    if spec.no_text is .Some(unwanted) {
+        let nu = ascii_lower(collapse_ws(unwanted))
+        if norm_vis.contains(nu) {
+            missing.push("no_text")
+            why.insert("no_text", "still visible")
+        }
+    }
+    if spec.selector is .Some(sel) {
+        if !vec_contains_str(snap.visible_selectors.view_of(), sel) {
+            missing.push("selector")
+            if vec_contains_str(snap.hidden_selectors.view_of(), sel) {
+                why.insert("selector", "on the page, but not visible")
+            } else {
+                why.insert("selector", "not on the page")
+            }
+        }
+    }
+    if spec.no_selector is .Some(nsel) {
+        if vec_contains_str(snap.visible_selectors.view_of(), nsel) {
+            missing.push("no_selector")
+            why.insert("no_selector", "still visible")
+        }
+    }
+    if spec.url is .Some(u) {
+        if !snap.url.contains(u) {
+            missing.push("url")
+            why.insert("url", "the address is ${snap.url}")
+        }
+    }
+    if spec.value is .Some(v) {
+        let found = false
+        for i in 0..snap.control_values.len() {
+            if snap.control_values[i] == v {
+                found = true
+                break
+            }
+        }
+        if !found {
+            missing.push("value")
+            why.insert("value", "value '$v' not found on any visible control")
+        }
+    }
+    if spec.change && check_change {
+        let changed = snap.url != before.url
+            || snap.text_sig != before.text_sig
+            || snap.controls_sig != before.controls_sig
+            || snap.visible_text != before.visible_text
+        if !changed {
+            missing.push("change")
+            why.insert("change", "nothing visible changed")
+        }
+    }
+    (missing, why)
+}
+
+/// Evaluate an `ExpectSpec` against before/after visible page snapshots.
+pub fn evaluate_expect(
+    spec: ExpectSpec,
+    before: PageStateSnapshot,
+    after: PageStateSnapshot,
+) -> ExpectResult {
+    let pre = check_single_state(spec, before, false, before)
+    let already_true = !spec.change && pre.0.is_empty()
+    let post = check_single_state(spec, after, true, before)
+    let diff = compute_line_diff(before.lines.view_of(), after.lines.view_of())
+    ExpectResult {
+        ok: post.0.is_empty(),
+        already_true,
+        missing: post.0,
+        why: post.1,
+        appeared: diff.0,
+        gone: diff.1,
+        timeout_ms: clamp_timeout(spec.timeout_ms),
+    }
+}

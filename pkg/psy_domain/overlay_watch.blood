@@ -1,0 +1,405 @@
+namespace psy_domain
+
+/// Compact a JS module by stripping line/block comments outside strings and
+/// collapsing blank lines and redundant leading indentation.
+pub fn compact_js_module(source: str) -> str {
+    let stripped = std.bytes.Bytes.with_capacity(source.len())
+    let i: u64 = 0
+    let n = source.len()
+    let in_str: u8 = 0
+    let escaped = false
+    let in_line_comment = false
+    let in_block_comment = false
+
+    while i < n {
+        let b = source.byte(i)
+        if in_line_comment {
+            if b == 10 {
+                in_line_comment = false
+                stripped.push_byte(10)
+            }
+            i += 1
+            continue
+        }
+        if in_block_comment {
+            if b == 42 && i + 1 < n && source.byte(i + 1) == 47 {
+                in_block_comment = false
+                i += 2
+            } else {
+                if b == 10 {
+                    stripped.push_byte(10)
+                }
+                i += 1
+            }
+            continue
+        }
+        if in_str != 0 {
+            stripped.push_byte(b)
+            if escaped {
+                escaped = false
+            } else if b == 92 {
+                escaped = true
+            } else if b == in_str {
+                in_str = 0
+            }
+            i += 1
+            continue
+        }
+        if b == 34 || b == 39 || b == 96 {
+            in_str = b
+            stripped.push_byte(b)
+            i += 1
+            continue
+        }
+        if b == 47 && i + 1 < n {
+            let next = source.byte(i + 1)
+            if next == 47 {
+                in_line_comment = true
+                i += 2
+                continue
+            }
+            if next == 42 {
+                in_block_comment = true
+                i += 2
+                continue
+            }
+        }
+        stripped.push_byte(b)
+        i += 1
+    }
+
+    let cleaned = stripped.to_str() catch { std.Malformed { .. } => source.clone() }
+    let lines = cleaned.lines()
+    let out_lines: Vec<str> = []
+    for li in 0..lines.len() {
+        let trimmed = lines[li].trim()
+        if !trimmed.is_empty() {
+            out_lines.push(trimmed)
+        }
+    }
+    std.text.join(out_lines, "\n")
+}
+
+/// Scan JS/HTML source for unsafe DOM execution or HTML-injection sinks.
+pub fn verify_no_unsafe_dom_sinks(source: str) -> Vec<str> {
+    let sinks = [
+        ".innerHTML",
+        ".outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "eval(",
+        "new Function",
+    ]
+    let found: Vec<str> = []
+    for i in 0..sinks.len() {
+        if source.contains(sinks[i]) {
+            found.push(sinks[i].clone())
+        }
+    }
+    found
+}
+
+/// Render the self-contained, zero-innerHTML, zero-CDN Psycursis `/watch`
+/// Mission Control HTML/CSS/JS document.
+/// Uses `document.createElement`, `textContent`, and `replaceChildren`, with
+/// three views (`Viewport`, `2D Map` aurora treemap, `3D Strata` isometric stack),
+/// live WebMCP drawer, Smart-Act bar, and AG-UI 1.0 streaming `fetch()` SSE
+/// authenticated strictly via `Authorization: Bearer` header (never URL query strings).
+pub fn render_watch_html() -> str {
+r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Psycursis Mission Control</title>
+<style>
+  :root {
+    --bg: #070b14;
+    --panel: rgba(13, 20, 36, 0.88);
+    --line: rgba(56, 189, 248, 0.22);
+    --ink: #e2e8f0;
+    --muted: #94a3b8;
+    --cyan: #22d3ee;
+    --mint: #34d399;
+    --violet: #a78bfa;
+    --rose: #fb7185;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(circle at 20% 0%, #10203d 0%, var(--bg) 60%);
+    color: var(--ink);
+    font: 13px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(7, 11, 20, 0.92);
+  }
+  .brand { font-weight: 700; letter-spacing: 0.04em; color: var(--cyan); }
+  .tabs { display: flex; gap: 6px; }
+  button, input {
+    font: inherit;
+    color: var(--ink);
+    background: rgba(30, 41, 59, 0.85);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 5px 10px;
+  }
+  button { cursor: pointer; }
+  button[aria-pressed="true"] { background: rgba(34, 211, 238, 0.18); border-color: var(--cyan); }
+  main { display: grid; grid-template-columns: 1fr 330px; gap: 12px; padding: 12px; }
+  .stage, aside {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px;
+  }
+  .pane { display: none; min-height: 440px; }
+  .pane.active { display: block; }
+  .canvas-box { width: 100%; height: 420px; border-radius: 8px; background: #04070d; border: 1px solid var(--line); }
+  .bar { display: flex; gap: 8px; margin-bottom: 10px; }
+  .bar input { flex: 1; }
+  .list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow: auto; }
+  .card {
+    padding: 7px 9px;
+    border-radius: 7px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: rgba(15, 23, 42, 0.8);
+  }
+  .muted { color: var(--muted); font-size: 11px; }
+  .ok { color: var(--mint); }
+  .warn { color: var(--rose); }
+  #log { font-family: ui-monospace, monospace; font-size: 11px; max-height: 180px; overflow: auto; }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">PSYCURSIS 9 // MISSION CONTROL</span>
+  <div class="tabs" role="tablist">
+    <button type="button" data-view="viewport" aria-pressed="true">Viewport</button>
+    <button type="button" data-view="map" aria-pressed="false">2D Map</button>
+    <button type="button" data-view="strata" aria-pressed="false">3D Strata</button>
+  </div>
+</header>
+<main>
+  <section class="stage">
+    <div class="bar">
+      <input id="smart-input" type="text" placeholder="Smart-Act command (e.g. click Sign In)" aria-label="Smart-Act command" />
+      <button id="smart-btn" type="button">Execute</button>
+    </div>
+    <div id="pane-viewport" class="pane active">
+      <canvas id="viewport-canvas" class="canvas-box" aria-label="Live Viewport"></canvas>
+    </div>
+    <div id="pane-map" class="pane">
+      <canvas id="treemap-canvas" class="canvas-box" aria-label="2D Map Aurora Treemap"></canvas>
+    </div>
+    <div id="pane-strata" class="pane">
+      <canvas id="strata-canvas" class="canvas-box" aria-label="3D Strata Isometric Stack"></canvas>
+    </div>
+  </section>
+  <aside>
+    <div class="bar">
+      <input id="token-input" type="password" placeholder="Bearer token (header only)" aria-label="Bearer token" />
+      <button id="connect-btn" type="button">Connect</button>
+    </div>
+    <h3>WebMCP Tools <span id="webmcp-count" class="muted">0</span></h3>
+    <div id="webmcp-list" class="list"></div>
+    <h3>AG-UI 1.0 Stream</h3>
+    <div id="log" class="list"></div>
+  </aside>
+</main>
+<script>
+(() => {
+  const state = { view: 'viewport', tools: [], events: [], abort: null };
+  const logEl = document.getElementById('log');
+  const toolsEl = document.getElementById('webmcp-list');
+  const countEl = document.getElementById('webmcp-count');
+  const tokenEl = document.getElementById('token-input');
+  const smartEl = document.getElementById('smart-input');
+
+  const clearNode = (el) => { el.replaceChildren(); };
+
+  const addLog = (text, cls) => {
+    const row = document.createElement('div');
+    row.className = 'card ' + (cls || '');
+    row.textContent = text;
+    logEl.prepend(row);
+    while (logEl.childNodes.length > 40) logEl.removeChild(logEl.lastChild);
+  };
+
+  const authHeaders = (json) => {
+    const h = {};
+    if (json) h['Content-Type'] = 'application/json';
+    const tok = tokenEl.value.trim();
+    if (tok) h['Authorization'] = 'Bearer ' + tok;
+    return h;
+  };
+
+  const renderTools = () => {
+    countEl.textContent = String(state.tools.length);
+    clearNode(toolsEl);
+    if (!state.tools.length) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = 'No WebMCP tools discovered yet.';
+      toolsEl.appendChild(empty);
+      return;
+    }
+    for (const tool of state.tools) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      const title = document.createElement('strong');
+      title.textContent = String(tool.name || 'tool');
+      const desc = document.createElement('div');
+      desc.className = 'muted';
+      desc.textContent = String(tool.description || '');
+      card.appendChild(title);
+      card.appendChild(desc);
+      toolsEl.appendChild(card);
+    }
+  };
+
+  const drawTreemap = () => {
+    const canvas = document.getElementById('treemap-canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    canvas.width = canvas.clientWidth || 640;
+    canvas.height = canvas.clientHeight || 420;
+    ctx.fillStyle = '#04070d';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const cells = [
+      { label: 'Viewport', color: '#0891b2' },
+      { label: 'WebMCP', color: '#6366f1' },
+      { label: 'AG-UI 1.0', color: '#059669' },
+      { label: 'Pawl Ratchet', color: '#be123c' }
+    ];
+    const cw = canvas.width / 2 - 12;
+    const ch = canvas.height / 2 - 12;
+    cells.forEach((c, idx) => {
+      const x = 8 + (idx % 2) * (cw + 8);
+      const y = 8 + Math.floor(idx / 2) * (ch + 8);
+      ctx.fillStyle = c.color;
+      ctx.globalAlpha = 0.25;
+      ctx.fillRect(x, y, cw, ch);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = c.color;
+      ctx.strokeRect(x, y, cw, ch);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillText(c.label, x + 12, y + 24);
+    });
+  };
+
+  const drawStrata = () => {
+    const canvas = document.getElementById('strata-canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    canvas.width = canvas.clientWidth || 640;
+    canvas.height = canvas.clientHeight || 420;
+    ctx.fillStyle = '#04070d';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const layers = ['DOM & AX', 'WebMCP', 'Swarm Bus', 'Pawl Gate'];
+    layers.forEach((name, i) => {
+      const ox = canvas.width * 0.5 - 120;
+      const oy = 90 + i * 68;
+      ctx.fillStyle = 'rgba(34,211,238,0.14)';
+      ctx.strokeStyle = '#22d3ee';
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(ox + 180, oy - 30);
+      ctx.lineTo(ox + 260, oy + 10);
+      ctx.lineTo(ox + 80, oy + 40);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillText(name, ox + 75, oy + 12);
+    });
+  };
+
+  const setView = (view) => {
+    state.view = view;
+    document.querySelectorAll('button[data-view]').forEach((b) => {
+      b.setAttribute('aria-pressed', b.dataset.view === view ? 'true' : 'false');
+    });
+    document.getElementById('pane-viewport').classList.toggle('active', view === 'viewport');
+    document.getElementById('pane-map').classList.toggle('active', view === 'map');
+    document.getElementById('pane-strata').classList.toggle('active', view === 'strata');
+    if (view === 'map') drawTreemap();
+    if (view === 'strata') drawStrata();
+  };
+
+  document.querySelectorAll('button[data-view]').forEach((b) => {
+    b.addEventListener('click', () => setView(b.dataset.view));
+  });
+
+  const connectAgUi = async () => {
+    if (state.abort) state.abort.abort();
+    const ctrl = new AbortController();
+    state.abort = ctrl;
+    try {
+      const resp = await fetch('/events?format=ag-ui', {
+        method: 'GET',
+        headers: authHeaders(false),
+        signal: ctrl.signal
+      });
+      if (!resp.ok || !resp.body) {
+        addLog('AG-UI connect failed: HTTP ' + resp.status, 'warn');
+        return;
+      }
+      addLog('AG-UI 1.0 stream connected', 'ok');
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buf += dec.decode(chunk.value, { stream: true });
+        const frames = buf.split('\n\n');
+        buf = frames.pop() || '';
+        for (const frame of frames) {
+          const line = frame.split('\n').find((l) => l.startsWith('data:'));
+          if (!line) continue;
+          const raw = line.slice(5).trim();
+          if (!raw || raw === '[DONE]') continue;
+          try {
+            const ev = JSON.parse(raw);
+            addLog(String(ev.type || 'EVENT') + ' ' + String(ev.name || ''), 'ok');
+            if (ev.name === 'psycursis.webmcp' && ev.value && Array.isArray(ev.value.tools)) {
+              state.tools = ev.value.tools;
+              renderTools();
+            }
+          } catch (_) {}
+        }
+      }
+    } catch (err) {
+      if (err && err.name !== 'AbortError') addLog('Stream error', 'warn');
+    }
+  };
+
+  document.getElementById('connect-btn').addEventListener('click', connectAgUi);
+  document.getElementById('smart-btn').addEventListener('click', async () => {
+    const cmd = smartEl.value.trim();
+    if (!cmd) return;
+    try {
+      const r = await fetch('/api/smart_act', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ command: cmd })
+      });
+      addLog('smart_act HTTP ' + r.status + ': ' + cmd, r.ok ? 'ok' : 'warn');
+    } catch (_) {
+      addLog('smart_act request failed', 'warn');
+    }
+  });
+
+  renderTools();
+})();
+</script>
+</body>
+</html>"#
+}

@@ -1,0 +1,873 @@
+namespace psy_domain
+
+// ---------------------------------------------------------------------------
+// Window layouts & facing border portals
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, std.Json)
+pub struct WindowRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+pub fn WindowRect.cx(r: WindowRect) -> f64 {
+    r.x + r.width * 0.5
+}
+
+pub fn WindowRect.cy(r: WindowRect) -> f64 {
+    r.y + r.height * 0.5
+}
+
+/// Compute window rectangles for `grid`, `split_h`, `split_v`, `focus_sidebar`, or `cascade`.
+pub fn compute_window_layout(
+    layout: str,
+    count: u64,
+    screen_w: f64,
+    screen_h: f64,
+    gap: f64,
+) -> Vec<WindowRect> {
+    if count == 0 {
+        return []
+    }
+    let w = std.f64.max(100.0, screen_w)
+    let h = std.f64.max(100.0, screen_h)
+    let g = std.f64.max(0.0, gap)
+    let mode = ascii_lower(layout.trim())
+    let out: Vec<WindowRect> = []
+
+    if mode == "split_h" {
+        let total_gap = g * (count - 1).to_f64()
+        let cell_w = std.f64.max(40.0, (w - total_gap) / count.to_f64())
+        for i in 0..count {
+            out.push(WindowRect {
+                x: round_dec(i.to_f64() * (cell_w + g), 1),
+                y: 0.0,
+                width: round_dec(cell_w, 1),
+                height: round_dec(h, 1),
+            })
+        }
+        return out
+    }
+
+    if mode == "split_v" {
+        let total_gap = g * (count - 1).to_f64()
+        let cell_h = std.f64.max(40.0, (h - total_gap) / count.to_f64())
+        for i in 0..count {
+            out.push(WindowRect {
+                x: 0.0,
+                y: round_dec(i.to_f64() * (cell_h + g), 1),
+                width: round_dec(w, 1),
+                height: round_dec(cell_h, 1),
+            })
+        }
+        return out
+    }
+
+    if mode == "focus_sidebar" {
+        if count == 1 {
+            out.push(WindowRect { x: 0.0, y: 0.0, width: round_dec(w, 1), height: round_dec(h, 1) })
+            return out
+        }
+        let main_w = round_dec(std.f64.max(80.0, (w - g) * 0.65), 1)
+        let side_w = round_dec(std.f64.max(60.0, w - main_w - g), 1)
+        out.push(WindowRect { x: 0.0, y: 0.0, width: main_w, height: round_dec(h, 1) })
+        let side_n = count - 1
+        let side_h = std.f64.max(40.0, (h - g * (side_n - 1).to_f64()) / side_n.to_f64())
+        for i in 0..side_n {
+            out.push(WindowRect {
+                x: round_dec(main_w + g, 1),
+                y: round_dec(i.to_f64() * (side_h + g), 1),
+                width: side_w,
+                height: round_dec(side_h, 1),
+            })
+        }
+        return out
+    }
+
+    if mode == "cascade" {
+        let cw = round_dec(std.f64.max(120.0, w * 0.68), 1)
+        let ch = round_dec(std.f64.max(100.0, h * 0.68), 1)
+        let step_x = if count > 1 { std.f64.min(48.0, (w - cw) / (count - 1).to_f64()) } else { 0.0 }
+        let step_y = if count > 1 { std.f64.min(40.0, (h - ch) / (count - 1).to_f64()) } else { 0.0 }
+        for i in 0..count {
+            out.push(WindowRect {
+                x: round_dec(i.to_f64() * std.f64.max(0.0, step_x), 1),
+                y: round_dec(i.to_f64() * std.f64.max(0.0, step_y), 1),
+                width: cw,
+                height: ch,
+            })
+        }
+        return out
+    }
+
+    // Default: "grid"
+    let cols = std.f64.floor(std.f64.sqrt(count.to_f64())).to_u64()
+    if cols * cols < count {
+        cols += 1
+    }
+    if cols == 0 { cols = 1 }
+    let rows = (count + cols - 1) / cols
+    let cell_w = std.f64.max(40.0, (w - g * (cols - 1).to_f64()) / cols.to_f64())
+    let cell_h = std.f64.max(40.0, (h - g * (rows - 1).to_f64()) / rows.to_f64())
+    for i in 0..count {
+        let c = i % cols
+        let r = i / cols
+        out.push(WindowRect {
+            x: round_dec(c.to_f64() * (cell_w + g), 1),
+            y: round_dec(r.to_f64() * (cell_h + g), 1),
+            width: round_dec(cell_w, 1),
+            height: round_dec(cell_h, 1),
+        })
+    }
+    out
+}
+
+/// Compute local viewport coordinates for exit/entry wormhole portals facing across two windows.
+pub fn compute_facing_portal_points(
+    src: WindowRect,
+    dst: WindowRect,
+    inset_px: f64,
+) -> ((f64, f64), (f64, f64)) {
+    let dx = dst.cx() - src.cx()
+    let dy = dst.cy() - src.cy()
+    let pad_sx = std.f64.min(inset_px, src.width * 0.25)
+    let pad_sy = std.f64.min(inset_px, src.height * 0.25)
+    let pad_dx = std.f64.min(inset_px, dst.width * 0.25)
+    let pad_dy = std.f64.min(inset_px, dst.height * 0.25)
+    if std.f64.abs(dx) >= std.f64.abs(dy) {
+        if dx >= 0.0 {
+            return (
+                (round_dec(src.width - pad_sx, 1), round_dec(src.height * 0.5, 1)),
+                (round_dec(pad_dx, 1), round_dec(dst.height * 0.5, 1)),
+            )
+        }
+        return (
+            (round_dec(pad_sx, 1), round_dec(src.height * 0.5, 1)),
+            (round_dec(dst.width - pad_dx, 1), round_dec(dst.height * 0.5, 1)),
+        )
+    }
+    if dy >= 0.0 {
+        return (
+            (round_dec(src.width * 0.5, 1), round_dec(src.height - pad_sy, 1)),
+            (round_dec(dst.width * 0.5, 1), round_dec(pad_dy, 1)),
+        )
+    }
+    (
+        (round_dec(src.width * 0.5, 1), round_dec(pad_sy, 1)),
+        (round_dec(dst.width * 0.5, 1), round_dec(dst.height - pad_dy, 1)),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Weighted Fleet Allocation
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct FleetWorkerSpec {
+    pub name: str,
+    pub max_browsers: u64 = 10,
+    pub weight: f64 = 1.0,
+}
+
+@derive(std.Json)
+pub struct FleetAssignment {
+    pub name: str,
+    pub count: u64,
+    pub max_browsers: u64,
+    pub weight: f64,
+}
+
+/// Allocate `total_browsers` across fleet nodes weighted by `weight` and capped by `max_browsers`.
+pub fn plan_fleet_allocation(total_browsers: u64, workers: [FleetWorkerSpec]) -> Vec<FleetAssignment> {
+    if workers.len() == 0 {
+        return []
+    }
+    let out: Vec<FleetAssignment> = []
+    let caps: Vec<u64> = []
+    let weights: Vec<f64> = []
+    let total_weight: f64 = 0.0
+    for i in 0..workers.len() {
+        let cap = if workers[i].max_browsers == 0 { 1 } else { workers[i].max_browsers }
+        let wt = std.f64.max(0.1, workers[i].weight)
+        caps.push(cap)
+        weights.push(wt)
+        total_weight += wt
+        out.push(FleetAssignment {
+            name: workers[i].name.clone(),
+            count: 0,
+            max_browsers: cap,
+            weight: wt,
+        })
+    }
+    if total_browsers == 0 {
+        return out
+    }
+    if total_weight <= 0.0 {
+        total_weight = 1.0
+    }
+    let assigned: u64 = 0
+    for i in 0..out.len() {
+        let share = std.f64.floor((total_browsers.to_f64() * weights[i]) / total_weight).to_u64()
+        let take = if share > caps[i] { caps[i] } else { share }
+        out[i].count = take
+        assigned += take
+    }
+    let leftover = total_browsers - assigned
+    let order: Vec<u64> = []
+    for i in 0..out.len() {
+        order.push(i)
+    }
+    order.sort_by { a, b =>
+        if weights[a] > weights[b] {
+            .Less
+        } else if weights[a] < weights[b] {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    while leftover > 0 {
+        let progressed = false
+        for j in 0..order.len() {
+            let idx = order[j]
+            if out[idx].count < caps[idx] {
+                out[idx].count += 1
+                leftover -= 1
+                progressed = true
+                if leftover == 0 {
+                    break
+                }
+            }
+        }
+        if !progressed {
+            break
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Voice Conductor Intent Parser
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct ConductorIntent {
+    pub intent: str,
+    pub raw: str,
+    pub action: str = "",
+}
+
+pub fn parse_voice_command(utterance: str) -> ConductorIntent {
+    let text = ascii_lower(collapse_ws(utterance))
+    if contains_word(text, "matrix") || contains_word(text, "realities") || contains_word(text, "reality") || contains_word(text, "responsive") {
+        return ConductorIntent { intent: "matrix", raw: utterance.clone(), action: "run" }
+    }
+    if contains_word(text, "checkpoint") || contains_word(text, "restore") || contains_word(text, "save") {
+        let act = if contains_word(text, "restore") {
+            "restore"
+        } else if contains_word(text, "save") {
+            "save"
+        } else {
+            "list"
+        }
+        return ConductorIntent { intent: "checkpoint", raw: utterance.clone(), action: act }
+    }
+    if contains_word(text, "fault") || contains_word(text, "503") || text.contains("chaos proxy") {
+        let act = if contains_word(text, "clear") || contains_word(text, "off") { "clear" } else { "list" }
+        return ConductorIntent { intent: "fault", raw: utterance.clone(), action: act }
+    }
+    if contains_word(text, "playbook") || contains_word(text, "playbooks") {
+        return ConductorIntent { intent: "playbook", raw: utterance.clone(), action: "list" }
+    }
+    if contains_word(text, "bench") || contains_word(text, "benchmark") || contains_word(text, "native") {
+        let act = if contains_word(text, "bench") || contains_word(text, "benchmark") { "bench" } else { "status" }
+        return ConductorIntent { intent: "native", raw: utterance.clone(), action: act }
+    }
+    if contains_word(text, "boid") || contains_word(text, "boids") || contains_word(text, "physics") || contains_word(text, "repel") {
+        return ConductorIntent { intent: "physics", raw: utterance.clone(), action: "apply" }
+    }
+    if contains_word(text, "vision") || contains_word(text, "lidar") || contains_word(text, "hotspot") {
+        return ConductorIntent { intent: "vision", raw: utterance.clone(), action: "scan" }
+    }
+    if contains_word(text, "dag") || text.contains("pipeline graph") || text.contains("topolog") {
+        return ConductorIntent { intent: "dag", raw: utterance.clone(), action: "plan" }
+    }
+    if contains_word(text, "memory") || contains_word(text, "remember") || contains_word(text, "episodic") {
+        return ConductorIntent { intent: "memory", raw: utterance.clone(), action: "query" }
+    }
+    if contains_word(text, "overlay") || contains_word(text, "compositor") || contains_word(text, "webgl") || contains_word(text, "warp") {
+        return ConductorIntent { intent: "overlay", raw: utterance.clone(), action: "inspect" }
+    }
+    ConductorIntent { intent: "status", raw: utterance.clone(), action: "get" }
+}
+
+// ---------------------------------------------------------------------------
+// Ghost Trace Comparator
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct GhostStep {
+    pub action: str,
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    pub latency_ms: f64 = 0.0,
+    pub mode: str = "",
+}
+
+@derive(std.Json)
+pub struct GhostStepDiff {
+    pub step: u64,
+    pub status: str,
+    pub dist_px: f64,
+    pub latency_delta_ms: f64,
+}
+
+@derive(std.Json)
+pub struct GhostDiffReport {
+    pub verdict: str,
+    pub baseline_steps: u64,
+    pub current_steps: u64,
+    pub matched_steps: u64,
+    pub missing_steps: u64,
+    pub self_heals: u64,
+    pub drift_max_px: f64,
+    pub step_diffs: Vec<GhostStepDiff>,
+}
+
+pub fn ghost_compare(
+    baseline: [GhostStep],
+    current: [GhostStep],
+    tolerance_px: f64,
+    tolerance_ms: f64,
+) -> GhostDiffReport {
+    let diffs: Vec<GhostStepDiff> = []
+    let matched: u64 = 0
+    let missing: u64 = 0
+    let self_heals: u64 = 0
+    let drift_max: f64 = 0.0
+    let any_drift = false
+
+    for i in 0..baseline.len() {
+        if i >= current.len() {
+            missing += 1
+            diffs.push(GhostStepDiff {
+                step: i,
+                status: "missing",
+                dist_px: 0.0,
+                latency_delta_ms: 0.0,
+            })
+            continue
+        }
+        let b = baseline[i]
+        let c = current[i]
+        let dist = round_dec(std.f64.hypot(c.x - b.x, c.y - b.y), 2)
+        if dist > drift_max {
+            drift_max = dist
+        }
+        if c.mode == "jev_self_heal" || c.mode == "self_heal" {
+            self_heals += 1
+        }
+        let lat_delta = round_dec(c.latency_ms - b.latency_ms, 2)
+        let drifted = dist > tolerance_px || lat_delta > tolerance_ms
+        if drifted {
+            any_drift = true
+        }
+        matched += 1
+        diffs.push(GhostStepDiff {
+            step: i,
+            status: if drifted { "drift" } else { "ok" },
+            dist_px: dist,
+            latency_delta_ms: lat_delta,
+        })
+    }
+
+    let verdict = if missing > 0 || self_heals > 0 {
+        "regression"
+    } else if any_drift {
+        "drift_warning"
+    } else {
+        "pass"
+    }
+    GhostDiffReport {
+        verdict,
+        baseline_steps: baseline.len(),
+        current_steps: current.len(),
+        matched_steps: matched,
+        missing_steps: missing,
+        self_heals,
+        drift_max_px: drift_max,
+        step_diffs: diffs,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5-Anchor Self-Healing Element Matcher
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct ElementFingerprint {
+    pub ref_id: str = "",
+    pub testid: str = "",
+    pub role: str = "",
+    pub label: str = "",
+    pub css_path: str = "",
+    pub rel_x: f64 = -1.0,
+    pub rel_y: f64 = -1.0,
+}
+
+@derive(std.Json)
+pub struct HealResult {
+    pub found: bool,
+    pub healed: bool,
+    pub strategy: str,
+    pub confidence: f64,
+    pub ref_id: str = "",
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+}
+
+/// Score a 5-anchor fingerprint against a list of snapshot elements.
+/// Strategies in descending confidence: direct_ref (1.0), testid (0.97),
+/// role_and_name (0.93), fuzzy_name (0.84), css_path (0.88),
+/// memory_selector (0.82), relative_bbox (0.55..0.80).
+pub fn heal_score(
+    elements: [DomElement],
+    fp: ElementFingerprint,
+    memory_selector: Option<str>,
+) -> HealResult {
+    let fp_lbl = ascii_lower(collapse_ws(fp.label))
+    let fp_role = ascii_lower(collapse_ws(fp.role))
+
+    // Anchor 0: direct ref (guarded by label sanity check)
+    if !fp.ref_id.is_empty() {
+        for i in 0..elements.len() {
+            let el = elements[i]
+            if el.ref_id == fp.ref_id {
+                let el_lbl = ascii_lower(collapse_ws(el.label))
+                if fp_lbl.is_empty()
+                    || el_lbl.is_empty()
+                    || fp_lbl == el_lbl
+                    || el_lbl.contains(fp_lbl)
+                    || fp_lbl.contains(el_lbl)
+                {
+                    return HealResult {
+                        found: true, healed: false, strategy: "direct_ref",
+                        confidence: 1.0, ref_id: el.ref_id.clone(), x: el.x, y: el.y,
+                    }
+                }
+            }
+        }
+    }
+
+    // Anchor 1: data-testid / id
+    if !fp.testid.trim().is_empty() {
+        let want = fp.testid.trim()
+        for i in 0..elements.len() {
+            let el = elements[i]
+            if el.testid.trim() == want {
+                return HealResult {
+                    found: true, healed: true, strategy: "testid",
+                    confidence: 0.97, ref_id: el.ref_id.clone(), x: el.x, y: el.y,
+                }
+            }
+        }
+    }
+
+    // Anchor 2: role + accessible name
+    if !fp_role.is_empty() || !fp_lbl.is_empty() {
+        let fuzzy_idx: Option<u64> = .None
+        for i in 0..elements.len() {
+            let el = elements[i]
+            let er = ascii_lower(collapse_ws(el.role))
+            let en = ascii_lower(collapse_ws(el.label))
+            if !fp_role.is_empty() && !fp_lbl.is_empty() && er == fp_role && en == fp_lbl {
+                return HealResult {
+                    found: true, healed: true, strategy: "role_and_name",
+                    confidence: 0.93, ref_id: el.ref_id.clone(), x: el.x, y: el.y,
+                }
+            }
+            if !fp_lbl.is_empty() && !en.is_empty() && (en.contains(fp_lbl) || fp_lbl.contains(en)) {
+                if fp_role.is_empty() || er == fp_role {
+                    fuzzy_idx = .Some(i)
+                }
+            }
+        }
+        if fuzzy_idx is .Some(idx) {
+            let el = elements[idx]
+            return HealResult {
+                found: true, healed: true, strategy: "fuzzy_name",
+                confidence: 0.84, ref_id: el.ref_id.clone(), x: el.x, y: el.y,
+            }
+        }
+    }
+
+    // Anchor 3: css_path and memory_selector
+    if !fp.css_path.trim().is_empty() {
+        let wc = fp.css_path.trim()
+        let stripped = if wc.starts_with("#") { wc[1..wc.len()].clone() } else { wc.clone() }
+        for i in 0..elements.len() {
+            let el = elements[i]
+            if el.css_path.trim() == wc || (!stripped.is_empty() && el.testid.trim() == stripped) {
+                return HealResult {
+                    found: true, healed: true, strategy: "css_path",
+                    confidence: 0.88, ref_id: el.ref_id.clone(), x: el.x, y: el.y,
+                }
+            }
+        }
+    }
+    if memory_selector is .Some(ms) {
+        let wc = ms.trim()
+        if !wc.is_empty() {
+            let stripped = if wc.starts_with("#") { wc[1..wc.len()].clone() } else { wc.clone() }
+            for i in 0..elements.len() {
+                let el = elements[i]
+                if el.css_path.trim() == wc || (!stripped.is_empty() && el.testid.trim() == stripped) {
+                    return HealResult {
+                        found: true, healed: true, strategy: "memory_selector",
+                        confidence: 0.82, ref_id: el.ref_id.clone(), x: el.x, y: el.y,
+                    }
+                }
+            }
+        }
+    }
+
+    // Anchor 4: nearest relative bounding box center
+    if fp.rel_x >= 0.0 && fp.rel_y >= 0.0 {
+        let best_idx: Option<u64> = .None
+        let best_d: f64 = 999.0
+        for i in 0..elements.len() {
+            let el = elements[i]
+            if el.width <= 0.0 && el.height <= 0.0 {
+                continue
+            }
+            let d = std.f64.hypot(el.x - fp.rel_x, el.y - fp.rel_y)
+            if d < best_d {
+                best_d = d
+                best_idx = .Some(i)
+            }
+        }
+        if best_idx is .Some(idx) {
+            if best_d <= 0.14 {
+                let el = elements[idx]
+                let conf = round_dec(std.f64.max(0.55, 0.80 - best_d), 3)
+                return HealResult {
+                    found: true, healed: true, strategy: "relative_bbox",
+                    confidence: conf, ref_id: el.ref_id.clone(), x: el.x, y: el.y,
+                }
+            }
+        }
+    }
+
+    HealResult { found: false, healed: false, strategy: "none", confidence: 0.0 }
+}
+
+// ---------------------------------------------------------------------------
+// Smart-Act Deterministic Parser & Scorer
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct IntentCandidate {
+    pub ref_id: str,
+    pub role: str = "",
+    pub tag: str = "",
+    pub label: str = "",
+    pub testid: str = "",
+    pub css_path: str = "",
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+}
+
+@derive(std.Json)
+pub struct SmartActCandidate {
+    pub ref_id: str,
+    pub verb: str,
+    pub label: str,
+    pub score: f64,
+    pub probability: f64,
+    pub destructive: bool,
+    pub x: f64,
+    pub y: f64,
+}
+
+pub fn parse_smart_act_verb(command: str) -> (str, str) {
+    let text = collapse_ws(command)
+    let low = ascii_lower(text)
+    if low.starts_with("submit ") { return ("submit", text[7..text.len()].clone().trim()) }
+    if low.starts_with("click on ") { return ("click", text[9..text.len()].clone().trim()) }
+    if low.starts_with("click ") { return ("click", text[6..text.len()].clone().trim()) }
+    if low.starts_with("press ") { return ("click", text[6..text.len()].clone().trim()) }
+    if low.starts_with("tap ") { return ("click", text[4..text.len()].clone().trim()) }
+    if low.starts_with("open ") { return ("click", text[5..text.len()].clone().trim()) }
+    if low.starts_with("type ") { return ("type", text[5..text.len()].clone().trim()) }
+    if low.starts_with("enter ") { return ("type", text[6..text.len()].clone().trim()) }
+    if low.starts_with("fill ") { return ("type", text[5..text.len()].clone().trim()) }
+    if low.starts_with("select ") { return ("select", text[7..text.len()].clone().trim()) }
+    if low.starts_with("choose ") { return ("select", text[7..text.len()].clone().trim()) }
+    if low.starts_with("check ") { return ("check", text[6..text.len()].clone().trim()) }
+    if low.starts_with("toggle ") { return ("check", text[7..text.len()].clone().trim()) }
+    ("click", text)
+}
+
+fn jaccard_tokens(a: [str], b: [str]) -> f64 {
+    if a.len() == 0 || b.len() == 0 {
+        return 0.0
+    }
+    let set_a: Set<str> = Set.new()
+    let set_b: Set<str> = Set.new()
+    for i in 0..a.len() { set_a.insert(a[i].clone()) }
+    for i in 0..b.len() { set_b.insert(b[i].clone()) }
+    let inter: u64 = 0
+    let av = set_a.items_view()
+    for i in 0..av.len() {
+        if set_b.contains(av[i]) {
+            inter += 1
+        }
+    }
+    let union_sz = set_a.len() + set_b.len() - inter
+    if union_sz == 0 { 0.0 } else { inter.to_f64() / union_sz.to_f64() }
+}
+
+fn verb_role_bonus(verb: str, tag: str, role: str) -> f64 {
+    let t = ascii_lower(tag)
+    let r = ascii_lower(role)
+    if verb == "click" {
+        if t == "button" || t == "a" || r == "button" || r == "link" || r == "menuitem" || r == "tab" {
+            return 1.2
+        }
+        if t == "textarea" || r == "textbox" { return -0.5 }
+        return 0.1
+    }
+    if verb == "submit" {
+        if t == "form" || r == "button" || t == "button" { return 1.3 }
+        return -0.3
+    }
+    if verb == "type" {
+        if t == "input" || t == "textarea" || r == "textbox" || r == "searchbox" || r == "email" || r == "password" {
+            return 1.5
+        }
+        if t == "button" || t == "a" { return -0.8 }
+        return 0.0
+    }
+    if verb == "select" {
+        if t == "select" || r == "combobox" || r == "listbox" || r == "option" { return 1.6 }
+        return -0.2
+    }
+    if verb == "check" {
+        if r == "checkbox" || r == "radio" || r == "switch" { return 1.7 }
+        return -0.3
+    }
+    0.0
+}
+
+/// Deterministically rank intent candidates and flag destructive targets.
+pub fn score_smart_act_candidates(
+    command: str,
+    candidates: [IntentCandidate],
+    top_k: u64,
+) -> Vec<SmartActCandidate> {
+    if candidates.len() == 0 {
+        return []
+    }
+    let parsed = parse_smart_act_verb(command)
+    let verb = parsed.0
+    let target = parsed.1
+    let tgt_norm = ascii_lower(collapse_ws(split_ident_words(target)))
+    let tgt_toks = tokenize_ascii(target)
+
+    let scored: Vec<SmartActCandidate> = []
+    for i in 0..candidates.len() {
+        let c = candidates[i]
+        let lbl_norm = ascii_lower(collapse_ws(split_ident_words(c.label)))
+        let lbl_toks = tokenize_ascii(c.label)
+        let tid_norm = ascii_lower(collapse_ws(split_ident_words(c.testid)))
+        let s: f64 = verb_role_bonus(verb, c.tag, c.role)
+        if !tgt_norm.is_empty() && !lbl_norm.is_empty() {
+            if lbl_norm == tgt_norm {
+                s += 3.0
+            } else if lbl_norm.contains(tgt_norm) || tgt_norm.contains(lbl_norm) {
+                s += 1.6
+            }
+        }
+        if !tgt_norm.is_empty() && !tid_norm.is_empty() && tid_norm.contains(tgt_norm) {
+            s += 1.2
+        }
+        s += jaccard_tokens(tgt_toks.view_of(), lbl_toks.view_of()) * 2.2
+        let destr = is_destructive_text(c.label) || is_destructive_text(c.testid)
+        scored.push(SmartActCandidate {
+            ref_id: c.ref_id.clone(),
+            verb: verb.clone(),
+            label: c.label.clone(),
+            score: round_dec(s, 3),
+            probability: 0.0,
+            destructive: destr,
+            x: c.x,
+            y: c.y,
+        })
+    }
+
+    scored.sort_by { a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal }
+    }
+    let k = if top_k == 0 {
+        1
+    } else if top_k > scored.len() {
+        scored.len()
+    } else {
+        top_k
+    }
+    let top = scored.slice(0, k)
+    let peak = top[0].score
+    let total_exp: f64 = 0.0
+    let exps: Vec<f64> = []
+    for i in 0..top.len() {
+        let e = std.f64.exp(top[i].score - peak)
+        exps.push(e)
+        total_exp += e
+    }
+    if total_exp <= 0.0 { total_exp = 1.0 }
+    for i in 0..top.len() {
+        top[i].probability = round_dec(exps[i] / total_exp, 4)
+    }
+    top
+}
+
+// ---------------------------------------------------------------------------
+// Action Cache Pure Typed Schema Validator (extract_with_schema_json)
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct SchemaField {
+    pub name: str,
+    pub field_type: str,
+    pub required: bool = true,
+}
+
+@derive(std.Json)
+pub struct SchemaExtractResult {
+    pub valid: bool,
+    pub missing_fields: Vec<str>,
+    pub type_errors: Vec<str>,
+    pub extracted: Map<str, str>,
+}
+
+/// Pure deterministic validator checking a JSON object string against typed field specs
+/// supporting `string`, `integer`, `number`, and `boolean`.
+pub fn extract_with_schema_json(
+    data_json: str,
+    schema: [SchemaField],
+) -> SchemaExtractResult fails { psy_types.PsyError } {
+    let trimmed = data_json.trim()
+    if trimmed.is_empty() {
+        fail psy_types.PsyError.invalid("data JSON must not be empty")
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let root_kind = cur.kind() catch {
+        std.json.Bad { .. } => fail psy_types.PsyError.malformed("invalid JSON payload")
+    }
+    if root_kind != .Object {
+        fail psy_types.PsyError.invalid("JSON payload must be an object")
+    }
+
+    let raw_kinds: Map<str, std.json.Kind> = Map.new()
+    let raw_vals: Map<str, str> = Map.new()
+    let is_int_map: Map<str, bool> = Map.new()
+    while true {
+        let next = cur.next_field() catch {
+            std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed field in JSON payload")
+        }
+        let .Some(field) = next else { break }
+        let key = field.key_str() catch {
+            std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed key in JSON payload")
+        }
+        let fkind = field.value.kind() catch {
+            std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed value for '$key'")
+        }
+        raw_kinds.insert(key.clone(), fkind)
+        if fkind == .Str {
+            let s = field.value.as_str() catch { std.json.Bad { .. } => "" }
+            raw_vals.insert(key, s)
+        } else if fkind == .Bool {
+            let b = field.value.as_bool() catch { std.json.Bad { .. } => false }
+            raw_vals.insert(key, if b { "true" } else { "false" })
+        } else if fkind == .Number {
+            let as_i = try {
+                let iv = field.value.as_i64()?
+                is_int_map.insert(key.clone(), true)
+                "$iv"
+            } catch {
+                std.json.Bad { .. } => {
+                    is_int_map.insert(key.clone(), false)
+                    let fv = field.value.as_f64() catch { std.json.Bad { .. } => 0.0 }
+                    "$fv"
+                }
+            }
+            raw_vals.insert(key, as_i)
+        } else if fkind == .Null {
+            raw_vals.insert(key, "")
+        } else {
+            raw_vals.insert(key, "")
+        }
+    }
+
+    let missing: Vec<str> = []
+    let type_errs: Vec<str> = []
+    let extracted: Map<str, str> = Map.new()
+    for i in 0..schema.len() {
+        let sf = schema[i]
+        let t = ascii_lower(sf.field_type.trim())
+        match raw_kinds.lookup(sf.name) {
+            .None => {
+                if sf.required {
+                    missing.push(sf.name.clone())
+                }
+            },
+            .Some(k) => {
+                if k == .Null {
+                    if sf.required {
+                        missing.push(sf.name.clone())
+                    }
+                    continue
+                }
+                let val_str = raw_vals.lookup(sf.name) ?? ""
+                if t == "string" || t == "str" {
+                    if k == .Str {
+                        extracted.insert(sf.name.clone(), val_str)
+                    } else {
+                        type_errs.push("${sf.name}: expected string")
+                    }
+                } else if t == "integer" || t == "int" {
+                    let ok_int = k == .Number && (is_int_map.lookup(sf.name) ?? false)
+                    if ok_int {
+                        extracted.insert(sf.name.clone(), val_str)
+                    } else {
+                        type_errs.push("${sf.name}: expected integer")
+                    }
+                } else if t == "number" || t == "float" {
+                    if k == .Number {
+                        extracted.insert(sf.name.clone(), val_str)
+                    } else {
+                        type_errs.push("${sf.name}: expected number")
+                    }
+                } else if t == "boolean" || t == "bool" {
+                    if k == .Bool {
+                        extracted.insert(sf.name.clone(), val_str)
+                    } else {
+                        type_errs.push("${sf.name}: expected boolean")
+                    }
+                } else {
+                    type_errs.push("${sf.name}: unknown schema type '$t'")
+                }
+            },
+        }
+    }
+    let valid = missing.is_empty() && type_errs.is_empty()
+    SchemaExtractResult {
+        valid,
+        missing_fields: missing,
+        type_errors: type_errs,
+        extracted,
+    }
+}

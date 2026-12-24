@@ -1,0 +1,322 @@
+namespace psy_storage
+
+/// Default PBKDF2-HMAC-SHA256 iteration count matching `auth_profiles.py`.
+///
+/// SECURITY NOTE: Blood's `std.crypto` is pre-alpha and unaudited per Blood
+/// upstream documentation. Do not rely on this store as a replacement for an
+/// audited OS keychain or hardware-backed secret manager in high-risk contexts.
+pub const DEFAULT_PBKDF2_ITERS: u32 = 120_000u32
+
+/// Compute SHA-256 digest (32 bytes) using Blood's `std.crypto.sha256`.
+/// Note: Blood's `std.crypto` is pre-alpha/unaudited per Blood upstream docs.
+pub fn sha256_bytes(data: [u8]) -> [u8; 32] {
+    std.crypto.sha256(data)
+}
+
+/// Compute HMAC-SHA256 tag (32 bytes) using Blood's `std.crypto.hmac_sha256`.
+/// Note: Blood's `std.crypto` is pre-alpha/unaudited per Blood upstream docs.
+pub fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] {
+    std.crypto.hmac_sha256(key, data)
+}
+
+/// Constant-time byte-slice equality comparison via `std.crypto.ct_eq`.
+pub fn ct_eq_bytes(a: [u8], b: [u8]) -> bool {
+    std.crypto.ct_eq(a, b)
+}
+
+/// Derive a key of `out_len` bytes using PBKDF2-HMAC-SHA256 (RFC 2898).
+/// Note: Blood's `std.crypto` is pre-alpha/unaudited per Blood upstream docs.
+pub fn pbkdf2_hmac_sha256(
+    password: [u8],
+    salt: [u8],
+    iterations: u32,
+    out_len: u64,
+) -> Vec<u8> fails { psy_types.PsyError } {
+    std.crypto.pbkdf2_hmac_sha256(password, salt, iterations, out_len) catch {
+        std.crypto.Pbkdf2Error.InvalidIterations => {
+            fail psy_types.PsyError.invalid("pbkdf2 iteration count must be >= 1")
+        },
+        std.crypto.Pbkdf2Error.EmptyOutput => {
+            fail psy_types.PsyError.invalid("pbkdf2 output length must be >= 1")
+        },
+        std.crypto.Pbkdf2Error.OutputTooLong => {
+            fail psy_types.PsyError.invalid("pbkdf2 output length exceeds limit")
+        },
+    }
+}
+
+/// Encrypt or decrypt `data` using a SHA-256 CTR stream cipher matching
+/// `auth_profiles.py`: keystream block `SHA256(enc_key || nonce || be64(counter))`.
+pub fn sha256_ctr_xor(data: [u8], enc_key: [u8], nonce: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len)
+    let offset: u64 = 0u64
+    let counter: u64 = 0u64
+    while offset < data.len {
+        let h = std.crypto.Sha256.new()
+        h.update(enc_key)
+        h.update(nonce)
+        let ctr_be: [u8; 8] = [
+            ((counter >> 56u64) & 0xFFu64).to_u8(),
+            ((counter >> 48u64) & 0xFFu64).to_u8(),
+            ((counter >> 40u64) & 0xFFu64).to_u8(),
+            ((counter >> 32u64) & 0xFFu64).to_u8(),
+            ((counter >> 24u64) & 0xFFu64).to_u8(),
+            ((counter >> 16u64) & 0xFFu64).to_u8(),
+            ((counter >> 8u64) & 0xFFu64).to_u8(),
+            (counter & 0xFFu64).to_u8(),
+        ]
+        h.update(ctr_be[0u64..8u64])
+        let block = h.finish()
+        let remaining = data.len - offset
+        let chunk = if remaining < 32u64 { remaining } else { 32u64 }
+        let i: u64 = 0u64
+        while i < chunk {
+            out.push(data[offset + i] ^ block[i])
+            i = i + 1u64
+        }
+        offset = offset + chunk
+        counter = counter + 1u64
+    }
+    out
+}
+
+/// Encrypted Encrypt-then-MAC envelope persisted inside `<slug>.enc.json`.
+@derive(std.Json)
+pub struct AuthProfileEnvelope {
+    pub kdf: str = "pbkdf2-sha256",
+    pub iters: u32 = DEFAULT_PBKDF2_ITERS,
+    pub salt_b64: str,
+    pub nonce_b64: str,
+    pub ciphertext_b64: str,
+    pub tag_b64: str,
+}
+
+/// On-disk encrypted auth profile document.
+@derive(std.Json)
+priv struct AuthProfileDoc {
+    pub schema_version: u64 = 1,
+    pub profile_name: str,
+    pub origin: str = "",
+    pub cookie_count: u64 = 0,
+    pub storage_keys: Vec<str> = Vec.new(),
+    pub updated_at_ms: i64 = 0,
+    pub envelope: AuthProfileEnvelope,
+}
+
+/// Redacted metadata summary returned by `save_profile` and `list_profiles`.
+/// Never contains decrypted cookies, tokens, or secret storage values.
+@derive(std.Json)
+pub struct AuthProfileSummary {
+    pub profile_name: str,
+    pub origin: str,
+    pub cookie_count: u64,
+    pub storage_keys: Vec<str>,
+    pub encrypted: bool,
+    pub updated_at_ms: i64,
+}
+
+/// Encrypted local auth profile store using PBKDF2-HMAC-SHA256 + SHA-256 CTR
+/// + HMAC-SHA256 (Encrypt-then-MAC) with constant-time tag verification.
+///
+/// SECURITY NOTE: Blood's `std.crypto` is pre-alpha and unaudited per Blood
+/// upstream documentation.
+pub struct AuthProfileStore {
+    pub base_dir: str,
+    pub iterations: u32,
+}
+
+/// Create an `AuthProfileStore` rooted at `base_dir` with default PBKDF2 iterations.
+pub fn AuthProfileStore.new(base_dir: str) -> AuthProfileStore {
+    AuthProfileStore { base_dir: base_dir.clone(), iterations: DEFAULT_PBKDF2_ITERS }
+}
+
+/// Create an `AuthProfileStore` with a custom PBKDF2 iteration count (useful for fast tests).
+pub fn AuthProfileStore.with_iterations(base_dir: str, iterations: u32) -> AuthProfileStore {
+    let it = if iterations == 0u32 { 1u32 } else { iterations }
+    AuthProfileStore { base_dir: base_dir.clone(), iterations: it }
+}
+
+/// Create an `AuthProfileStore` at `<state_dir>/auth_profiles`.
+pub fn AuthProfileStore.in_state_dir(state_dir: str) -> AuthProfileStore {
+    AuthProfileStore.new(join_path(state_dir, "auth_profiles"))
+}
+
+priv fn auth_profile_path(store: AuthProfileStore, name: str) -> str fails { psy_types.PsyError } {
+    let slug = sanitize_slug(name)?
+    join_path(store.base_dir, "${slug}.enc.json")
+}
+
+priv fn decode_b64_integrity(b64: str, field: str) -> Vec<u8> fails { psy_types.PsyError } {
+    let raw = std.bytes.of_str(b64)
+    std.enc.base64_decode_vec(raw.view_of(), .Standard) catch {
+        std.Malformed { .. } => {
+            fail psy_types.PsyError.integrity("corrupted base64 in auth profile field '${field}'")
+        }
+    }
+}
+
+priv fn push_slice_bytes(mut dst: Vec<u8>, src: [u8]) {
+    let i: u64 = 0u64
+    while i < src.len {
+        dst.push(src[i])
+        i = i + 1u64
+    }
+}
+
+priv fn compute_mac_input(salt: [u8], nonce: [u8], ciphertext: [u8]) -> Vec<u8> {
+    let mac_data: Vec<u8> = Vec.with_capacity(salt.len + nonce.len + ciphertext.len)
+    push_slice_bytes(mut mac_data, salt)
+    push_slice_bytes(mut mac_data, nonce)
+    push_slice_bytes(mut mac_data, ciphertext)
+    mac_data
+}
+
+/// Encrypt and atomically persist `secret_payload_json` under `<base_dir>/<slug>.enc.json`.
+pub fn AuthProfileStore.save_profile(
+    store: AuthProfileStore,
+    name: str,
+    origin: str,
+    cookie_count: u64,
+    storage_keys: Vec<str>,
+    secret_payload_json: str,
+    passphrase: str,
+) -> AuthProfileSummary needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    if passphrase.len() == 0u64 {
+        fail psy_types.PsyError.invalid("auth profile passphrase must not be empty")
+    }
+    let slug = sanitize_slug(name)?
+    ensure_dir(store.base_dir)?
+
+    let salt = std.sys.Random.bytes(16u64) catch {
+        std.os.Errno { code } => fail psy_types.PsyError.io("failed to generate salt: errno ${code}")
+    }
+    let nonce = std.sys.Random.bytes(16u64) catch {
+        std.os.Errno { code } => fail psy_types.PsyError.io("failed to generate nonce: errno ${code}")
+    }
+    let pass_bytes = std.bytes.of_str(passphrase)
+    let derived = pbkdf2_hmac_sha256(pass_bytes.view_of(), salt.view_of(), store.iterations, 64u64)?
+    let dview = derived.view_of()
+    let enc_key = dview[0u64..32u64]
+    let mac_key = dview[32u64..64u64]
+
+    let plain = std.bytes.of_str(secret_payload_json)
+    let ciphertext = sha256_ctr_xor(plain.view_of(), enc_key, nonce.view_of())
+    let mac_input = compute_mac_input(salt.view_of(), nonce.view_of(), ciphertext.view_of())
+    let tag = hmac_sha256(mac_key, mac_input.view_of())
+
+    let envelope = AuthProfileEnvelope {
+        kdf: "pbkdf2-sha256",
+        iters: store.iterations,
+        salt_b64: std.enc.base64_str(salt.view_of(), .Standard),
+        nonce_b64: std.enc.base64_str(nonce.view_of(), .Standard),
+        ciphertext_b64: std.enc.base64_str(ciphertext.view_of(), .Standard),
+        tag_b64: std.enc.base64_str(tag[0u64..32u64], .Standard),
+    }
+
+    let now_ms = wall_timestamp_ms()
+    let keys_copy: Vec<str> = Vec.with_capacity(storage_keys.len())
+    let i: u64 = 0u64
+    while i < storage_keys.len() && i < 40u64 {
+        keys_copy.push(storage_keys[i].clone())
+        i = i + 1u64
+    }
+    let doc = AuthProfileDoc {
+        schema_version: 1u64,
+        profile_name: slug.clone(),
+        origin: origin.clone(),
+        cookie_count,
+        storage_keys: keys_copy.clone(),
+        updated_at_ms: now_ms,
+        envelope,
+    }
+    let path = join_path(store.base_dir, "${slug}.enc.json")
+    atomic_write_json(path, doc)?
+
+    AuthProfileSummary {
+        profile_name: slug,
+        origin: origin.clone(),
+        cookie_count,
+        storage_keys: keys_copy,
+        encrypted: true,
+        updated_at_ms: now_ms,
+    }
+}
+
+/// Verify HMAC-SHA256 tag in constant time and decrypt an auth profile payload.
+/// Fails with `psy_types.ErrorKind.IntegrityFailure` on wrong passphrase or any tampering.
+pub fn AuthProfileStore.load_profile(
+    store: AuthProfileStore,
+    name: str,
+    passphrase: str,
+) -> str needs { std.sys.Fs } fails { psy_types.PsyError } {
+    if passphrase.len() == 0u64 {
+        fail psy_types.PsyError.integrity("auth profile integrity check failed: empty passphrase")
+    }
+    let path = auth_profile_path(store, name)?
+    let text = match read_text_safe(path) {
+        .Some(t) => t,
+        .None => fail psy_types.PsyError.not_found("auth profile not found: '${name}'"),
+    }
+    let doc = std.json.decode<AuthProfileDoc>(text) catch {
+        std.json.Bad { .. } => {
+            fail psy_types.PsyError.integrity("auth profile integrity check failed: malformed envelope")
+        }
+    }
+    if doc.envelope.iters == 0u32 {
+        fail psy_types.PsyError.integrity("auth profile integrity check failed: invalid iteration count")
+    }
+    let salt = decode_b64_integrity(doc.envelope.salt_b64, "salt_b64")?
+    let nonce = decode_b64_integrity(doc.envelope.nonce_b64, "nonce_b64")?
+    let ciphertext = decode_b64_integrity(doc.envelope.ciphertext_b64, "ciphertext_b64")?
+    let stored_tag = decode_b64_integrity(doc.envelope.tag_b64, "tag_b64")?
+    if stored_tag.len() != 32u64 || salt.len() == 0u64 || nonce.len() == 0u64 {
+        fail psy_types.PsyError.integrity("auth profile integrity check failed: invalid envelope lengths")
+    }
+
+    let pass_bytes = std.bytes.of_str(passphrase)
+    let derived = pbkdf2_hmac_sha256(pass_bytes.view_of(), salt.view_of(), doc.envelope.iters, 64u64)?
+    let dview = derived.view_of()
+    let enc_key = dview[0u64..32u64]
+    let mac_key = dview[32u64..64u64]
+
+    let mac_input = compute_mac_input(salt.view_of(), nonce.view_of(), ciphertext.view_of())
+    let expected_tag = hmac_sha256(mac_key, mac_input.view_of())
+    if !ct_eq_bytes(stored_tag.view_of(), expected_tag[0u64..32u64]) {
+        fail psy_types.PsyError.integrity("auth profile integrity check failed (wrong passphrase or tampered file)")
+    }
+
+    let plain = sha256_ctr_xor(ciphertext.view_of(), enc_key, nonce.view_of())
+    std.text.from_utf8_slice(plain.view_of()) catch {
+        std.Malformed { .. } => {
+            fail psy_types.PsyError.integrity("auth profile decrypted payload is not valid UTF-8")
+        }
+    }
+}
+
+/// List redacted summaries of all encrypted auth profiles. Never reads or exposes secrets.
+pub fn AuthProfileStore.list_profiles(store: AuthProfileStore) -> Vec<AuthProfileSummary> needs { std.sys.Fs } {
+    let out: Vec<AuthProfileSummary> = Vec.new()
+    let entries = list_dir_safe(store.base_dir)
+    for entry in entries {
+        if entry.kind == .File && std.text.ends_with(entry.name, ".enc.json") {
+            let full = join_path(store.base_dir, entry.name)
+            if read_json_safe<AuthProfileDoc>(full) is .Some(doc) {
+                out.push(AuthProfileSummary {
+                    profile_name: doc.profile_name,
+                    origin: doc.origin,
+                    cookie_count: doc.cookie_count,
+                    storage_keys: doc.storage_keys,
+                    encrypted: true,
+                    updated_at_ms: doc.updated_at_ms,
+                })
+            }
+        }
+    }
+    out
+}
+
+/// Delete an encrypted auth profile by name. Returns `true` if removed.
+pub fn AuthProfileStore.delete_profile(store: AuthProfileStore, name: str) -> bool needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let path = auth_profile_path(store, name)?
+    remove_file_if_exists(path)?
+}

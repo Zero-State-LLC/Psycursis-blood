@@ -1,0 +1,826 @@
+namespace psy_storage
+
+// ---------------------------------------------------------------------------
+// SwarmMemory (<dir>/memory.json)
+// ---------------------------------------------------------------------------
+
+/// One episodic memory record keyed by `(domain, key)`.
+@derive(std.Json)
+pub struct MemoryEntry {
+    pub domain: str,
+    pub key: str,
+    pub attempts: u64 = 0,
+    pub successes: u64 = 0,
+    pub success_rate: f64 = 0.0,
+    pub avg_latency_ms: f64 = 0.0,
+    pub best_selector: Option<str> = .None,
+    pub notes: Vec<str> = Vec.new(),
+    pub updated_at_ms: i64 = 0,
+}
+
+@derive(std.Json)
+priv struct MemoryFile {
+    pub schema_version: u64 = 1,
+    pub entries: Vec<MemoryEntry> = Vec.new(),
+}
+
+/// Persistent atomic JSON episodic memory keyed by `(domain, key)`.
+pub struct SwarmMemory {
+    pub path: str,
+    pub entries: Vec<MemoryEntry>,
+}
+
+/// Open a SwarmMemory backed by `<path>`, loading any existing records.
+pub fn SwarmMemory.open(path: str) -> SwarmMemory needs { std.sys.Fs } {
+    let entries = match read_json_safe<MemoryFile>(path) {
+        .Some(doc) => doc.entries,
+        .None => Vec.new(),
+    }
+    SwarmMemory { path: path.clone(), entries }
+}
+
+/// Open a SwarmMemory at `<dir>/memory.json`.
+pub fn SwarmMemory.open_in_dir(dir: str) -> SwarmMemory needs { std.sys.Fs } {
+    SwarmMemory.open(join_path(dir, "memory.json"))
+}
+
+priv fn memory_persist(m: SwarmMemory) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let snap: Vec<MemoryEntry> = Vec.with_capacity(m.entries.len())
+    for e in m.entries {
+        snap.push(e.clone())
+    }
+    let doc = MemoryFile { schema_version: 1u64, entries: move snap }
+    atomic_write_json(m.path, doc)?
+}
+
+/// Record an attempt outcome for `(domain, key)` and persist atomically.
+pub fn SwarmMemory.record(
+    mut m: SwarmMemory,
+    domain: str,
+    key: str,
+    success: bool,
+    latency_ms: f64,
+    selector: Option<str>,
+    note: str,
+) -> MemoryEntry needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let dom = if domain.trim().len() == 0u64 { "default" } else { domain.trim() }
+    let k = if key.trim().len() == 0u64 { "action" } else { key.trim() }
+    let now_ms = wall_timestamp_ms()
+    let lat = if latency_ms < 0.0 { 0.0 } else { latency_ms }
+
+    let found_idx: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < m.entries.len() {
+        let e = m.entries[i]
+        if e.domain == dom && e.key == k {
+            found_idx = .Some(i)
+            break
+        }
+        i = i + 1u64
+    }
+
+    let updated = match found_idx {
+        .Some(idx) => {
+            let prev = m.entries[idx].clone()
+            let new_attempts = prev.attempts + 1u64
+            let new_successes = if success { prev.successes + 1u64 } else { prev.successes }
+            let rate = new_successes.to_f64() / new_attempts.to_f64()
+            let avg = ((prev.avg_latency_ms * prev.attempts.to_f64()) + lat) / new_attempts.to_f64()
+            let best_sel = if success {
+                match selector {
+                    .Some(s) => {
+                        if s.len() > 0u64 { Option.Some(s.clone()) } else { prev.best_selector }
+                    },
+                    .None => prev.best_selector,
+                }
+            } else {
+                prev.best_selector
+            }
+            let notes = prev.notes
+            if note.len() > 0u64 {
+                notes.push(note.clone())
+                while notes.len() > 5u64 {
+                    let trimmed_notes: Vec<str> = Vec.with_capacity(5u64)
+                    let j: u64 = notes.len() - 5u64
+                    while j < notes.len() {
+                        trimmed_notes.push(notes[j].clone())
+                        j = j + 1u64
+                    }
+                    notes = move trimmed_notes
+                }
+            }
+            let next = MemoryEntry {
+                domain: dom,
+                key: k,
+                attempts: new_attempts,
+                successes: new_successes,
+                success_rate: rate,
+                avg_latency_ms: avg,
+                best_selector: best_sel,
+                notes: move notes,
+                updated_at_ms: now_ms,
+            }
+            let _ = std.mem.replace(mut m.entries[idx], next.clone())
+            next
+        },
+        .None => {
+            let notes: Vec<str> = Vec.new()
+            if note.len() > 0u64 {
+                notes.push(note.clone())
+            }
+            let best_sel: Option<str> = if success { selector.clone() } else { Option.None }
+            let next = MemoryEntry {
+                domain: dom.clone(),
+                key: k.clone(),
+                attempts: 1u64,
+                successes: if success { 1u64 } else { 0u64 },
+                success_rate: if success { 1.0 } else { 0.0 },
+                avg_latency_ms: lat,
+                best_selector: best_sel,
+                notes,
+                updated_at_ms: now_ms,
+            }
+            m.entries.push(next.clone())
+            next
+        },
+    }
+    memory_persist(m)?
+    updated
+}
+
+/// Query a specific `(domain, key)` entry if present.
+pub fn SwarmMemory.query(m: SwarmMemory, domain: str, key: str) -> Option<MemoryEntry> {
+    for e in m.entries {
+        if e.domain == domain && e.key == key {
+            return .Some(e.clone())
+        }
+    }
+    .None
+}
+
+/// List all entries, optionally filtered by `domain` (`None` returns all).
+pub fn SwarmMemory.list(m: SwarmMemory, domain: Option<str>) -> Vec<MemoryEntry> {
+    let out: Vec<MemoryEntry> = Vec.new()
+    for e in m.entries {
+        match domain {
+            .Some(d) => {
+                if e.domain == d {
+                    out.push(e.clone())
+                }
+            },
+            .None => out.push(e.clone()),
+        }
+    }
+    out
+}
+
+/// Clear all entries or only entries belonging to `domain`, persisting atomically.
+pub fn SwarmMemory.clear(
+    mut m: SwarmMemory,
+    domain: Option<str>,
+) -> u64 needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let before = m.entries.len()
+    match domain {
+        .Some(d) => {
+            let kept: Vec<MemoryEntry> = Vec.new()
+            for e in m.entries {
+                if e.domain != d {
+                    kept.push(e.clone())
+                }
+            }
+            m.entries = move kept
+        },
+        .None => {
+            m.entries = Vec.new()
+        },
+    }
+    let removed = before - m.entries.len()
+    memory_persist(m)?
+    removed
+}
+
+// ---------------------------------------------------------------------------
+// PlaybookStore (<dir>/playbooks/<slug>.json)
+// ---------------------------------------------------------------------------
+
+/// A single step inside a persisted playbook.
+@derive(std.Json)
+pub struct PlaybookStep {
+    pub tool: str,
+    pub args_json: str = "{}",
+}
+
+/// A persisted parameterized reflex playbook.
+@derive(std.Json)
+pub struct Playbook {
+    pub name: str,
+    pub description: str = "",
+    pub params_schema_json: str = "{}",
+    pub steps: Vec<PlaybookStep> = Vec.new(),
+    pub updated_at_ms: i64 = 0,
+}
+
+/// Compact summary returned by `PlaybookStore.list`.
+@derive(std.Json)
+pub struct PlaybookSummary {
+    pub name: str,
+    pub description: str,
+    pub step_count: u64,
+    pub updated_at_ms: i64,
+}
+
+/// Persistent JSON store for playbooks under `<base_dir>/<slug>.json`.
+pub struct PlaybookStore {
+    pub base_dir: str,
+}
+
+/// Create a `PlaybookStore` rooted at `base_dir`.
+pub fn PlaybookStore.new(base_dir: str) -> PlaybookStore {
+    PlaybookStore { base_dir: base_dir.clone() }
+}
+
+/// Create a `PlaybookStore` at `<state_dir>/playbooks`.
+pub fn PlaybookStore.in_state_dir(state_dir: str) -> PlaybookStore {
+    PlaybookStore { base_dir: join_path(state_dir, "playbooks") }
+}
+
+priv fn playbook_path(store: PlaybookStore, name: str) -> str fails { psy_types.PsyError } {
+    let slug = sanitize_slug(name)?
+    join_path(store.base_dir, "${slug}.json")
+}
+
+/// Save a playbook atomically and return the saved record with normalized slug and timestamp.
+pub fn PlaybookStore.save(
+    store: PlaybookStore,
+    name: str,
+    description: str,
+    params_schema_json: str,
+    steps: Vec<PlaybookStep>,
+) -> Playbook needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let slug = sanitize_slug(name)?
+    ensure_dir(store.base_dir)?
+    let pb = Playbook {
+        name: slug.clone(),
+        description: description.clone(),
+        params_schema_json: params_schema_json.clone(),
+        steps: steps.clone(),
+        updated_at_ms: wall_timestamp_ms(),
+    }
+    let path = join_path(store.base_dir, "${slug}.json")
+    atomic_write_json(path, pb.clone())?
+    pb
+}
+
+/// Load a playbook by name, returning `None` if absent or malformed.
+pub fn PlaybookStore.load(store: PlaybookStore, name: str) -> Option<Playbook> needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let path = playbook_path(store, name)?
+    read_json_safe<Playbook>(path)
+}
+
+/// Delete a playbook by name. Returns `true` if deleted, `false` if missing.
+pub fn PlaybookStore.delete(store: PlaybookStore, name: str) -> bool needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let path = playbook_path(store, name)?
+    remove_file_if_exists(path)?
+}
+
+/// List summaries of all valid playbooks in the store.
+pub fn PlaybookStore.list(store: PlaybookStore) -> Vec<PlaybookSummary> needs { std.sys.Fs } {
+    let out: Vec<PlaybookSummary> = Vec.new()
+    let entries = list_dir_safe(store.base_dir)
+    for entry in entries {
+        if entry.kind == .File && std.text.ends_with(entry.name, ".json") {
+            let full = join_path(store.base_dir, entry.name)
+            if read_json_safe<Playbook>(full) is .Some(pb) {
+                out.push(PlaybookSummary {
+                    name: pb.name,
+                    description: pb.description,
+                    step_count: pb.steps.len(),
+                    updated_at_ms: pb.updated_at_ms,
+                })
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// BaselineStore (<dir>/baselines/)
+// ---------------------------------------------------------------------------
+
+/// Metadata describing a named baseline snapshot or screenshot.
+@derive(std.Json)
+pub struct BaselineMeta {
+    pub name: str,
+    pub kind: str,
+    pub url: str = "",
+    pub size_bytes: u64 = 0,
+    pub updated_at_ms: i64 = 0,
+}
+
+/// Stored snapshot JSON baseline payload.
+@derive(std.Json)
+pub struct BaselineSnapshot {
+    pub name: str,
+    pub url: str = "",
+    pub elements_json: str = "[]",
+    pub updated_at_ms: i64 = 0,
+}
+
+/// Atomic filesystem store for named snapshot JSON and PNG screenshot baselines.
+pub struct BaselineStore {
+    pub base_dir: str,
+}
+
+/// Create a `BaselineStore` rooted at `base_dir`.
+pub fn BaselineStore.new(base_dir: str) -> BaselineStore {
+    BaselineStore { base_dir: base_dir.clone() }
+}
+
+/// Create a `BaselineStore` at `<state_dir>/baselines`.
+pub fn BaselineStore.in_state_dir(state_dir: str) -> BaselineStore {
+    BaselineStore { base_dir: join_path(state_dir, "baselines") }
+}
+
+priv fn baseline_snap_path(store: BaselineStore, name: str) -> str fails { psy_types.PsyError } {
+    let slug = sanitize_slug(name)?
+    join_path(store.base_dir, "snap_${slug}.json")
+}
+
+priv fn baseline_shot_path(store: BaselineStore, name: str) -> str fails { psy_types.PsyError } {
+    let slug = sanitize_slug(name)?
+    join_path(store.base_dir, "shot_${slug}.png")
+}
+
+/// Save a snapshot baseline atomically.
+pub fn BaselineStore.save_snapshot(
+    store: BaselineStore,
+    name: str,
+    url: str,
+    elements_json: str,
+) -> BaselineMeta needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let slug = sanitize_slug(name)?
+    ensure_dir(store.base_dir)?
+    let now_ms = wall_timestamp_ms()
+    let snap = BaselineSnapshot {
+        name: slug.clone(),
+        url: url.clone(),
+        elements_json: elements_json.clone(),
+        updated_at_ms: now_ms,
+    }
+    let encoded = std.json.encode(snap)
+    let path = join_path(store.base_dir, "snap_${slug}.json")
+    atomic_write_text(path, encoded)?
+    BaselineMeta {
+        name: slug,
+        kind: "snapshot",
+        url: url.clone(),
+        size_bytes: encoded.len(),
+        updated_at_ms: now_ms,
+    }
+}
+
+/// Load a snapshot baseline by name.
+pub fn BaselineStore.load_snapshot(store: BaselineStore, name: str) -> Option<BaselineSnapshot> needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let path = baseline_snap_path(store, name)?
+    read_json_safe<BaselineSnapshot>(path)
+}
+
+/// Delete a snapshot baseline by name.
+pub fn BaselineStore.delete_snapshot(store: BaselineStore, name: str) -> bool needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let path = baseline_snap_path(store, name)?
+    remove_file_if_exists(path)?
+}
+
+/// Save a PNG screenshot baseline atomically.
+pub fn BaselineStore.save_screenshot(
+    store: BaselineStore,
+    name: str,
+    png_bytes: [u8],
+) -> BaselineMeta needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let slug = sanitize_slug(name)?
+    ensure_dir(store.base_dir)?
+    let path = join_path(store.base_dir, "shot_${slug}.png")
+    atomic_write_bytes(path, png_bytes)?
+    BaselineMeta {
+        name: slug,
+        kind: "screenshot",
+        url: "",
+        size_bytes: png_bytes.len,
+        updated_at_ms: wall_timestamp_ms(),
+    }
+}
+
+/// Load raw PNG screenshot baseline bytes by name.
+pub fn BaselineStore.load_screenshot(store: BaselineStore, name: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let path = baseline_shot_path(store, name)?
+    read_bytes_safe(path)
+}
+
+/// Delete a screenshot baseline by name.
+pub fn BaselineStore.delete_screenshot(store: BaselineStore, name: str) -> bool needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let path = baseline_shot_path(store, name)?
+    remove_file_if_exists(path)?
+}
+
+/// List metadata for all snapshot and screenshot baselines in `store.base_dir`.
+pub fn BaselineStore.list(store: BaselineStore) -> Vec<BaselineMeta> needs { std.sys.Fs } {
+    let out: Vec<BaselineMeta> = Vec.new()
+    let entries = list_dir_safe(store.base_dir)
+    for entry in entries {
+        if entry.kind != .File {
+            continue
+        }
+        let full = join_path(store.base_dir, entry.name)
+        if std.text.starts_with(entry.name, "snap_") && std.text.ends_with(entry.name, ".json") {
+            if read_json_safe<BaselineSnapshot>(full) is .Some(snap) {
+                let sz = match try std.sys.Fs.stat(full) {
+                    .Ok(st) => st.len,
+                    .Err(_) => 0u64,
+                }
+                out.push(BaselineMeta {
+                    name: snap.name,
+                    kind: "snapshot",
+                    url: snap.url,
+                    size_bytes: sz,
+                    updated_at_ms: snap.updated_at_ms,
+                })
+            }
+        } else if std.text.starts_with(entry.name, "shot_") && std.text.ends_with(entry.name, ".png") {
+            let full_name = entry.name.clone()
+            let trimmed_name = full_name[5u64..(full_name.len() - 4u64)].clone()
+            let (sz, mtime_ms) = match try std.sys.Fs.stat(full) {
+                .Ok(st) => (st.len, st.modified.ns / 1_000_000i64),
+                .Err(_) => (0u64, 0i64),
+            }
+            out.push(BaselineMeta {
+                name: trimmed_name,
+                kind: "screenshot",
+                url: "",
+                size_bytes: sz,
+                updated_at_ms: mtime_ms,
+            })
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// ActionCache (<dir>/action_cache.json)
+// ---------------------------------------------------------------------------
+
+/// Cached selector entry keyed by `(origin, action_key)`.
+@derive(std.Json)
+pub struct CachedSelector {
+    pub origin: str,
+    pub action_key: str,
+    pub selector: str = "",
+    pub testid: str = "",
+    pub label: str = "",
+    pub hits: u64 = 0,
+    pub heals: u64 = 0,
+    pub updated_at_ms: i64 = 0,
+}
+
+@derive(std.Json)
+priv struct ActionCacheFile {
+    pub schema_version: u64 = 1,
+    pub entries: Vec<CachedSelector> = Vec.new(),
+}
+
+/// Persistent `(origin, action_key)` selector cache.
+pub struct ActionCache {
+    pub path: str,
+    pub entries: Vec<CachedSelector>,
+}
+
+/// Open an `ActionCache` backed by `path`.
+pub fn ActionCache.open(path: str) -> ActionCache needs { std.sys.Fs } {
+    let entries = match read_json_safe<ActionCacheFile>(path) {
+        .Some(doc) => doc.entries,
+        .None => Vec.new(),
+    }
+    ActionCache { path: path.clone(), entries }
+}
+
+/// Open an `ActionCache` at `<dir>/action_cache.json`.
+pub fn ActionCache.open_in_dir(dir: str) -> ActionCache needs { std.sys.Fs } {
+    ActionCache.open(join_path(dir, "action_cache.json"))
+}
+
+priv fn action_cache_persist(c: ActionCache) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let snap: Vec<CachedSelector> = Vec.with_capacity(c.entries.len())
+    for e in c.entries {
+        snap.push(e.clone())
+    }
+    let doc = ActionCacheFile { schema_version: 1u64, entries: move snap }
+    atomic_write_json(c.path, doc)?
+}
+
+priv fn normalize_origin(origin: str) -> str {
+    let t = origin.trim()
+    if t.len() == 0u64 {
+        return "default"
+    }
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < t.len() {
+        let b = std.text.byte(t, i)
+        if b >= 65u8 && b <= 90u8 {
+            std.text.push_byte(mut out, b + 32u8)
+        } else {
+            std.text.push_byte(mut out, b)
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+/// Look up a cached selector entry by `(origin, action_key)`.
+pub fn ActionCache.get(c: ActionCache, origin: str, action_key: str) -> Option<CachedSelector> {
+    let norm_origin = normalize_origin(origin)
+    let norm_key = action_key.trim()
+    for e in c.entries {
+        if normalize_origin(e.origin) == norm_origin && e.action_key == norm_key {
+            return .Some(e.clone())
+        }
+    }
+    .None
+}
+
+/// Insert or update a cached selector entry and persist atomically.
+pub fn ActionCache.put(
+    mut c: ActionCache,
+    origin: str,
+    action_key: str,
+    selector: str,
+    testid: str,
+    label: str,
+    healed: bool,
+) -> CachedSelector needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let norm_origin = normalize_origin(origin)
+    let norm_key = action_key.trim()
+    let now_ms = wall_timestamp_ms()
+
+    let found_idx: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < c.entries.len() {
+        let e = c.entries[i]
+        if normalize_origin(e.origin) == norm_origin && e.action_key == norm_key {
+            found_idx = .Some(i)
+            break
+        }
+        i = i + 1u64
+    }
+
+    let updated = match found_idx {
+        .Some(idx) => {
+            let prev = c.entries[idx].clone()
+            let next = CachedSelector {
+                origin: norm_origin.clone(),
+                action_key: norm_key.clone(),
+                selector: if selector.len() > 0u64 { selector.clone() } else { prev.selector },
+                testid: if testid.len() > 0u64 { testid.clone() } else { prev.testid },
+                label: if label.len() > 0u64 { label.clone() } else { prev.label },
+                hits: prev.hits + 1u64,
+                heals: if healed { prev.heals + 1u64 } else { prev.heals },
+                updated_at_ms: now_ms,
+            }
+            let _ = std.mem.replace(mut c.entries[idx], next.clone())
+            next
+        },
+        .None => {
+            let next = CachedSelector {
+                origin: norm_origin.clone(),
+                action_key: norm_key.clone(),
+                selector: selector.clone(),
+                testid: testid.clone(),
+                label: label.clone(),
+                hits: 1u64,
+                heals: if healed { 1u64 } else { 0u64 },
+                updated_at_ms: now_ms,
+            }
+            c.entries.push(next.clone())
+            next
+        },
+    }
+    action_cache_persist(c)?
+    updated
+}
+
+/// Remove a cached entry for `(origin, action_key)`. Returns `true` if removed.
+pub fn ActionCache.invalidate(
+    mut c: ActionCache,
+    origin: str,
+    action_key: str,
+) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let norm_origin = normalize_origin(origin)
+    let norm_key = action_key.trim()
+    let before = c.entries.len()
+    let kept: Vec<CachedSelector> = Vec.new()
+    for e in c.entries {
+        if !(normalize_origin(e.origin) == norm_origin && e.action_key == norm_key) {
+            kept.push(e.clone())
+        }
+    }
+    let removed = kept.len() < before
+    if removed {
+        c.entries = move kept
+        action_cache_persist(c)?
+    }
+    removed
+}
+
+/// List all cached selector entries.
+pub fn ActionCache.list(c: ActionCache) -> Vec<CachedSelector> {
+    let out: Vec<CachedSelector> = Vec.with_capacity(c.entries.len())
+    for e in c.entries {
+        out.push(e.clone())
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// SessionVault (<dir>/vault/<slug>.json)
+// ---------------------------------------------------------------------------
+
+/// Cookie record inside a redacted session vault snapshot.
+@derive(std.Json)
+pub struct VaultCookie {
+    pub name: str,
+    pub value: str,
+    pub domain: str = "",
+    pub path: str = "/",
+    pub http_only: bool = false,
+    pub secure: bool = false,
+}
+
+/// Stored redacted browser session snapshot.
+@derive(std.Json)
+pub struct VaultSession {
+    pub name: str,
+    pub url: str = "",
+    pub cookies: Vec<VaultCookie> = Vec.new(),
+    pub origins_json: str = "{}",
+    pub redacted: bool = true,
+    pub saved_at_ms: i64 = 0,
+}
+
+/// Metadata summary for a vaulted session.
+@derive(std.Json)
+pub struct VaultSummary {
+    pub name: str,
+    pub url: str,
+    pub cookie_count: u64,
+    pub redacted: bool,
+    pub saved_at_ms: i64,
+}
+
+/// Persistent vault storing redacted session snapshots under `<base_dir>/<slug>.json`.
+pub struct SessionVault {
+    pub base_dir: str,
+}
+
+/// Create a `SessionVault` rooted at `base_dir`.
+pub fn SessionVault.new(base_dir: str) -> SessionVault {
+    SessionVault { base_dir: base_dir.clone() }
+}
+
+/// Create a `SessionVault` at `<state_dir>/vault`.
+pub fn SessionVault.in_state_dir(state_dir: str) -> SessionVault {
+    SessionVault { base_dir: join_path(state_dir, "vault") }
+}
+
+priv fn vault_path(v: SessionVault, name: str) -> str fails { psy_types.PsyError } {
+    let slug = sanitize_slug(name)?
+    join_path(v.base_dir, "${slug}.json")
+}
+
+/// Save a session snapshot to `<base_dir>/<slug>.json`. When `redact` is true,
+/// sensitive cookie values are replaced with `"REDACTED"` and `origins_json` is
+/// passed through secret text redaction.
+pub fn SessionVault.save(
+    v: SessionVault,
+    name: str,
+    url: str,
+    cookies: Vec<VaultCookie>,
+    origins_json: str,
+    redact: bool,
+) -> VaultSummary needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let slug = sanitize_slug(name)?
+    ensure_dir(v.base_dir)?
+    let safe_cookies: Vec<VaultCookie> = Vec.with_capacity(cookies.len())
+    for c in cookies {
+        let safe_val = if redact && psy_domain.is_sensitive_key(c.name) {
+            "REDACTED"
+        } else if redact {
+            psy_domain.redact_sensitive_text(c.value)
+        } else {
+            c.value.clone()
+        }
+        safe_cookies.push(VaultCookie {
+            name: c.name.clone(),
+            value: safe_val,
+            domain: c.domain.clone(),
+            path: c.path.clone(),
+            http_only: c.http_only,
+            secure: c.secure,
+        })
+    }
+    let safe_origins = if redact { psy_domain.redact_sensitive_text(origins_json) } else { origins_json }
+    let now_ms = wall_timestamp_ms()
+    let cookie_count = safe_cookies.len()
+    let entry = VaultSession {
+        name: slug.clone(),
+        url: url.clone(),
+        cookies: move safe_cookies,
+        origins_json: safe_origins,
+        redacted: redact,
+        saved_at_ms: now_ms,
+    }
+    let path = join_path(v.base_dir, "${slug}.json")
+    atomic_write_json(path, entry)?
+    VaultSummary {
+        name: slug,
+        url: url.clone(),
+        cookie_count,
+        redacted: redact,
+        saved_at_ms: now_ms,
+    }
+}
+
+/// Load a vaulted session snapshot by name.
+pub fn SessionVault.load(v: SessionVault, name: str) -> Option<VaultSession> needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let path = vault_path(v, name)?
+    read_json_safe<VaultSession>(path)
+}
+
+/// List summaries for all vaulted session snapshots.
+pub fn SessionVault.list(v: SessionVault) -> Vec<VaultSummary> needs { std.sys.Fs } {
+    let out: Vec<VaultSummary> = Vec.new()
+    let entries = list_dir_safe(v.base_dir)
+    for entry in entries {
+        if entry.kind == .File && std.text.ends_with(entry.name, ".json") {
+            let full = join_path(v.base_dir, entry.name)
+            if read_json_safe<VaultSession>(full) is .Some(s) {
+                out.push(VaultSummary {
+                    name: s.name,
+                    url: s.url,
+                    cookie_count: s.cookies.len(),
+                    redacted: s.redacted,
+                    saved_at_ms: s.saved_at_ms,
+                })
+            }
+        }
+    }
+    out
+}
+
+/// Delete a vaulted session snapshot by name.
+pub fn SessionVault.delete(v: SessionVault, name: str) -> bool needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let path = vault_path(v, name)?
+    remove_file_if_exists(path)?
+}
+
+// ---------------------------------------------------------------------------
+// DaemonState (<dir>/daemon_<slug>.json)
+// ---------------------------------------------------------------------------
+
+/// Persisted state file for a running local CLI daemon session.
+@derive(std.Json)
+pub struct DaemonState {
+    pub session: str,
+    pub host: str,
+    pub port: u64,
+    pub token: str,
+    pub pid: u64 = 0,
+    pub started_at_ms: i64 = 0,
+}
+
+priv fn daemon_state_path(dir: str, name: str) -> str fails { psy_types.PsyError } {
+    let slug = sanitize_slug(name)?
+    join_path(dir, "daemon_${slug}.json")
+}
+
+/// Atomically persist daemon state to `<dir>/daemon_<slug>.json`.
+pub fn save_daemon_state(
+    dir: str,
+    name: str,
+    state: DaemonState,
+) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let path = daemon_state_path(dir, name)?
+    ensure_dir(dir)?
+    atomic_write_json(path, state)?
+    path
+}
+
+/// Load daemon state from `<dir>/daemon_<slug>.json`, returning `None` if absent or malformed.
+pub fn load_daemon_state(dir: str, name: str) -> Option<DaemonState> needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let path = daemon_state_path(dir, name)?
+    read_json_safe<DaemonState>(path)
+}
+
+/// Remove `<dir>/daemon_<slug>.json` if present.
+pub fn remove_daemon_state(dir: str, name: str) -> bool needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let path = daemon_state_path(dir, name)?
+    remove_file_if_exists(path)?
+}

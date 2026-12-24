@@ -1,0 +1,795 @@
+namespace psy_domain
+
+// ---------------------------------------------------------------------------
+// EventBus: ring buffer + monotonic sequence + filtered recent query
+// ---------------------------------------------------------------------------
+
+pub struct EventBus {
+    pub max_history: u64,
+    pub seq: u64,
+    pub events: Vec<psy_types.SwarmEvent>,
+}
+
+pub fn EventBus.new(max_history: u64) -> EventBus {
+    let cap = if max_history < 10 { 10 } else { max_history }
+    EventBus { max_history: cap, seq: 0, events: [] }
+}
+
+pub fn EventBus.publish(
+    mut bus: EventBus,
+    kind: str,
+    timestamp_ms: i64,
+    cursor_id: Option<str>,
+    payload_json: str,
+) -> psy_types.SwarmEvent {
+    bus.seq += 1
+    let ev = psy_types.SwarmEvent {
+        seq: bus.seq,
+        kind: kind.clone(),
+        timestamp_ms,
+        cursor_id: cursor_id.clone(),
+        payload_json: redact_sensitive_text(payload_json),
+    }
+    bus.events.push(ev.clone())
+    if bus.events.len() > bus.max_history {
+        let start = bus.events.len() - bus.max_history
+        bus.events = bus.events.slice(start, bus.events.len())
+    }
+    ev
+}
+
+pub fn EventBus.recent(
+    bus: EventBus,
+    limit: u64,
+    kind_filter: Option<str>,
+) -> Vec<psy_types.SwarmEvent> {
+    let matched: Vec<psy_types.SwarmEvent> = []
+    for i in 0..bus.events.len() {
+        let ev = bus.events[i]
+        let keep = match kind_filter {
+            .None => true,
+            .Some(k) => k.is_empty() || ev.kind == k,
+        }
+        if keep {
+            matched.push(ev.clone())
+        }
+    }
+    if limit == 0 || matched.len() <= limit {
+        matched
+    } else {
+        matched.slice(matched.len() - limit, matched.len())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SwarmBlackboard: redacted KV store + mutation history
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct BlackboardEntry {
+    pub key: str,
+    pub value: str,
+    pub updated_at_ms: i64,
+    pub revision: u64,
+}
+
+pub struct SwarmBlackboard {
+    pub entries: Map<str, BlackboardEntry>,
+    pub history: Vec<BlackboardEntry>,
+    pub max_history: u64,
+    pub revision: u64,
+}
+
+pub fn SwarmBlackboard.new(max_history: u64) -> SwarmBlackboard {
+    let cap = if max_history < 8 { 8 } else { max_history }
+    SwarmBlackboard {
+        entries: Map.new(),
+        history: [],
+        max_history: cap,
+        revision: 0,
+    }
+}
+
+pub fn SwarmBlackboard.set(
+    mut bb: SwarmBlackboard,
+    key: str,
+    value: str,
+    now_ms: i64,
+) -> BlackboardEntry {
+    bb.revision += 1
+    let safe_val = redact_kv_value(key, value)
+    let entry = BlackboardEntry {
+        key: key.clone(),
+        value: safe_val,
+        updated_at_ms: now_ms,
+        revision: bb.revision,
+    }
+    bb.entries.insert(key.clone(), entry.clone())
+    bb.history.push(entry.clone())
+    if bb.history.len() > bb.max_history {
+        let start = bb.history.len() - bb.max_history
+        bb.history = bb.history.slice(start, bb.history.len())
+    }
+    entry
+}
+
+pub fn SwarmBlackboard.get(bb: SwarmBlackboard, key: str) -> Option<BlackboardEntry> {
+    bb.entries.lookup(key)
+}
+
+pub fn SwarmBlackboard.delete(mut bb: SwarmBlackboard, key: str) -> bool {
+    bb.entries.remove(key).is_some()
+}
+
+pub fn SwarmBlackboard.keys(bb: SwarmBlackboard) -> Vec<str> {
+    let kv = bb.entries.keys_view()
+    let out: Vec<str> = []
+    for i in 0..kv.len() {
+        out.push(kv[i].clone())
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// HumanBubble: force-field repulsion around the human operator's real pointer
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, std.Json)
+pub struct HumanBubble {
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    pub radius: f64 = 110.0,
+    pub active: bool = false,
+    pub updated_at_ms: i64 = 0,
+}
+
+pub fn HumanBubble.to_bounds(b: HumanBubble) -> psy_types.RegionBounds {
+    psy_types.RegionBounds.new(
+        b.x - b.radius,
+        b.y - b.radius,
+        b.radius * 2.0,
+        b.radius * 2.0,
+    )
+}
+
+pub fn HumanBubble.deflect_point(b: HumanBubble, x: f64, y: f64, margin: f64) -> (f64, f64) {
+    if !b.active {
+        return (x, y)
+    }
+    let dx = x - b.x
+    let dy = y - b.y
+    let dist = std.f64.hypot(dx, dy)
+    let safe_r = std.f64.max(10.0, b.radius + margin)
+    if dist >= safe_r {
+        return (x, y)
+    }
+    if dist < 0.001 {
+        return (round_dec(b.x + safe_r, 2), round_dec(b.y, 2))
+    }
+    let scale = safe_r / dist
+    (round_dec(b.x + dx * scale, 2), round_dec(b.y + dy * scale, 2))
+}
+
+// ---------------------------------------------------------------------------
+// ReflexCompiler: compile, list, get, delete redacted action macros
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct ReflexStep {
+    pub action: str,
+    pub target: str = "",
+    pub value: str = "",
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    pub delay_ms: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct Reflex {
+    pub name: str,
+    pub steps: Vec<ReflexStep>,
+    pub compiled_at_ms: i64,
+}
+
+pub struct ReflexCompiler {
+    pub reflexes: Map<str, Reflex>,
+}
+
+pub fn ReflexCompiler.new() -> ReflexCompiler {
+    ReflexCompiler { reflexes: Map.new() }
+}
+
+pub fn ReflexCompiler.compile(
+    mut rc: ReflexCompiler,
+    name: str,
+    steps: [ReflexStep],
+    now_ms: i64,
+) -> Reflex fails { psy_types.PsyError } {
+    let trimmed = name.trim()
+    if trimmed.is_empty() {
+        fail psy_types.PsyError.invalid("reflex name must be non-empty")
+    }
+    let clean: Vec<ReflexStep> = []
+    for i in 0..steps.len() {
+        let s = steps[i]
+        clean.push(ReflexStep {
+            action: s.action.clone(),
+            target: redact_sensitive_text(s.target),
+            value: redact_sensitive_text(s.value),
+            x: s.x,
+            y: s.y,
+            delay_ms: s.delay_ms,
+        })
+    }
+    let r = Reflex {
+        name: trimmed.clone(),
+        steps: clean,
+        compiled_at_ms: now_ms,
+    }
+    rc.reflexes.insert(trimmed, r.clone())
+    r
+}
+
+pub fn ReflexCompiler.get(rc: ReflexCompiler, name: str) -> Option<Reflex> {
+    rc.reflexes.lookup(name.trim())
+}
+
+pub fn ReflexCompiler.delete(mut rc: ReflexCompiler, name: str) -> bool {
+    rc.reflexes.remove(name.trim()).is_some()
+}
+
+pub fn ReflexCompiler.list_names(rc: ReflexCompiler) -> Vec<str> {
+    let kv = rc.reflexes.keys_view()
+    let out: Vec<str> = []
+    for i in 0..kv.len() {
+        out.push(kv[i].clone())
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// CognitiveSketchBoard: live architecture/diagram whiteboard state
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct SketchNode {
+    pub id: str,
+    pub label: str,
+    pub x: f64,
+    pub y: f64,
+    pub kind: str = "node",
+    pub color: str = "#22d3ee",
+}
+
+@derive(std.Json)
+pub struct SketchEdge {
+    pub from_id: str,
+    pub to_id: str,
+    pub label: str = "",
+    pub color: str = "#10b981",
+    pub fault: bool = false,
+}
+
+@derive(std.Json)
+pub struct SketchNote {
+    pub x: f64,
+    pub y: f64,
+    pub text: str,
+    pub color: str = "#67e8f9",
+}
+
+pub struct CognitiveSketchBoard {
+    pub title: str,
+    pub nodes: Vec<SketchNode>,
+    pub edges: Vec<SketchEdge>,
+    pub notes: Vec<SketchNote>,
+    pub rev: u64,
+}
+
+pub fn CognitiveSketchBoard.new(title: str) -> CognitiveSketchBoard {
+    CognitiveSketchBoard {
+        title: title.clone(),
+        nodes: [],
+        edges: [],
+        notes: [],
+        rev: 0,
+    }
+}
+
+fn clamp01(v: f64) -> f64 {
+    round_dec(std.f64.clamp(v, 0.04, 0.96), 4)
+}
+
+pub fn CognitiveSketchBoard.add_node(mut board: CognitiveSketchBoard, node: SketchNode) {
+    board.nodes.push(SketchNode {
+        id: node.id.clone(),
+        label: redact_sensitive_text(node.label),
+        x: clamp01(node.x),
+        y: clamp01(node.y),
+        kind: node.kind.clone(),
+        color: node.color.clone(),
+    })
+    board.rev += 1
+}
+
+pub fn CognitiveSketchBoard.add_edge(mut board: CognitiveSketchBoard, edge: SketchEdge) {
+    board.edges.push(edge.clone())
+    board.rev += 1
+}
+
+pub fn CognitiveSketchBoard.add_note(mut board: CognitiveSketchBoard, note: SketchNote) {
+    board.notes.push(SketchNote {
+        x: clamp01(note.x),
+        y: clamp01(note.y),
+        text: redact_sensitive_text(note.text),
+        color: note.color.clone(),
+    })
+    board.rev += 1
+}
+
+pub fn CognitiveSketchBoard.clear(mut board: CognitiveSketchBoard) {
+    board.nodes.clear()
+    board.edges.clear()
+    board.notes.clear()
+    board.rev += 1
+}
+
+// ---------------------------------------------------------------------------
+// FrictionHeatmap: spatial cursor click/hesitation/ESC density tracker
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct HeatmapPoint {
+    pub x: f64,
+    pub y: f64,
+    pub weight: f64,
+    pub kind: str,
+    pub cursor_id: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct HeatmapBucket {
+    pub x: f64,
+    pub y: f64,
+    pub weight: f64,
+    pub count: u64,
+}
+
+pub struct FrictionHeatmap {
+    pub max_points: u64,
+    pub points: Vec<HeatmapPoint>,
+}
+
+pub fn FrictionHeatmap.new(max_points: u64) -> FrictionHeatmap {
+    let cap = if max_points < 16 { 16 } else { max_points }
+    FrictionHeatmap { max_points: cap, points: [] }
+}
+
+pub fn FrictionHeatmap.record(
+    mut hm: FrictionHeatmap,
+    x: f64,
+    y: f64,
+    weight: f64,
+    kind: str,
+    cursor_id: Option<str>,
+) {
+    let w = if weight <= 0.0 { 1.0 } else { weight }
+    hm.points.push(HeatmapPoint { x, y, weight: w, kind: kind.clone(), cursor_id: cursor_id.clone() })
+    if hm.points.len() > hm.max_points {
+        let start = hm.points.len() - hm.max_points
+        hm.points = hm.points.slice(start, hm.points.len())
+    }
+}
+
+pub fn FrictionHeatmap.snapshot(hm: FrictionHeatmap, cell_size: u64) -> Vec<HeatmapBucket> {
+    let cs = if cell_size < 20 { 20.0 } else { cell_size.to_f64() }
+    let buckets: Map<str, HeatmapBucket> = Map.new()
+    for i in 0..hm.points.len() {
+        let pt = hm.points[i]
+        let cx = std.f64.floor(pt.x / cs).to_i64()
+        let cy = std.f64.floor(pt.y / cs).to_i64()
+        let key = "$cx:$cy"
+        match buckets.lookup(key) {
+            .None => {
+                buckets.insert(key, HeatmapBucket {
+                    x: round_dec((cx.to_f64() + 0.5) * cs, 1),
+                    y: round_dec((cy.to_f64() + 0.5) * cs, 1),
+                    weight: round_dec(pt.weight, 2),
+                    count: 1,
+                })
+            },
+            .Some(b) => {
+                buckets.insert(key, HeatmapBucket {
+                    x: b.x,
+                    y: b.y,
+                    weight: round_dec(b.weight + pt.weight, 2),
+                    count: b.count + 1,
+                })
+            },
+        }
+    }
+    let keys = buckets.keys_view()
+    let out: Vec<HeatmapBucket> = []
+    for i in 0..keys.len() {
+        if buckets.lookup(keys[i]) is .Some(b) {
+            out.push(b)
+        }
+    }
+    out.sort_by { a, b =>
+        if a.weight > b.weight { .Less } else if a.weight < b.weight { .Greater } else { .Equal }
+    }
+    if out.len() > 16 {
+        out.slice(0, 16)
+    } else {
+        out
+    }
+}
+
+pub fn FrictionHeatmap.clear(mut hm: FrictionHeatmap) {
+    hm.points.clear()
+}
+
+// ---------------------------------------------------------------------------
+// Matrix Diff: differential reality comparator for swarm_matrix
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct RealityResult {
+    pub label: str,
+    pub ok: bool = true,
+    pub layout_overlaps: u64 = 0,
+    pub a11y_issues: u64 = 0,
+    pub network_errors: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct MatrixDivergence {
+    pub kind: str,
+    pub reality: str,
+    pub baseline: i64,
+    pub actual: i64,
+}
+
+@derive(std.Json)
+pub struct MatrixDiffReport {
+    pub verdict: str,
+    pub reality_count: u64,
+    pub divergence_count: u64,
+    pub divergences: Vec<MatrixDivergence>,
+}
+
+pub fn compute_matrix_diff(results: [RealityResult]) -> MatrixDiffReport {
+    if results.len() == 0 {
+        return MatrixDiffReport {
+            verdict: "consistent",
+            reality_count: 0,
+            divergence_count: 0,
+            divergences: [],
+        }
+    }
+    let base = results[0]
+    let divs: Vec<MatrixDivergence> = []
+    for i in 1..results.len() {
+        let item = results[i]
+        if item.ok != base.ok {
+            divs.push(MatrixDivergence {
+                kind: "status_mismatch",
+                reality: item.label.clone(),
+                baseline: if base.ok { 1 } else { 0 },
+                actual: if item.ok { 1 } else { 0 },
+            })
+        }
+        if item.layout_overlaps != base.layout_overlaps {
+            divs.push(MatrixDivergence {
+                kind: "layout_divergence",
+                reality: item.label.clone(),
+                baseline: base.layout_overlaps.to_i64(),
+                actual: item.layout_overlaps.to_i64(),
+            })
+        }
+        if item.a11y_issues != base.a11y_issues {
+            divs.push(MatrixDivergence {
+                kind: "a11y_divergence",
+                reality: item.label.clone(),
+                baseline: base.a11y_issues.to_i64(),
+                actual: item.a11y_issues.to_i64(),
+            })
+        }
+        if item.network_errors != base.network_errors {
+            divs.push(MatrixDivergence {
+                kind: "network_error_delta",
+                reality: item.label.clone(),
+                baseline: base.network_errors.to_i64(),
+                actual: item.network_errors.to_i64(),
+            })
+        }
+    }
+    let verdict = if divs.is_empty() { "consistent" } else { "divergent" }
+    MatrixDiffReport {
+        verdict,
+        reality_count: results.len(),
+        divergence_count: divs.len(),
+        divergences: divs,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Kahn's DAG Wave Scheduler (with exact CycleDetected error)
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct DagNode {
+    pub id: str,
+    pub label: str = "",
+    pub depends_on: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct DagPlan {
+    pub waves: Vec<Vec<DagNode>>,
+    pub total_nodes: u64,
+}
+
+/// Group DAG nodes into parallel topological execution waves using Kahn's algorithm.
+/// Fails with `ErrorKind.CycleDetected` if a cycle exists.
+pub fn plan_dag_waves(nodes: [DagNode]) -> DagPlan fails { psy_types.PsyError } {
+    if nodes.len() == 0 {
+        return DagPlan { waves: [], total_nodes: 0 }
+    }
+    let by_id: Map<str, DagNode> = Map.new()
+    let order: Vec<str> = []
+    for i in 0..nodes.len() {
+        let raw = nodes[i]
+        let nid = if raw.id.trim().is_empty() { "n${i + 1}" } else { raw.id.trim() }
+        if by_id.contains(nid) {
+            fail psy_types.PsyError.invalid("duplicate DAG node id '$nid'")
+        }
+        by_id.insert(nid.clone(), DagNode {
+            id: nid.clone(),
+            label: raw.label.clone(),
+            depends_on: raw.depends_on.clone(),
+        })
+        order.push(nid)
+    }
+
+    let indegree: Map<str, u64> = Map.new()
+    let children: Map<str, Vec<str>> = Map.new()
+    for i in 0..order.len() {
+        indegree.insert(order[i].clone(), 0)
+        children.insert(order[i].clone(), [])
+    }
+
+    for i in 0..order.len() {
+        let nid = order[i]
+        let node = by_id.get(nid) catch { NotFound => continue }
+        for j in 0..node.depends_on.len() {
+            let dep = node.depends_on[j].trim()
+            if !by_id.contains(dep) {
+                fail psy_types.PsyError.invalid("DAG node '$nid' depends on unknown node '$dep'")
+            }
+            let ch_list = children.get(dep) catch { NotFound => [] }
+            ch_list.push(nid.clone())
+            children.insert(dep, ch_list)
+            let deg = indegree.get(nid) catch { NotFound => 0 }
+            indegree.insert(nid.clone(), deg + 1)
+        }
+    }
+
+    let ready: Vec<str> = []
+    for i in 0..order.len() {
+        let nid = order[i]
+        let deg = indegree.get(nid) catch { NotFound => 0 }
+        if deg == 0 {
+            ready.push(nid.clone())
+        }
+    }
+
+    let waves: Vec<Vec<DagNode>> = []
+    let visited: u64 = 0
+    while !ready.is_empty() {
+        let wave_ids = ready
+        ready = []
+        let wave_nodes: Vec<DagNode> = []
+        for i in 0..wave_ids.len() {
+            let nid = wave_ids[i]
+            if by_id.lookup(nid) is .Some(n) {
+                wave_nodes.push(n)
+            }
+            visited += 1
+            let ch_list = children.get(nid) catch { NotFound => [] }
+            for j in 0..ch_list.len() {
+                let ch = ch_list[j]
+                let deg = indegree.get(ch) catch { NotFound => 0 }
+                let next_deg = if deg > 0 { deg - 1 } else { 0 }
+                indegree.insert(ch.clone(), next_deg)
+                if next_deg == 0 {
+                    ready.push(ch.clone())
+                }
+            }
+        }
+        waves.push(wave_nodes)
+    }
+
+    if visited != order.len() {
+        fail psy_types.PsyError.cycle("cycle detected in swarm DAG (visited $visited of ${order.len()} nodes)")
+    }
+    DagPlan { waves, total_nodes: visited }
+}
+
+// ---------------------------------------------------------------------------
+// WormholeHub: typed conduits, work-stealing queues, SHA-256 verification
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct WormholePacket {
+    pub seq: u64,
+    pub channel_id: str,
+    pub key: str,
+    pub payload_type: str,
+    pub source: str,
+    pub dest: str,
+    pub payload: str,
+    pub preview: str,
+    pub bytes: u64,
+    pub sha256: str,
+    pub ts_ms: i64,
+    pub consumer: str = "",
+}
+
+pub struct WormholeChannel {
+    pub channel_id: str,
+    pub source: str,
+    pub dest: str,
+    pub payload_type: str,
+    pub packets_total: u64,
+    pub bytes_total: u64,
+    pub queue: Vec<WormholePacket>,
+}
+
+pub struct WormholeHub {
+    pub max_queue: u64,
+    pub channels: Map<str, WormholeChannel>,
+    pub total_packets: u64,
+    pub total_bytes: u64,
+}
+
+pub fn WormholeHub.new(max_queue: u64) -> WormholeHub {
+    let cap = if max_queue < 8 { 8 } else { max_queue }
+    WormholeHub {
+        max_queue: cap,
+        channels: Map.new(),
+        total_packets: 0,
+        total_bytes: 0,
+    }
+}
+
+pub fn normalize_wormhole_type(pt: str) -> str {
+    let key = ascii_lower(pt.trim())
+    if key == "session" || key == "form_map" || key == "task" || key == "file" || key == "json" || key == "text" {
+        key
+    } else {
+        "text"
+    }
+}
+
+pub fn verify_sha256(payload: str, expected_hex: str) -> bool {
+    let actual = sha256_hex(payload)
+    actual == ascii_lower(expected_hex.trim())
+}
+
+pub fn WormholeHub.open_channel(
+    mut hub: WormholeHub,
+    channel_id: str,
+    source: str,
+    dest: str,
+    payload_type: str,
+) -> str fails { psy_types.PsyError } {
+    let cid = channel_id.trim()
+    if cid.is_empty() {
+        fail psy_types.PsyError.invalid("wormhole channel_id must be non-empty")
+    }
+    let pt = normalize_wormhole_type(payload_type)
+    if hub.channels.contains(cid) {
+        if hub.channels.lookup(cid) is .Some(ch) {
+            if !source.is_empty() { ch.source = source.clone() }
+            if !dest.is_empty() { ch.dest = dest.clone() }
+            if !payload_type.is_empty() && payload_type != "auto" { ch.payload_type = pt }
+            hub.channels.insert(cid.clone(), ch)
+        }
+    } else {
+        hub.channels.insert(cid.clone(), WormholeChannel {
+            channel_id: cid.clone(),
+            source: source.clone(),
+            dest: dest.clone(),
+            payload_type: pt,
+            packets_total: 0,
+            bytes_total: 0,
+            queue: [],
+        })
+    }
+    cid
+}
+
+pub fn WormholeHub.push(
+    mut hub: WormholeHub,
+    channel_id: str,
+    key: str,
+    payload: str,
+    payload_type: str,
+    source: str,
+    dest: str,
+    now_ms: i64,
+) -> WormholePacket fails { psy_types.PsyError } {
+    let cid = hub.open_channel(channel_id, source, dest, payload_type)?
+    let ch = hub.channels.get(cid) catch {
+        NotFound => fail psy_types.PsyError.internal("missing wormhole channel '$cid'")
+    }
+    let pt = if payload_type.trim().is_empty() || payload_type == "auto" {
+        ch.payload_type.clone()
+    } else {
+        normalize_wormhole_type(payload_type)
+    }
+    let preview = if pt == "session" {
+        "[SESSION REDACTED]"
+    } else {
+        redact_kv_value(key, payload)
+    }
+    let nbytes = payload.len()
+    let digest = sha256_hex(payload)
+    hub.total_packets += 1
+    hub.total_bytes += nbytes
+    let pkt = WormholePacket {
+        seq: hub.total_packets,
+        channel_id: cid.clone(),
+        key: key.clone(),
+        payload_type: pt,
+        source: source.clone(),
+        dest: dest.clone(),
+        payload: payload.clone(),
+        preview,
+        bytes: nbytes,
+        sha256: digest,
+        ts_ms: now_ms,
+    }
+    ch.queue.push(pkt.clone())
+    if ch.queue.len() > hub.max_queue {
+        let start = ch.queue.len() - hub.max_queue
+        ch.queue = ch.queue.slice(start, ch.queue.len())
+    }
+    ch.packets_total += 1
+    ch.bytes_total += nbytes
+    hub.channels.insert(cid, ch)
+    pkt
+}
+
+pub fn WormholeHub.pull(
+    mut hub: WormholeHub,
+    channel_id: str,
+    consumer: str,
+    limit: u64,
+) -> Vec<WormholePacket> {
+    let cid = channel_id.trim()
+    let .Some(ch) = hub.channels.lookup(cid) else { return [] }
+    if ch.queue.is_empty() {
+        return []
+    }
+    let take = if limit == 0 { 1 } else if limit > ch.queue.len() { ch.queue.len() } else { limit }
+    let items: Vec<WormholePacket> = []
+    for i in 0..take {
+        let pkt = ch.queue[i].clone()
+        if !consumer.is_empty() {
+            pkt.consumer = consumer.clone()
+        }
+        items.push(pkt)
+    }
+    ch.queue = ch.queue.slice(take, ch.queue.len())
+    hub.channels.insert(cid, ch)
+    items
+}
+
+pub fn WormholeHub.queued_count(hub: WormholeHub, channel_id: str) -> u64 {
+    match hub.channels.lookup(channel_id.trim()) {
+        .Some(ch) => ch.queue.len(),
+        .None => 0,
+    }
+}

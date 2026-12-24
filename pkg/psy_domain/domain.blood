@@ -1,3 +1,253 @@
 namespace psy_domain
 
-pub const DOMAIN_READY: bool = false
+pub const DOMAIN_READY: bool = true
+
+pub fn is_ascii_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+pub fn is_ascii_upper(b: u8) -> bool {
+    b >= 65 && b <= 90
+}
+
+pub fn is_ascii_lower(b: u8) -> bool {
+    b >= 97 && b <= 122
+}
+
+pub fn is_ascii_alpha(b: u8) -> bool {
+    is_ascii_upper(b) || is_ascii_lower(b)
+}
+
+pub fn is_ascii_alnum(b: u8) -> bool {
+    is_ascii_alpha(b) || is_ascii_digit(b)
+}
+
+pub fn is_ascii_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    for i in 0..n {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn ascii_upper(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    for i in 0..n {
+        let b = s.byte(i)
+        if b >= 97 && b <= 122 {
+            out.push_byte(b - 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Remove zero-width and BiDi control characters used in prompt-injection tricks:
+/// U+200B..U+200F, U+202A..U+202E, U+2060..U+206F, U+FEFF.
+pub fn strip_invisible_unicode(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let d = std.text.decode_char(s, i)
+        let cp = d.c
+        let invisible = (cp >= 0x200B && cp <= 0x200F)
+            || (cp >= 0x202A && cp <= 0x202E)
+            || (cp >= 0x2060 && cp <= 0x206F)
+            || cp == 0xFEFF
+        if !invisible {
+            std.text.push_scalar(mut out, cp)
+        }
+        let step = if d.len > 0 { d.len } else { 1 }
+        i += step
+    }
+    out
+}
+
+/// Collapse runs of ASCII whitespace into single spaces and trim ends.
+pub fn collapse_ws(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    let pending_space = false
+    let wrote_any = false
+    for i in 0..n {
+        let b = s.byte(i)
+        if is_ascii_space(b) {
+            if wrote_any {
+                pending_space = true
+            }
+        } else {
+            if pending_space {
+                out.push_byte(32)
+                pending_space = false
+            }
+            out.push_byte(b)
+            wrote_any = true
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.trim() }
+}
+
+/// Escape HTML special characters for safe text rendering.
+pub fn escape_html(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    for i in 0..n {
+        let b = s.byte(i)
+        if b == 38 {
+            out.push_str("&amp;")
+        } else if b == 60 {
+            out.push_str("&lt;")
+        } else if b == 62 {
+            out.push_str("&gt;")
+        } else if b == 34 {
+            out.push_str("&quot;")
+        } else if b == 39 {
+            out.push_str("&#x27;")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// Escape a string for embedding inside JSON double quotes (without outer quotes).
+pub fn escape_json_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    for i in 0..n {
+        let b = s.byte(i)
+        if b == 34 {
+            out.push_str("\\\"")
+        } else if b == 92 {
+            out.push_str("\\\\")
+        } else if b == 10 {
+            out.push_str("\\n")
+        } else if b == 13 {
+            out.push_str("\\r")
+        } else if b == 9 {
+            out.push_str("\\t")
+        } else if b == 8 {
+            out.push_str("\\b")
+        } else if b == 12 {
+            out.push_str("\\f")
+        } else if b < 32 {
+            out.push_str("\\u00")
+            out.push_byte(std.enc.hex_digit_lower((b / 16).to_u64()))
+            out.push_byte(std.enc.hex_digit_lower((b % 16).to_u64()))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// Return true if `word_lower` occurs in `haystack_lower` bounded by non-alnum chars.
+pub fn contains_word(haystack_lower: str, word_lower: str) -> bool {
+    let hlen = haystack_lower.len()
+    let wlen = word_lower.len()
+    if wlen == 0 || wlen > hlen {
+        return false
+    }
+    let from: u64 = 0
+    while from <= hlen - wlen {
+        let pos = haystack_lower.find_from(word_lower, from) catch {
+            NotFound => return false
+        }
+        let left_ok = if pos == 0 {
+            true
+        } else {
+            !is_ascii_alnum(haystack_lower.byte(pos - 1))
+        }
+        let end = pos + wlen
+        let right_ok = if end >= hlen {
+            true
+        } else {
+            !is_ascii_alnum(haystack_lower.byte(end))
+        }
+        if left_ok && right_ok {
+            return true
+        }
+        from = pos + 1
+    }
+    false
+}
+
+/// Split snake_case, kebab-case, dotted, slashed, colons, acronyms, and camelCase into spaces.
+pub fn split_ident_words(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8)
+    let n = s.len()
+    for i in 0..n {
+        let b = s.byte(i)
+        if b == 95 || b == 45 || b == 46 || b == 47 || b == 58 {
+            out.push_byte(32)
+        } else {
+            if i > 0 {
+                let prev = s.byte(i - 1)
+                let camel = (is_ascii_lower(prev) || is_ascii_digit(prev)) && is_ascii_upper(b)
+                let acronym = i + 1 < n && is_ascii_upper(prev) && is_ascii_upper(b) && is_ascii_lower(s.byte(i + 1))
+                if camel || acronym {
+                    out.push_byte(32)
+                }
+            }
+            out.push_byte(b)
+        }
+    }
+    let raw = out.to_str() catch { std.Malformed { .. } => s.clone() }
+    collapse_ws(raw)
+}
+
+/// Tokenize ASCII text into lowercase alphanumeric words.
+pub fn tokenize_ascii(s: str) -> Vec<str> {
+    let low = ascii_lower(split_ident_words(s))
+    let tokens: Vec<str> = []
+    let buf = std.bytes.Bytes.new()
+    let n = low.len()
+    for i in 0..n {
+        let b = low.byte(i)
+        if is_ascii_alnum(b) {
+            buf.push_byte(b)
+        } else if !buf.is_empty() {
+            let tok = buf.to_str() catch { std.Malformed { .. } => "" }
+            if !tok.is_empty() {
+                tokens.push(tok)
+            }
+            buf.clear()
+        }
+    }
+    if !buf.is_empty() {
+        let tok = buf.to_str() catch { std.Malformed { .. } => "" }
+        if !tok.is_empty() {
+            tokens.push(tok)
+        }
+    }
+    tokens
+}
+
+/// Round a float to the given number of decimal places.
+pub fn round_dec(v: f64, decimals: u64) -> f64 {
+    let scale: f64 = 1.0
+    for _ in 0..decimals {
+        scale = scale * 10.0
+    }
+    std.f64.round(v * scale) / scale
+}
+
+/// Pure SHA-256 hex digest of a UTF-8 string using std.crypto.sha256.
+pub fn sha256_hex(data: str) -> str {
+    let bytes = std.bytes.of_str(data)
+    let digest = std.crypto.sha256(bytes.view_of())
+    std.enc.hex_32(digest)
+}

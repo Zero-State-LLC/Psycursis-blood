@@ -1,3 +1,237 @@
 namespace psy_storage
 
-pub const STORAGE_READY: bool = false
+/// Indicates that the psy_storage package is fully implemented.
+pub const STORAGE_READY: bool = true
+
+/// Resolve the default Psycursis state directory from `PSYCURSIS_HOME`,
+/// falling back to `$HOME/.psycursis` and finally `.psycursis`.
+pub fn default_state_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("PSYCURSIS_HOME") is .Some(dir) {
+        return dir
+    }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        return std.path.join(home, ".psycursis")
+    }
+    ".psycursis"
+}
+
+/// Join two path segments using standard platform path joining.
+pub fn join_path(base: str, child: str) -> str {
+    std.path.join(base, child)
+}
+
+/// Current wall-clock timestamp in milliseconds since Unix epoch.
+pub fn wall_timestamp_ms() -> i64 needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    ts.ns / 1_000_000i64
+}
+
+/// Current monotonic clock reading in nanoseconds.
+pub fn monotonic_ns() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now()
+}
+
+/// Generate `nbytes` of CSPRNG randomness encoded as lowercase hex.
+pub fn random_hex(nbytes: u64) -> str needs { std.sys.Random } fails { psy_types.PsyError } {
+    let raw = std.sys.Random.bytes(nbytes) catch {
+        std.os.Errno { code } => {
+            fail psy_types.PsyError.io("random bytes failed with errno ${code}")
+        }
+    }
+    std.enc.hex_str(raw.view_of())
+}
+
+/// Check whether an ASCII byte is allowed in a safe slug (`[a-zA-Z0-9._-]`).
+priv fn is_slug_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 95u8
+        || b == 45u8
+        || b == 46u8
+}
+
+/// Validate and normalize a user-supplied filename slug, rejecting path
+/// traversal (`..`, `/`, `\`), null bytes, empty strings, and excessive length.
+pub fn sanitize_slug(name: str) -> str fails { psy_types.PsyError } {
+    let trimmed = name.trim()
+    if trimmed.len() == 0u64 {
+        fail psy_types.PsyError.invalid("slug must not be empty")
+    }
+    if trimmed.len() > 64u64 {
+        fail psy_types.PsyError.invalid("slug exceeds maximum length of 64 characters")
+    }
+    if trimmed == "." || trimmed == ".." {
+        fail psy_types.PsyError.invalid("slug must not be '.' or '..'")
+    }
+    if std.text.contains(trimmed, "..") {
+        fail psy_types.PsyError.invalid("slug must not contain path traversal '..'")
+    }
+    let out: str = ""
+    let i: u64 = 0u64
+    let prev_dot = false
+    while i < trimmed.len() {
+        let b = std.text.byte(trimmed, i)
+        if b == 0u8 {
+            fail psy_types.PsyError.invalid("slug must not contain null byte")
+        }
+        if b == 47u8 || b == 92u8 {
+            fail psy_types.PsyError.invalid("slug must not contain path separators")
+        }
+        if b < 32u8 || b == 127u8 {
+            fail psy_types.PsyError.invalid("slug must not contain control characters")
+        }
+        if !is_slug_byte(b) {
+            fail psy_types.PsyError.invalid("slug contains disallowed character")
+        }
+        if b == 46u8 {
+            if prev_dot {
+                fail psy_types.PsyError.invalid("slug must not contain '..'")
+            }
+            prev_dot = true
+        } else {
+            prev_dot = false
+        }
+        std.text.push_byte(mut out, b)
+        i = i + 1u64
+    }
+    let first = std.text.byte(out, 0u64)
+    let last = std.text.byte(out, out.len() - 1u64)
+    if first == 46u8 || last == 46u8 {
+        fail psy_types.PsyError.invalid("slug must not start or end with '.'")
+    }
+    out
+}
+
+/// Ensure that directory `path` (and all parents) exist.
+pub fn ensure_dir(path: str) needs { std.sys.Fs } fails { psy_types.PsyError } {
+    if path.len() == 0u64 {
+        return
+    }
+    std.sys.Fs.make_dir_all(path) catch {
+        std.sys.IoError { kind, path: ep } => {
+            fail psy_types.PsyError.io("failed to create directory '${ep}': ${kind}")
+        }
+    }
+}
+
+/// Build a unique sibling temporary path using monotonic time and a CSPRNG nonce.
+/// Does not require `Process` or `Libc`.
+priv fn sibling_temp_path(target: str) -> str needs { std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let ts = std.sys.Clock.now()
+    let nonce = random_hex(8u64)?
+    match std.path.parent_view(target) {
+        .Some(parent) => {
+            let fname = match std.path.file_name_view(target) {
+                .Some(n) => n.to_owned(),
+                .None => "file",
+            }
+            if parent.len() == 0u64 {
+                ".${fname}.${ts}.${nonce}.tmp"
+            } else {
+                std.path.join(parent.to_owned(), ".${fname}.${ts}.${nonce}.tmp")
+            }
+        },
+        .None => ".${target}.${ts}.${nonce}.tmp",
+    }
+}
+
+/// Atomically write raw bytes to `path` via a unique sibling temp file and
+/// atomic rename. Uses only `Fs`, `Random`, and `Clock` capabilities.
+pub fn atomic_write_bytes(path: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    if path.len() == 0u64 {
+        fail psy_types.PsyError.invalid("target path must not be empty")
+    }
+    if std.path.parent_view(path) is .Some(parent) {
+        if parent.len() > 0u64 {
+            ensure_dir(parent.to_owned())?
+        }
+    }
+    let tmp = sibling_temp_path(path)?
+    let buf: Vec<u8> = bytes.to_vec()
+    let wrote = try {
+        std.sys.Fs.write(tmp, buf)?
+        std.sys.Fs.rename(tmp, path)?
+        true
+    } catch {
+        std.sys.IoError { kind, path: ep } => {
+            let _ = try std.sys.Fs.remove(tmp)
+            fail psy_types.PsyError.io("atomic write failed at '${ep}': ${kind}")
+        }
+    }
+    let _ = wrote
+}
+
+/// Atomically write UTF-8 text to `path`.
+pub fn atomic_write_text(path: str, content: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let raw = std.bytes.of_str(content)
+    atomic_write_bytes(path, raw.view_of())?
+}
+
+/// Atomically encode `value` as JSON and write it to `path`.
+pub fn atomic_write_json<T: std.Json>(path: str, value: T) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let encoded = std.json.encode(value)
+    atomic_write_text(path, encoded)?
+}
+
+/// Read raw bytes from `path`, returning `None` if missing or unreadable.
+pub fn read_bytes_safe(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+/// Read UTF-8 text from `path`, returning `None` if missing, unreadable, or invalid UTF-8.
+pub fn read_text_safe(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Read and decode JSON from `path`, returning `None` if missing, unreadable, or malformed.
+pub fn read_json_safe<T: std.Json>(path: str) -> Option<T> needs { std.sys.Fs } {
+    match read_text_safe(path) {
+        .Some(text) => {
+            try {
+                .Some(std.json.decode<T>(text)?)
+            } catch {
+                std.json.Bad { .. } => .None,
+            }
+        },
+        .None => .None,
+    }
+}
+
+/// Remove a file if it exists. Returns `true` if removed, `false` if it did not exist.
+pub fn remove_file_if_exists(path: str) -> bool needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let exists = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { kind, path: ep } => {
+            fail psy_types.PsyError.io("failed to stat '${ep}': ${kind}")
+        }
+    }
+    if !exists {
+        return false
+    }
+    std.sys.Fs.remove(path) catch {
+        std.sys.IoError { kind, path: ep } => {
+            fail psy_types.PsyError.io("failed to remove '${ep}': ${kind}")
+        }
+    }
+    true
+}
+
+/// List directory entries safely, returning an empty vector if the directory is missing or unreadable.
+pub fn list_dir_safe(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => Vec.new(),
+    }
+}

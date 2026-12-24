@@ -1,0 +1,266 @@
+namespace psy_storage
+
+/// Redact sensitive keys and secret-like string values inside a JSON object string,
+/// delegating text redaction to `psy_domain.redact_sensitive_text`.
+priv fn redact_json_payload(payload_json: str) -> str {
+    let text = psy_domain.redact_sensitive_text(payload_json)
+    let raw = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(raw.view_of())
+    let kind = match try c.kind() {
+        .Ok(k) => k,
+        .Err(_) => return text,
+    }
+    if kind != .Object {
+        return text
+    }
+    let out: str = "{"
+    let first = true
+    loop {
+        let next = match try c.next_field() {
+            .Ok(opt) => opt,
+            .Err(_) => return text,
+        }
+        match next {
+            .Some(field) => {
+                let k = match try field.key_str() {
+                    .Ok(s) => s,
+                    .Err(_) => return text,
+                }
+                if !first {
+                    std.text.push(mut out, ",")
+                }
+                first = false
+                std.text.push(mut out, std.json.encode(k))
+                std.text.push(mut out, ":")
+                let sensitive = psy_domain.is_sensitive_key(k)
+                let vk = match try field.value.kind() {
+                    .Ok(vk2) => vk2,
+                    .Err(_) => return text,
+                }
+                if sensitive && vk == .Str {
+                    std.text.push(mut out, "\"[REDACTED]\"")
+                } else {
+                    match try field.value.raw() {
+                        .Ok(rbytes) => {
+                            let rstr = std.text.from_utf8_slice(rbytes) catch {
+                                std.Malformed { .. } => "null",
+                            }
+                            if vk == .Object {
+                                std.text.push(mut out, redact_json_payload(rstr))
+                            } else {
+                                std.text.push(mut out, rstr)
+                            }
+                        },
+                        .Err(_) => std.text.push(mut out, "null"),
+                    }
+                }
+            },
+            .None => break,
+        }
+    }
+    std.text.push(mut out, "}")
+    out
+}
+
+// ---------------------------------------------------------------------------
+// TraceEntry, TraceSummary, and TraceRecorder
+// ---------------------------------------------------------------------------
+
+/// One redacted event entry in a JSONL swarm trace.
+@derive(std.Json)
+pub struct TraceEntry {
+    pub ts_ms: i64,
+    pub event_type: str,
+    pub tool: str = "",
+    pub cursor_id: str = "",
+    pub payload_json: str = "{}",
+    pub is_error: bool = false,
+}
+
+/// Named counter pair used in JSON-serializable replay summaries.
+@derive(std.Json)
+pub struct TraceCount {
+    pub key: str,
+    pub count: u64,
+}
+
+/// Aggregate replay summary across trace entries.
+@derive(std.Json)
+pub struct TraceSummary {
+    pub total_events: u64,
+    pub by_event: Vec<TraceCount>,
+    pub by_tool: Vec<TraceCount>,
+    pub by_cursor: Vec<TraceCount>,
+    pub errors: u64,
+}
+
+/// Records redacted swarm events in memory and exports/writes them as JSONL.
+pub struct TraceRecorder {
+    pub max_memory_events: u64,
+    pub recording: bool,
+    pub path: Option<str>,
+    pub started_at_ms: i64,
+    pub events: Vec<TraceEntry>,
+}
+
+/// Create a new idle `TraceRecorder` bounded to `max_memory_events`.
+pub fn TraceRecorder.new(max_memory_events: u64) -> TraceRecorder {
+    let cap = if max_memory_events < 10u64 { 10u64 } else { max_memory_events }
+    TraceRecorder {
+        max_memory_events: cap,
+        recording: false,
+        path: .None,
+        started_at_ms: 0i64,
+        events: Vec.new(),
+    }
+}
+
+/// Start recording trace entries, clearing prior in-memory entries.
+pub fn TraceRecorder.start(mut r: TraceRecorder, path: Option<str>) needs { std.sys.Clock } {
+    r.recording = true
+    r.started_at_ms = wall_timestamp_ms()
+    r.path = path.clone()
+    r.events = Vec.new()
+}
+
+/// Stop recording trace entries while keeping captured entries for export/summary.
+pub fn TraceRecorder.stop(mut r: TraceRecorder) {
+    r.recording = false
+}
+
+/// Record an event if currently recording, applying automatic secret redaction
+/// via `psy_domain.redact_sensitive_text` and `psy_domain.is_sensitive_key`.
+pub fn TraceRecorder.record(
+    mut r: TraceRecorder,
+    event_type: str,
+    tool: str,
+    cursor_id: str,
+    payload_json: str,
+    is_error: bool,
+) -> Option<TraceEntry> needs { std.sys.Clock } {
+    if !r.recording {
+        return .None
+    }
+    let safe_event = psy_domain.redact_sensitive_text(event_type)
+    let safe_tool = psy_domain.redact_sensitive_text(tool)
+    let safe_cursor = psy_domain.redact_sensitive_text(cursor_id)
+    let safe_payload = redact_json_payload(payload_json)
+    let entry = TraceEntry {
+        ts_ms: wall_timestamp_ms(),
+        event_type: safe_event,
+        tool: safe_tool,
+        cursor_id: safe_cursor,
+        payload_json: safe_payload,
+        is_error,
+    }
+    r.events.push(entry.clone())
+    if r.events.len() > r.max_memory_events {
+        let start = r.events.len() - r.max_memory_events
+        let trimmed: Vec<TraceEntry> = Vec.with_capacity(r.max_memory_events)
+        let i = start
+        while i < r.events.len() {
+            trimmed.push(r.events[i].clone())
+            i = i + 1u64
+        }
+        r.events = move trimmed
+    }
+    .Some(entry)
+}
+
+/// Export all recorded entries as newline-delimited JSON (JSONL).
+pub fn TraceRecorder.export_jsonl(r: TraceRecorder) -> str {
+    let out: str = ""
+    for e in r.events {
+        std.text.push(mut out, std.json.encode(e))
+        std.text.push(mut out, "\n")
+    }
+    out
+}
+
+/// Atomically write the recorded trace as JSONL to `target_path` (or `r.path`).
+pub fn TraceRecorder.write_jsonl(
+    r: TraceRecorder,
+    target_path: Option<str>,
+) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let dest: str = match target_path {
+        .Some(p) => p.clone(),
+        .None => match r.path {
+            .Some(p) => p.clone(),
+            .None => fail psy_types.PsyError.invalid("no trace output path configured"),
+        },
+    }
+    let content = r.export_jsonl()
+    atomic_write_text(dest, content)?
+    dest
+}
+
+/// Load trace entries from a JSONL file on disk.
+pub fn load_trace_jsonl(path: str) -> Vec<TraceEntry> needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let text = match read_text_safe(path) {
+        .Some(t) => t,
+        .None => fail psy_types.PsyError.not_found("trace file not found: '${path}'"),
+    }
+    let out: Vec<TraceEntry> = Vec.new()
+    let lines = std.text.lines(text)
+    for line in lines {
+        let trimmed = line.trim()
+        if trimmed.len() == 0u64 {
+            continue
+        }
+        let entry = std.json.decode<TraceEntry>(trimmed) catch {
+            std.json.Bad { .. } => {
+                fail psy_types.PsyError.malformed("invalid JSONL trace entry in '${path}'")
+            }
+        }
+        out.push(entry)
+    }
+    out
+}
+
+priv fn bump_count(mut counts: Vec<TraceCount>, key: str) {
+    if key.len() == 0u64 {
+        return
+    }
+    let i: u64 = 0u64
+    while i < counts.len() {
+        if counts[i].key == key {
+            let next = TraceCount { key: key.clone(), count: counts[i].count + 1u64 }
+            let _ = std.mem.replace(mut counts[i], next)
+            return
+        }
+        i = i + 1u64
+    }
+    counts.push(TraceCount { key: key.clone(), count: 1u64 })
+}
+
+/// Compute replay summary counts by event type, tool name, cursor ID, and errors.
+pub fn summarize_trace_entries(entries: Vec<TraceEntry>) -> TraceSummary {
+    let by_event: Vec<TraceCount> = Vec.new()
+    let by_tool: Vec<TraceCount> = Vec.new()
+    let by_cursor: Vec<TraceCount> = Vec.new()
+    let errors: u64 = 0u64
+    for e in entries {
+        bump_count(mut by_event, e.event_type)
+        bump_count(mut by_tool, e.tool)
+        bump_count(mut by_cursor, e.cursor_id)
+        if e.is_error {
+            errors = errors + 1u64
+        }
+    }
+    TraceSummary {
+        total_events: entries.len(),
+        by_event,
+        by_tool,
+        by_cursor,
+        errors,
+    }
+}
+
+/// Compute replay summary for the recorder's current in-memory events.
+pub fn TraceRecorder.summary(r: TraceRecorder) -> TraceSummary {
+    let snap: Vec<TraceEntry> = Vec.with_capacity(r.events.len())
+    for e in r.events {
+        snap.push(e.clone())
+    }
+    summarize_trace_entries(snap)
+}

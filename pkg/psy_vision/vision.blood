@@ -1,3 +1,227 @@
 namespace psy_vision
 
 pub const VISION_ABI: u64 = 900
+
+/// Packed 8-bit RGB image (length = width * height * 3).
+pub struct RgbImage {
+    pub width: u64,
+    pub height: u64,
+    pub data: Vec<u8>,
+}
+
+pub fn RgbImage.new(width: u64, height: u64) -> RgbImage {
+    let n = width * height * 3
+    RgbImage {
+        width,
+        height,
+        data: Vec.zeroed_u8(n),
+    }
+}
+
+pub fn RgbImage.from_data(width: u64, height: u64, move data: Vec<u8>) -> RgbImage fails { psy_types.PsyError } {
+    let expected = width * height * 3
+    if data.len() != expected {
+        fail psy_types.PsyError.invalid("rgb buffer size mismatch: got ${data.len()}, expected $expected")
+    }
+    RgbImage { width, height, data }
+}
+
+pub fn RgbImage.filled(width: u64, height: u64, r: u8, g: u8, b: u8) -> RgbImage {
+    let pixels = width * height
+    let data = Vec.with_capacity_u8(pixels * 3)
+    for _ in 0..pixels {
+        data.push(r)
+        data.push(g)
+        data.push(b)
+    }
+    RgbImage { width, height, data }
+}
+
+pub fn RgbImage.clone_img(img: RgbImage) -> RgbImage {
+    let data = Vec.with_capacity_u8(img.data.len())
+    data.push_bytes(img.data.view_of())
+    RgbImage {
+        width: img.width,
+        height: img.height,
+        data,
+    }
+}
+
+pub fn RgbImage.is_valid(img: RgbImage) -> bool {
+    img.width > 0 && img.height > 0 && img.data.len() == img.width * img.height * 3
+}
+
+pub fn RgbImage.get_pixel(img: RgbImage, x: u64, y: u64) -> (u8, u8, u8) {
+    let idx = (y * img.width + x) * 3
+    (img.data[idx], img.data[idx + 1], img.data[idx + 2])
+}
+
+pub fn RgbImage.set_pixel(mut img: RgbImage, x: u64, y: u64, r: u8, g: u8, b: u8) {
+    if x >= img.width || y >= img.height {
+        return
+    }
+    let idx = (y * img.width + x) * 3
+    img.data[idx] = r
+    img.data[idx + 1] = g
+    img.data[idx + 2] = b
+}
+
+/// Packed 8-bit RGBA image (length = width * height * 4).
+pub struct RgbaImage {
+    pub width: u64,
+    pub height: u64,
+    pub data: Vec<u8>,
+}
+
+pub fn RgbaImage.new(width: u64, height: u64) -> RgbaImage {
+    let n = width * height * 4
+    RgbaImage {
+        width,
+        height,
+        data: Vec.zeroed_u8(n),
+    }
+}
+
+pub fn RgbaImage.from_data(width: u64, height: u64, move data: Vec<u8>) -> RgbaImage fails { psy_types.PsyError } {
+    let expected = width * height * 4
+    if data.len() != expected {
+        fail psy_types.PsyError.invalid("rgba buffer size mismatch: got ${data.len()}, expected $expected")
+    }
+    RgbaImage { width, height, data }
+}
+
+pub fn RgbaImage.filled(width: u64, height: u64, r: u8, g: u8, b: u8, a: u8) -> RgbaImage {
+    let pixels = width * height
+    let data = Vec.with_capacity_u8(pixels * 4)
+    for _ in 0..pixels {
+        data.push(r)
+        data.push(g)
+        data.push(b)
+        data.push(a)
+    }
+    RgbaImage { width, height, data }
+}
+
+pub fn RgbaImage.get_pixel(img: RgbaImage, x: u64, y: u64) -> (u8, u8, u8, u8) {
+    let idx = (y * img.width + x) * 4
+    (img.data[idx], img.data[idx + 1], img.data[idx + 2], img.data[idx + 3])
+}
+
+pub fn RgbaImage.set_pixel(mut img: RgbaImage, x: u64, y: u64, r: u8, g: u8, b: u8, a: u8) {
+    if x >= img.width || y >= img.height {
+        return
+    }
+    let idx = (y * img.width + x) * 4
+    img.data[idx] = r
+    img.data[idx + 1] = g
+    img.data[idx + 2] = b
+    img.data[idx + 3] = a
+}
+
+/// Strip the alpha channel from an RGBA image into a packed RGB image.
+pub fn RgbaImage.to_rgb(img: RgbaImage) -> RgbImage {
+    let pixels = img.width * img.height
+    let rgb = Vec.with_capacity_u8(pixels * 3)
+    for i in 0..pixels {
+        let si = i * 4
+        rgb.push(img.data[si])
+        rgb.push(img.data[si + 1])
+        rgb.push(img.data[si + 2])
+    }
+    RgbImage {
+        width: img.width,
+        height: img.height,
+        data: rgb,
+    }
+}
+
+/// Connected-component motion hotspot emitted by frame differencing.
+@derive(Copy, Eq, Show)
+pub struct Hotspot {
+    pub x: u64,
+    pub y: u64,
+    pub width: u64,
+    pub height: u64,
+    pub score: f64,
+    pub area: u64,
+}
+
+/// Perceptual 8x8 luminance SSIM, 64-bit dHash distance, and optional changed bounding box.
+@derive(Eq)
+pub struct SsimResult {
+    pub ssim: f64,
+    pub dhash_a: u64,
+    pub dhash_b: u64,
+    pub dhash_distance: u64,
+    pub changed_bbox: Option<psy_types.IntRect>,
+}
+
+/// Coarse-to-fine normalized SAD template match location and confidence score.
+@derive(Copy, Eq, Show)
+pub struct TemplateMatch {
+    pub x: u64,
+    pub y: u64,
+    pub width: u64,
+    pub height: u64,
+    pub score: f64,
+}
+
+/// Optical-flow patch displacement and predictive intercept position.
+@derive(Copy, Eq, Show)
+pub struct InterceptPrediction {
+    pub cur_x: f64,
+    pub cur_y: f64,
+    pub vx: f64,
+    pub vy: f64,
+    pub pred_x: f64,
+    pub pred_y: f64,
+    pub score: f64,
+}
+
+/// Index pair of overlapping rectangles detected by sweep-line radar.
+@derive(Copy, Eq, Show)
+pub struct OverlapPair {
+    pub a: u64,
+    pub b: u64,
+}
+
+/// State of a single cursor agent inside a Boids swarm step.
+@derive(Copy, Eq, Show)
+pub struct BoidsAgent {
+    pub id: u64,
+    pub x: f64,
+    pub y: f64,
+    pub vx: f64,
+    pub vy: f64,
+}
+
+/// Sampled point along a minimum-jerk trajectory (`t` in `[0.0, 1.0]`).
+@derive(Copy, Eq, Show)
+pub struct TrajectoryPoint {
+    pub x: f64,
+    pub y: f64,
+    pub t: f64,
+}
+
+/// Cursor descriptor rendered by the software RGBA overlay compositor.
+@derive(Copy, Eq, Show)
+pub struct OverlayCursor {
+    pub x: f64,
+    pub y: f64,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub escalated: bool,
+}
+
+/// Element annotation box rendered onto RGB/PNG frames with a 5x7 bitmap badge and legend.
+@derive(Eq)
+pub struct AnnotationBox {
+    pub ref_id: str,
+    pub label: str,
+    pub reason: str,
+    pub bounds: psy_types.IntRect,
+    pub color: psy_types.RgbaColor,
+    pub priority: f64 = 0.85,
+    pub destructive: bool = false,
+}

@@ -1,0 +1,107 @@
+namespace psy_storage
+
+/// An observed Pawl report file paired with its redacted `psy_domain.PawlVerdict`.
+@derive(std.Json)
+pub struct ObservedPawlReport {
+    pub source_path: str,
+    pub ts_ms: i64,
+    pub verdict: psy_domain.PawlVerdict,
+}
+
+/// Fingerprint tracking one observed Pawl report file.
+priv struct SeenReport {
+    pub path: str,
+    pub mtime_ns: i64,
+    pub size: u64,
+    pub hash_hex: str,
+}
+
+/// Watches a directory for `.json` Pawl reports (both directly inside `watch_dir`
+/// and inside `<watch_dir>/.pawl/`), normalizing via `psy_domain.normalize_pawl_report`
+/// and emitting verdicts only when a report is new or its mtime/size/SHA-256 changes.
+pub struct PawlReportWatcher {
+    pub watch_dir: str,
+    priv seen: Vec<SeenReport>,
+}
+
+/// Create a new `PawlReportWatcher` for `watch_dir`.
+pub fn PawlReportWatcher.new(watch_dir: str) -> PawlReportWatcher {
+    PawlReportWatcher { watch_dir: watch_dir.clone(), seen: Vec.new() }
+}
+
+priv fn collect_json_candidates(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let entries = list_dir_safe(dir)
+    for entry in entries {
+        if entry.kind == .File && std.text.ends_with(entry.name, ".json") {
+            out.push(join_path(dir, entry.name))
+        }
+    }
+}
+
+priv fn seen_matches(seen: Vec<SeenReport>, path: str, mtime_ns: i64, size: u64, hash_hex: str) -> bool {
+    for s in seen {
+        if s.path == path {
+            return s.mtime_ns == mtime_ns && s.size == size && s.hash_hex == hash_hex
+        }
+    }
+    false
+}
+
+priv fn seen_record(mut seen: Vec<SeenReport>, path: str, mtime_ns: i64, size: u64, hash_hex: str) {
+    let i: u64 = 0u64
+    while i < seen.len() {
+        if seen[i].path == path {
+            let _ = std.mem.replace(mut seen[i], SeenReport { path: path.clone(), mtime_ns, size, hash_hex: hash_hex.clone() })
+            return
+        }
+        i = i + 1u64
+    }
+    seen.push(SeenReport { path: path.clone(), mtime_ns, size, hash_hex: hash_hex.clone() })
+}
+
+/// Scan `watch_dir` (and `<watch_dir>/.pawl`) for `.json` Pawl reports once and
+/// return normalized verdicts for any new or changed files.
+pub fn PawlReportWatcher.scan_once(
+    mut w: PawlReportWatcher,
+) -> Vec<ObservedPawlReport> needs { std.sys.Fs, std.sys.Clock } {
+    let candidates: Vec<str> = Vec.new()
+    collect_json_candidates(w.watch_dir, mut candidates)
+    let dot_pawl = join_path(w.watch_dir, ".pawl")
+    collect_json_candidates(dot_pawl, mut candidates)
+
+    let now_ms = wall_timestamp_ms()
+    let emitted: Vec<ObservedPawlReport> = Vec.new()
+    for path in candidates {
+        let st = match try std.sys.Fs.stat(path) {
+            .Ok(s) => s,
+            .Err(_) => continue,
+        }
+        let raw_bytes = match read_bytes_safe(path) {
+            .Some(b) => b,
+            .None => continue,
+        }
+        let digest = sha256_bytes(raw_bytes.view_of())
+        let hash_hex = std.enc.hex_str(digest[0u64..32u64])
+        if seen_matches(w.seen, path, st.modified.ns, st.len, hash_hex) {
+            continue
+        }
+        let text = match try std.text.from_utf8_slice(raw_bytes.view_of()) {
+            .Ok(t) => t,
+            .Err(_) => continue,
+        }
+        if (try psy_domain.normalize_pawl_report(text, "p101", 101i64)) is .Ok(verdict) {
+            seen_record(mut w.seen, path, st.modified.ns, st.len, hash_hex)
+            emitted.push(ObservedPawlReport {
+                source_path: path.clone(),
+                ts_ms: now_ms,
+                verdict,
+            })
+        }
+    }
+    emitted
+}
+
+/// Number of distinct report files currently tracked by the watcher.
+pub fn PawlReportWatcher.seen_count(w: PawlReportWatcher) -> u64 {
+    w.seen.len()
+}

@@ -1,0 +1,370 @@
+namespace psy_vision
+
+pub const MAX_PNG_WIDTH: u64 = 16_384
+pub const MAX_PNG_HEIGHT: u64 = 16_384
+pub const MAX_PNG_PIXELS: u64 = 67_108_864
+pub const MAX_PNG_DECOMPRESSED_BYTES: u64 = 268_451_840
+
+const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+
+/// IEEE 802.3 CRC-32 matching PNG chunk checksums.
+pub fn crc32(data: [u8]) -> u32 {
+    std.hash.crc32(data)
+}
+
+/// PNG Paeth predictor per RFC 2083 / ISO/IEC 15948.
+pub fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
+    let ai = a.to_i64()
+    let bi = b.to_i64()
+    let ci = c.to_i64()
+    let p = ai + bi - ci
+    let pa = (p - ai).abs()
+    let pb = (p - bi).abs()
+    let pc = (p - ci).abs()
+    if pa <= pb && pa <= pc {
+        a
+    } else if pb <= pc {
+        b
+    } else {
+        c
+    }
+}
+
+fn wrap_add_u8(a: u8, b: u8) -> u8 {
+    ((a.to_u64() + b.to_u64()) & 255).to_u8()
+}
+
+fn wrap_sub_u8(a: u8, b: u8) -> u8 {
+    ((a.to_u64() + 256 - b.to_u64()) & 255).to_u8()
+}
+
+fn checked_unfilter_scanlines(raw: [u8], width: u64, height: u64, bpp: u64) -> Vec<u8> fails { psy_types.PsyError } {
+    if width == 0 || height == 0 || (bpp != 3 && bpp != 4) {
+        fail psy_types.PsyError.invalid("invalid PNG unfilter dimensions: ${width}x${height} bpp=$bpp")
+    }
+    let row_len = width * bpp
+    let stride = row_len + 1
+    let expected_raw = height * stride
+    if raw.len() < expected_raw {
+        fail psy_types.PsyError.malformed("truncated PNG scanline data: got ${raw.len()}, expected $expected_raw")
+    }
+
+    let out = Vec.with_capacity_u8(height * row_len)
+    let prev = Vec.zeroed_u8(row_len)
+    let cur = Vec.zeroed_u8(row_len)
+
+    for y in 0..height {
+        let base = y * stride
+        let flt = raw[base]
+        for i in 0..row_len {
+            cur[i] = raw[base + 1 + i]
+        }
+        match flt {
+            0 => {}
+            1 => {
+                for i in bpp..row_len {
+                    cur[i] = wrap_add_u8(cur[i], cur[i - bpp])
+                }
+            }
+            2 => {
+                for i in 0..row_len {
+                    cur[i] = wrap_add_u8(cur[i], prev[i])
+                }
+            }
+            3 => {
+                for i in 0..row_len {
+                    let left = if i >= bpp { cur[i - bpp].to_u64() } else { 0 }
+                    let avg = ((left + prev[i].to_u64()) >> 1).to_u8()
+                    cur[i] = wrap_add_u8(cur[i], avg)
+                }
+            }
+            4 => {
+                for i in 0..row_len {
+                    let left = if i >= bpp { cur[i - bpp] } else { 0 }
+                    let up = prev[i]
+                    let up_left = if i >= bpp { prev[i - bpp] } else { 0 }
+                    cur[i] = wrap_add_u8(cur[i], paeth_predictor(left, up, up_left))
+                }
+            }
+            _ => {
+                fail psy_types.PsyError.malformed("unsupported PNG filter mode: $flt")
+            }
+        }
+        out.push_bytes(cur.view_of())
+        for i in 0..row_len {
+            prev[i] = cur[i]
+        }
+    }
+    out
+}
+
+/// Unfilter raw PNG scanlines (supporting all 5 filter modes 0..4: None, Sub, Up, Average, Paeth).
+/// Returns an empty vector if dimensions, buffer length, or filter mode are invalid.
+pub fn unfilter_scanlines(raw: [u8], width: u64, height: u64, bpp: u64) -> Vec<u8> {
+    checked_unfilter_scanlines(raw, width, height, bpp) catch {
+        psy_types.PsyError { .. } => Vec.new<u8>()
+    }
+}
+
+/// Pack raw RGB/RGBA pixels into PNG scanlines with filter byte `0` (None) prepended per row.
+pub fn pack_scanlines(pixels: [u8], width: u64, height: u64, bpp: u64) -> Vec<u8> {
+    if width == 0 || height == 0 || (bpp != 3 && bpp != 4) {
+        return Vec.new<u8>()
+    }
+    let row_len = width * bpp
+    let expected = height * row_len
+    if pixels.len() < expected {
+        return Vec.new<u8>()
+    }
+    let out = Vec.with_capacity_u8(height * (row_len + 1))
+    for y in 0..height {
+        let start = y * row_len
+        out.push(0)
+        out.push_bytes(pixels[start..(start + row_len)])
+    }
+    out
+}
+
+/// Pack raw RGB/RGBA pixels into PNG scanlines using a specific filter mode (0..4).
+pub fn filter_scanlines_with_mode(pixels: [u8], width: u64, height: u64, bpp: u64, mode: u8) -> Vec<u8> {
+    if width == 0 || height == 0 || (bpp != 3 && bpp != 4) || mode > 4 {
+        return Vec.new<u8>()
+    }
+    let row_len = width * bpp
+    let expected = height * row_len
+    if pixels.len() < expected {
+        return Vec.new<u8>()
+    }
+    let out = Vec.with_capacity_u8(height * (row_len + 1))
+    for y in 0..height {
+        let row_start = y * row_len
+        out.push(mode)
+        for i in 0..row_len {
+            let cur = pixels[row_start + i]
+            let left = if i >= bpp { pixels[row_start + i - bpp] } else { 0 }
+            let up = if y > 0 { pixels[row_start - row_len + i] } else { 0 }
+            let up_left = if y > 0 && i >= bpp { pixels[row_start - row_len + i - bpp] } else { 0 }
+            let filtered = match mode {
+                0 => cur,
+                1 => wrap_sub_u8(cur, left),
+                2 => wrap_sub_u8(cur, up),
+                3 => {
+                    let avg = ((left.to_u64() + up.to_u64()) >> 1).to_u8()
+                    wrap_sub_u8(cur, avg)
+                }
+                4 => wrap_sub_u8(cur, paeth_predictor(left, up, up_left)),
+                _ => cur,
+            }
+            out.push(filtered)
+        }
+    }
+    out
+}
+
+fn push_png_chunk(mut out: std.bytes.Bytes, chunk_type: [u8], data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let crc_start = out.len()
+    out.push_bytes(chunk_type)
+    out.push_bytes(data)
+    let crc = crc32(out.view_range(crc_start, out.len()))
+    out.push_u32_be(crc)
+}
+
+fn encode_png_with_color_type(pixels: [u8], width: u64, height: u64, color_type: u8, bpp: u64) -> Vec<u8> {
+    if width == 0 || height == 0 || pixels.len() != width * height * bpp {
+        return Vec.new<u8>()
+    }
+    let packed = pack_scanlines(pixels, width, height, bpp)
+    let idat = std.compress.deflate.deflate_zlib_level(packed.view_of(), 6)
+
+    let ihdr = std.bytes.Bytes.with_capacity(13)
+    ihdr.push_u32_be(width.to_u32())
+    ihdr.push_u32_be(height.to_u32())
+    ihdr.push_byte(8) // bit depth
+    ihdr.push_byte(color_type)
+    ihdr.push_byte(0) // compression method: deflate
+    ihdr.push_byte(0) // filter method: adaptive
+    ihdr.push_byte(0) // interlace: none
+
+    let out = std.bytes.Bytes.with_capacity(8 + 25 + 12 + idat.len() + 12)
+    for i in 0..8 {
+        out.push_byte(PNG_SIG[i])
+    }
+    let t_ihdr: [u8; 4] = [73, 72, 68, 82] // "IHDR"
+    let t_idat: [u8; 4] = [73, 68, 65, 84] // "IDAT"
+    let t_iend: [u8; 4] = [73, 69, 78, 68] // "IEND"
+    let empty: [u8; 0] = []
+    push_png_chunk(mut out, t_ihdr, ihdr.view_of())
+    push_png_chunk(mut out, t_idat, idat.view_of())
+    push_png_chunk(mut out, t_iend, empty)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Encode an 8-bit RGB image into a valid PNG byte stream (color type 2).
+pub fn encode_rgb_png(img: RgbImage) -> Vec<u8> {
+    encode_png_with_color_type(img.data.view_of(), img.width, img.height, 2, 3)
+}
+
+/// Encode an 8-bit RGBA image into a valid transparent PNG byte stream (color type 6).
+pub fn encode_rgba_png(img: RgbaImage) -> Vec<u8> {
+    encode_png_with_color_type(img.data.view_of(), img.width, img.height, 6, 4)
+}
+
+fn chunk_tag_eq(bytes: [u8], at: u64, a: u8, b: u8, c: u8, d: u8) -> bool {
+    bytes[at] == a && bytes[at + 1] == b && bytes[at + 2] == c && bytes[at + 3] == d
+}
+
+fn deflate_err_message(e: std.compress.deflate.Error) -> str {
+    match e {
+        .Malformed => "corrupt PNG zlib stream: malformed",
+        .Truncated => "corrupt PNG zlib stream: truncated",
+        .OutputTooLarge => "PNG decompressed data exceeds maximum allowed size",
+        .ChecksumMismatch => "corrupt PNG zlib stream: adler32 checksum mismatch",
+        .BlockLimit => "corrupt PNG zlib stream: block limit exceeded",
+        .UnsupportedDictionary => "unsupported PNG zlib preset dictionary",
+    }
+}
+
+/// Decode an 8-bit RGB (color type 2) or RGBA (color type 6) PNG into an `RgbImage`,
+/// cleanly stripping the alpha channel for RGBA inputs.
+pub fn decode_png_to_rgb(png_bytes: [u8]) -> RgbImage fails { psy_types.PsyError } {
+    if png_bytes.len() < 8 {
+        fail psy_types.PsyError.malformed("invalid PNG signature: too short")
+    }
+    for i in 0..8 {
+        if png_bytes[i] != PNG_SIG[i] {
+            fail psy_types.PsyError.malformed("invalid PNG signature")
+        }
+    }
+
+    let pos: u64 = 8
+    let seen_ihdr = false
+    let seen_iend = false
+    let width: u64 = 0
+    let height: u64 = 0
+    let color_type: u8 = 0
+    let idat_buf = Vec.new<u8>()
+
+    while pos + 8 <= png_bytes.len() {
+        let length = std.bytes.load_u32_be(png_bytes, pos).to_u64()
+        let type_at = pos + 4
+        let data_at = pos + 8
+        if data_at > png_bytes.len() || length > png_bytes.len() - data_at {
+            fail psy_types.PsyError.malformed("truncated PNG chunk data")
+        }
+        let data_end = data_at + length
+        if data_end > png_bytes.len() || 4 > png_bytes.len() - data_end {
+            fail psy_types.PsyError.malformed("truncated PNG chunk CRC")
+        }
+        let stored_crc = std.bytes.load_u32_be(png_bytes, data_end)
+        let actual_crc = crc32(png_bytes[type_at..data_end])
+        if stored_crc != actual_crc {
+            fail psy_types.PsyError.integrity("PNG chunk CRC mismatch: stored=$stored_crc actual=$actual_crc")
+        }
+        pos = data_end + 4
+
+        if chunk_tag_eq(png_bytes, type_at, 73, 72, 68, 82) {
+            // IHDR
+            if seen_ihdr {
+                fail psy_types.PsyError.malformed("duplicate IHDR chunk")
+            }
+            if pos != 33 {
+                fail psy_types.PsyError.malformed("IHDR must be the first PNG chunk")
+            }
+            if length != 13 {
+                fail psy_types.PsyError.malformed("invalid IHDR chunk length: $length")
+            }
+            width = std.bytes.load_u32_be(png_bytes, data_at).to_u64()
+            height = std.bytes.load_u32_be(png_bytes, data_at + 4).to_u64()
+            let bit_depth = png_bytes[data_at + 8]
+            color_type = png_bytes[data_at + 9]
+            let compression = png_bytes[data_at + 10]
+            let filter_method = png_bytes[data_at + 11]
+            let interlace = png_bytes[data_at + 12]
+
+            if width == 0 || height == 0 {
+                fail psy_types.PsyError.malformed("invalid PNG dimensions: ${width}x${height}")
+            }
+            if width > MAX_PNG_WIDTH || height > MAX_PNG_HEIGHT {
+                fail psy_types.PsyError.malformed("PNG dimensions ${width}x${height} exceed maximum")
+            }
+            if width * height > MAX_PNG_PIXELS {
+                fail psy_types.PsyError.malformed("PNG pixel count exceeds maximum")
+            }
+            if bit_depth != 8 || (color_type != 2 && color_type != 6) {
+                fail psy_types.PsyError.unsupported("unsupported PNG format: bit_depth=$bit_depth color_type=$color_type")
+            }
+            if compression != 0 || filter_method != 0 {
+                fail psy_types.PsyError.unsupported("unsupported PNG compression/filter method")
+            }
+            if interlace != 0 {
+                fail psy_types.PsyError.unsupported("unsupported interlaced PNG")
+            }
+            seen_ihdr = true
+        } else if chunk_tag_eq(png_bytes, type_at, 73, 68, 65, 84) {
+            // IDAT
+            if !seen_ihdr {
+                fail psy_types.PsyError.malformed("IDAT encountered before IHDR")
+            }
+            idat_buf.push_bytes(png_bytes[data_at..data_end])
+        } else if chunk_tag_eq(png_bytes, type_at, 73, 69, 78, 68) {
+            // IEND
+            seen_iend = true
+            break
+        }
+    }
+
+    if !seen_ihdr {
+        fail psy_types.PsyError.malformed("missing IHDR chunk")
+    }
+    if idat_buf.is_empty() {
+        fail psy_types.PsyError.malformed("missing IDAT chunk")
+    }
+    if !seen_iend {
+        fail psy_types.PsyError.malformed("missing IEND chunk")
+    }
+
+    let bpp: u64 = if color_type == 2 { 3 } else { 4 }
+    let expected_raw = height * (1 + width * bpp)
+    if expected_raw > MAX_PNG_DECOMPRESSED_BYTES {
+        fail psy_types.PsyError.malformed("PNG raw image size exceeds maximum allowed")
+    }
+
+    let opts = std.compress.deflate.Options {
+        max_out: expected_raw,
+        max_blocks: std.compress.deflate.DEFAULT_MAX_BLOCKS,
+        size_hint: expected_raw,
+    }
+    let raw = std.compress.deflate.inflate_zlib(idat_buf.view_of(), opts) catch {
+        err => {
+            fail psy_types.PsyError.malformed(deflate_err_message(err))
+        }
+    }
+    if raw.len() < expected_raw {
+        fail psy_types.PsyError.malformed("truncated PNG image data: got ${raw.len()}, expected $expected_raw")
+    }
+
+    let unfiltered = checked_unfilter_scanlines(raw.view_of(), width, height, bpp)?
+    if color_type == 2 {
+        return RgbImage {
+            width,
+            height,
+            data: unfiltered,
+        }
+    }
+
+    // Strip alpha channel cleanly (RGBA -> RGB)
+    let pixels = width * height
+    let rgb = Vec.with_capacity_u8(pixels * 3)
+    for i in 0..pixels {
+        let si = i * 4
+        rgb.push(unfiltered[si])
+        rgb.push(unfiltered[si + 1])
+        rgb.push(unfiltered[si + 2])
+    }
+    RgbImage {
+        width,
+        height,
+        data: rgb,
+    }
+}

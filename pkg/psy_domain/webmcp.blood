@@ -1,0 +1,227 @@
+namespace psy_domain
+
+@derive(std.Json)
+pub struct WebMcpTool {
+    pub name: str,
+    pub description: str = "",
+    pub kind: str = "imperative",
+    pub annotations: psy_types.ToolAnnotation = psy_types.ToolAnnotation {},
+    pub input_schema_json: str = "{}",
+}
+
+/// Parse a JSON array of WebMCP tool definitions into typed `WebMcpTool` entries.
+pub fn parse_webmcp_catalog(json_str: str) -> Vec<WebMcpTool> fails { psy_types.PsyError } {
+    let trimmed = json_str.trim()
+    if trimmed.is_empty() {
+        return []
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch {
+        std.json.Bad { .. } => fail psy_types.PsyError.malformed("invalid WebMCP catalog JSON")
+    }
+    if kind != .Array {
+        fail psy_types.PsyError.invalid("WebMCP catalog must be a JSON array")
+    }
+    let tools: Vec<WebMcpTool> = []
+    while true {
+        let next = cur.next_elem() catch {
+            std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed element in WebMCP catalog")
+        }
+        let .Some(elem) = next else { break }
+        let ek = elem.kind() catch { std.json.Bad { .. } => continue }
+        if ek != .Object {
+            continue
+        }
+        let tool = WebMcpTool { name: "" }
+        while true {
+            let nf = elem.next_field() catch {
+                std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed field in WebMCP tool")
+            }
+            let .Some(field) = nf else { break }
+            let key = field.key_str() catch { std.json.Bad { .. } => "" }
+            if key == "name" {
+                tool.name = field.value.as_str() catch { std.json.Bad { .. } => "" }
+            } else if key == "description" {
+                tool.description = field.value.as_str() catch { std.json.Bad { .. } => "" }
+            } else if key == "kind" {
+                tool.kind = field.value.as_str() catch { std.json.Bad { .. } => "imperative" }
+            } else if key == "readOnly" || key == "readOnlyHint" {
+                tool.annotations.read_only_hint = field.value.as_bool() catch { std.json.Bad { .. } => false }
+            } else if key == "destructive" || key == "destructiveHint" {
+                tool.annotations.destructive_hint = field.value.as_bool() catch { std.json.Bad { .. } => false }
+            } else if key == "annotations" {
+                let ak = field.value.kind() catch { std.json.Bad { .. } => .Null }
+                if ak == .Object {
+                    tool.annotations.read_only_hint = field.value.bool_or("readOnlyHint", false) catch { std.json.Bad { .. } => false }
+                    tool.annotations.destructive_hint = field.value.bool_or("destructiveHint", false) catch { std.json.Bad { .. } => false }
+                    tool.annotations.idempotent_hint = field.value.bool_or("idempotentHint", false) catch { std.json.Bad { .. } => false }
+                    tool.annotations.open_world_hint = field.value.bool_or("openWorldHint", false) catch { std.json.Bad { .. } => false }
+                }
+            }
+        }
+        let name_clean = collapse_ws(tool.name)
+        if !name_clean.is_empty() {
+            tool.name = name_clean
+            tool.description = collapse_ws(tool.description)
+            tools.push(tool)
+        }
+    }
+    tools
+}
+
+/// Guard checking normalized tool name, description, annotations, and JSON arguments
+/// for destructive intent.
+pub fn is_webmcp_destructive(tool: WebMcpTool, args_json: str) -> bool {
+    if tool.annotations.destructive_hint {
+        return true
+    }
+    if is_destructive_text(tool.name) {
+        return true
+    }
+    if is_destructive_text(tool.description) {
+        return true
+    }
+    let trimmed = args_json.trim()
+    if !trimmed.is_empty() && trimmed != "{}" {
+        let bytes = std.bytes.of_str(trimmed)
+        let cur = std.json.Cursor.new(bytes.view_of())
+        let k = cur.kind() catch { std.json.Bad { .. } => .Null }
+        if k == .Object {
+            while true {
+                let next = cur.next_field() catch { std.json.Bad { .. } => break }
+                let .Some(field) = next else { break }
+                let fkey = field.key_str() catch { std.json.Bad { .. } => "" }
+                if is_destructive_text(fkey) {
+                    return true
+                }
+                let fk = field.value.kind() catch { std.json.Bad { .. } => .Null }
+                if fk == .Str {
+                    let s = field.value.as_str() catch { std.json.Bad { .. } => "" }
+                    if is_destructive_text(s) {
+                        return true
+                    }
+                } else if fk == .Bool {
+                    let b = field.value.as_bool() catch { std.json.Bad { .. } => false }
+                    let lkey = ascii_lower(fkey)
+                    if b && (lkey == "confirm" || lkey == "force" || lkey == "destructive") {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Zero-sink, idempotent document-start WebMCP observer script.
+pub const WEBMCP_BOOTSTRAP_JS: str = r#"(() => {
+  try {
+    if (window.__psyWebMcp && window.__psyWebMcp.__installed) {
+      if (typeof navigator !== "undefined" && navigator.modelContext) {
+        window.__psyWebMcp.attach(navigator.modelContext);
+      }
+      return;
+    }
+    const tools = new Map();
+    const contextNames = new Set();
+    const wrapped = typeof WeakSet === "function" ? new WeakSet() : null;
+    const trunc = (v, n) => String(v == null ? "" : v).replace(/\s+/g, " ").trim().slice(0, n);
+    const cloneSchema = (s) => {
+      if (!s || typeof s !== "object") return { type: "object", properties: {}, required: [] };
+      try {
+        const c = JSON.parse(JSON.stringify(s));
+        return c && typeof c === "object" ? c : { type: "object", properties: {}, required: [] };
+      } catch (_) {
+        return { type: "object", properties: {}, required: [] };
+      }
+    };
+    const normalize = (t) => {
+      if (!t || typeof t !== "object") return null;
+      const name = trunc(t.name, 160);
+      if (!name) return null;
+      let ann = {};
+      if (t.annotations && typeof t.annotations === "object") {
+        try { ann = JSON.parse(JSON.stringify(t.annotations)); } catch (_) { ann = {}; }
+      }
+      return {
+        name,
+        description: trunc(t.description, 500),
+        inputSchema: cloneSchema(t.inputSchema || t.parameters),
+        annotations: ann,
+        execute: typeof t.execute === "function" ? t.execute : null
+      };
+    };
+    const register = (t) => {
+      const e = normalize(t);
+      if (!e) return false;
+      tools.set(e.name, e);
+      contextNames.delete(e.name);
+      return true;
+    };
+    const unregister = (t) => {
+      const name = trunc(t && typeof t === "object" ? t.name : t, 160);
+      if (!name) return false;
+      contextNames.delete(name);
+      return tools.delete(name);
+    };
+    const replaceContext = (ctx) => {
+      for (const prev of contextNames) tools.delete(prev);
+      contextNames.clear();
+      const list = ctx && Array.isArray(ctx.tools) ? ctx.tools : [];
+      for (const t of list) {
+        const e = normalize(t);
+        if (e) { tools.set(e.name, e); contextNames.add(e.name); }
+      }
+    };
+    const wrapMethod = (target, method, after) => {
+      try {
+        const orig = target[method];
+        if (typeof orig !== "function") return;
+        const fn = function (...args) {
+          const out = orig.apply(this, args);
+          try { after(args); } catch (_) {}
+          return out;
+        };
+        target[method] = fn;
+      } catch (_) {}
+    };
+    const attach = (mc) => {
+      if (!mc || (typeof mc !== "object" && typeof mc !== "function")) return;
+      if (wrapped) {
+        if (wrapped.has(mc)) return;
+        wrapped.add(mc);
+      } else if (mc.__psyWebMcpAttached) {
+        return;
+      } else {
+        mc.__psyWebMcpAttached = true;
+      }
+      wrapMethod(mc, "registerTool", (args) => register(args[0]));
+      wrapMethod(mc, "unregisterTool", (args) => unregister(args[0]));
+      wrapMethod(mc, "provideContext", (args) => replaceContext(args[0]));
+      wrapMethod(mc, "clearContext", () => {
+        for (const prev of contextNames) tools.delete(prev);
+        contextNames.clear();
+      });
+    };
+    window.__psyWebMcp = {
+      __installed: true,
+      register,
+      unregister,
+      attach,
+      get: (name) => tools.get(trunc(name, 160)) || null,
+      list: () => Array.from(tools.values()).map((e) => ({
+        name: e.name,
+        description: e.description,
+        kind: "imperative",
+        inputSchema: cloneSchema(e.inputSchema),
+        hasExecute: typeof e.execute === "function",
+        readOnly: Boolean(e.annotations && e.annotations.readOnlyHint),
+        destructive: Boolean(e.annotations && e.annotations.destructiveHint)
+      }))
+    };
+    if (typeof navigator !== "undefined" && navigator.modelContext) {
+      attach(navigator.modelContext);
+    }
+  } catch (_) {}
+})();"#

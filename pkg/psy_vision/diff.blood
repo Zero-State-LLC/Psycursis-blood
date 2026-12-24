@@ -1,0 +1,549 @@
+namespace psy_vision
+
+fn abs_diff_u8(a: u8, b: u8) -> u64 {
+    if a >= b { (a - b).to_u64() } else { (b - a).to_u64() }
+}
+
+fn max_channel_diff(a: [u8], b: [u8], idx: u64) -> u64 {
+    let dr = abs_diff_u8(a[idx], b[idx])
+    let dg = abs_diff_u8(a[idx + 1], b[idx + 1])
+    let db = abs_diff_u8(a[idx + 2], b[idx + 2])
+    let m = if dr > dg { dr } else { dg }
+    if db > m { db } else { m }
+}
+
+fn rgb_luma_at(rgb: [u8], idx: u64) -> f64 {
+    0.299 * rgb[idx].to_f64() + 0.587 * rgb[idx + 1].to_f64() + 0.114 * rgb[idx + 2].to_f64()
+}
+
+fn cmp_hotspot_desc(a: Hotspot, b: Hotspot) -> std.Ordering {
+    if a.score > b.score {
+        .Less
+    } else if a.score < b.score {
+        .Greater
+    } else if a.area > b.area {
+        .Less
+    } else if a.area < b.area {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+/// System-0 RGB frame-diff motion hotspot detector using pixel-exact 8-connected BFS.
+pub fn diff_hotspots(prev: RgbImage, curr: RgbImage, threshold: u8, min_area: u64) -> Vec<Hotspot> {
+    let w = prev.width
+    let h = prev.height
+    if w == 0 || h == 0 || curr.width != w || curr.height != h {
+        return Vec.new<Hotspot>()
+    }
+    let total = w * h
+    let needed = total * 3
+    if prev.data.len() < needed || curr.data.len() < needed {
+        return Vec.new<Hotspot>()
+    }
+
+    let thr = threshold.to_u64()
+    // state: 0 = unchanged, 1 = changed unvisited, 2 = visited
+    let state = Vec.zeroed_u8(total)
+    let deltas = Vec.zeroed_u8(total)
+    let a = prev.data.view_of()
+    let b = curr.data.view_of()
+    let any_changed = false
+
+    for p in 0..total {
+        let idx = p * 3
+        let d = max_channel_diff(a, b, idx)
+        if d >= thr && d > 0 {
+            state[p] = 1
+            deltas[p] = d.to_u8()
+            any_changed = true
+        }
+    }
+    if !any_changed {
+        return Vec.new<Hotspot>()
+    }
+
+    let min_req = if min_area == 0 { 1 } else { min_area }
+    let queue = Vec.with_capacity<u64>(256)
+    let hotspots = Vec.new<Hotspot>()
+
+    for start in 0..total {
+        if state[start] != 1 {
+            continue
+        }
+        state[start] = 2
+        queue.clear()
+        queue.push(start)
+        let head: u64 = 0
+
+        let sx = start % w
+        let sy = start / w
+        let min_x = sx
+        let max_x = sx
+        let min_y = sy
+        let max_y = sy
+        let area: u64 = 0
+        let delta_sum: u64 = 0
+
+        while head < queue.len() {
+            let cur = queue[head]
+            head += 1
+            let cx = cur % w
+            let cy = cur / w
+            area += 1
+            delta_sum += deltas[cur].to_u64()
+
+            if cx < min_x { min_x = cx }
+            if cx > max_x { max_x = cx }
+            if cy < min_y { min_y = cy }
+            if cy > max_y { max_y = cy }
+
+            let ny0 = if cy > 0 { cy - 1 } else { 0 }
+            let ny1 = if cy + 1 < h { cy + 1 } else { h - 1 }
+            let nx0 = if cx > 0 { cx - 1 } else { 0 }
+            let nx1 = if cx + 1 < w { cx + 1 } else { w - 1 }
+
+            for ny in ny0..=ny1 {
+                let row = ny * w
+                for nx in nx0..=nx1 {
+                    let ni = row + nx
+                    if state[ni] == 1 {
+                        state[ni] = 2
+                        queue.push(ni)
+                    }
+                }
+            }
+        }
+
+        if area >= min_req {
+            let raw_score = delta_sum.to_f64() / (area.to_f64() * 255.0)
+            let score = raw_score.clamp(0.0, 1.0)
+            hotspots.push(Hotspot {
+                x: min_x,
+                y: min_y,
+                width: (max_x - min_x) + 1,
+                height: (max_y - min_y) + 1,
+                score,
+                area,
+            })
+        }
+    }
+
+    hotspots.sort_by { x, y => cmp_hotspot_desc(x, y) }
+    hotspots
+}
+
+/// 64-bit gradient difference hash (dHash) over a 9x8 sampled luminance grid.
+pub fn dhash64_rgb(img: RgbImage) -> u64 {
+    let w = img.width
+    let h = img.height
+    if w == 0 || h == 0 || img.data.len() < w * h * 3 {
+        return 0
+    }
+    let rgb = img.data.view_of()
+    let grid: [f64; 72] = [0.0; 72]
+    for gy in 0..8 {
+        let sy = (gy * h) / 8
+        for gx in 0..9 {
+            let sx_raw = (gx * w) / 9
+            let sx = if sx_raw < w { sx_raw } else { w - 1 }
+            let idx = (sy * w + sx) * 3
+            grid[gy * 9 + gx] = rgb_luma_at(rgb, idx)
+        }
+    }
+    let bits: u64 = 0
+    let bit_idx: u64 = 0
+    for gy in 0..8 {
+        for gx in 0..8 {
+            if grid[gy * 9 + gx] > grid[gy * 9 + gx + 1] {
+                bits = bits | (1u64 << bit_idx)
+            }
+            bit_idx += 1
+        }
+    }
+    bits
+}
+
+/// 8x8 windowed luminance SSIM + 64-bit dHash Hamming distance + changed block bounding box.
+pub fn ssim_dhash(a: RgbImage, b: RgbImage, threshold: u8) -> SsimResult {
+    let w = a.width
+    let h = a.height
+    let need = w * h * 3
+    if w == 0 || h == 0 || b.width != w || b.height != h || a.data.len() < need || b.data.len() < need {
+        return SsimResult {
+            ssim: 0.0,
+            dhash_a: 0,
+            dhash_b: 0,
+            dhash_distance: 64,
+            changed_bbox: .None,
+        }
+    }
+
+    let c1 = (0.01 * 255.0) * (0.01 * 255.0)
+    let c2 = (0.03 * 255.0) * (0.03 * 255.0)
+    let bw = if w < 8 { w } else { 8 }
+    let bh = if h < 8 { h } else { 8 }
+    let thr = threshold.to_u64()
+    let pa = a.data.view_of()
+    let pb = b.data.view_of()
+
+    let ssim_sum = 0.0
+    let blocks: u64 = 0
+    let min_x = w
+    let min_y = h
+    let max_x: u64 = 0
+    let max_y: u64 = 0
+    let any_changed = false
+
+    let y0: u64 = 0
+    while y0 < h {
+        let y1 = if y0 + bh < h { y0 + bh } else { h }
+        let x0: u64 = 0
+        while x0 < w {
+            let x1 = if x0 + bw < w { x0 + bw } else { w }
+            let n: f64 = 0.0
+            let sum_a: f64 = 0.0
+            let sum_b: f64 = 0.0
+            let block_diff = false
+
+            for y in y0..y1 {
+                let row = y * w
+                for x in x0..x1 {
+                    let idx = (row + x) * 3
+                    sum_a += rgb_luma_at(pa, idx)
+                    sum_b += rgb_luma_at(pb, idx)
+                    n += 1.0
+                    if thr > 0 && !block_diff {
+                        if max_channel_diff(pa, pb, idx) >= thr {
+                            block_diff = true
+                        }
+                    }
+                }
+            }
+
+            let mu_a = sum_a / n
+            let mu_b = sum_b / n
+            let var_a = 0.0
+            let var_b = 0.0
+            let cov = 0.0
+            for y in y0..y1 {
+                let row = y * w
+                for x in x0..x1 {
+                    let idx = (row + x) * 3
+                    let da = rgb_luma_at(pa, idx) - mu_a
+                    let db = rgb_luma_at(pb, idx) - mu_b
+                    var_a += da * da
+                    var_b += db * db
+                    cov += da * db
+                }
+            }
+            let denom_n = if n - 1.0 > 1.0 { n - 1.0 } else { 1.0 }
+            var_a = var_a / denom_n
+            var_b = var_b / denom_n
+            cov = cov / denom_n
+
+            let num = (2.0 * mu_a * mu_b + c1) * (2.0 * cov + c2)
+            let den = (mu_a * mu_a + mu_b * mu_b + c1) * (var_a + var_b + c2)
+            let s = (num / den).clamp(0.0, 1.0)
+            ssim_sum += s
+            blocks += 1
+
+            if s < 0.985 || block_diff {
+                any_changed = true
+                if x0 < min_x { min_x = x0 }
+                if y0 < min_y { min_y = y0 }
+                if x1 > max_x { max_x = x1 }
+                if y1 > max_y { max_y = y1 }
+            }
+            x0 += bw
+        }
+        y0 += bh
+    }
+
+    let ha = dhash64_rgb(a)
+    let hb = dhash64_rgb(b)
+    let dist = (ha ^ hb).popcount()
+    let bbox: Option<psy_types.IntRect> = if any_changed {
+        .Some(psy_types.IntRect {
+            x: min_x,
+            y: min_y,
+            width: max_x - min_x,
+            height: max_y - min_y,
+        })
+    } else {
+        .None
+    }
+    let avg_ssim = if blocks > 0 { ssim_sum / blocks.to_f64() } else { 1.0 }
+
+    SsimResult {
+        ssim: avg_ssim,
+        dhash_a: ha,
+        dhash_b: hb,
+        dhash_distance: dist,
+        changed_bbox: bbox,
+    }
+}
+
+fn calc_sad(scene: [u8], sw: u64, tmpl: [u8], tw: u64, th: u64, ox: u64, oy: u64, step: u64, abort_above: u64) -> u64 {
+    let sad: u64 = 0
+    let ty: u64 = 0
+    while ty < th {
+        let s_row = (oy + ty) * sw * 3
+        let t_row = ty * tw * 3
+        let tx: u64 = 0
+        while tx < tw {
+            let si = s_row + (ox + tx) * 3
+            let ti = t_row + tx * 3
+            sad += abs_diff_u8(scene[si], tmpl[ti])
+            sad += abs_diff_u8(scene[si + 1], tmpl[ti + 1])
+            sad += abs_diff_u8(scene[si + 2], tmpl[ti + 2])
+            tx += step
+        }
+        if sad > abort_above {
+            return sad
+        }
+        ty += step
+    }
+    sad
+}
+
+fn overlaps_match(ax: u64, ay: u64, bx: u64, by: u64, tw: u64, th: u64) -> bool {
+    let dx = if ax >= bx { ax - bx } else { bx - ax }
+    let dy = if ay >= by { ay - by } else { by - ay }
+    dx < tw && dy < th
+}
+
+/// Coarse-to-fine normalized SAD template locator returning up to `max_results` non-overlapping matches.
+pub fn locate_template(scene: RgbImage, tmpl: RgbImage, max_results: u64) -> Vec<TemplateMatch> {
+    let sw = scene.width
+    let sh = scene.height
+    let tw = tmpl.width
+    let th = tmpl.height
+    if max_results == 0 || sw == 0 || sh == 0 || tw == 0 || th == 0 || tw > sw || th > sh {
+        return Vec.new<TemplateMatch>()
+    }
+    if scene.data.len() < sw * sh * 3 || tmpl.data.len() < tw * th * 3 {
+        return Vec.new<TemplateMatch>()
+    }
+
+    let s = scene.data.view_of()
+    let t = tmpl.data.view_of()
+    let max_x = sw - tw
+    let max_y = sh - th
+    let stride: u64 = if max_x > 32 && max_y > 32 { 2 } else { 1 }
+    let sample_step: u64 = if tw * th > 4096 { 2 } else { 1 }
+    let denom = (tw * th * 3 * 255).to_f64()
+
+    let results = Vec.new<TemplateMatch>()
+
+    // Fast path for single best match (coarse-to-fine with early abort)
+    if max_results == 1 {
+        let best_x: u64 = 0
+        let best_y: u64 = 0
+        let best_sad: u64 = std.u64.MAX
+        let y: u64 = 0
+        while y <= max_y {
+            let x: u64 = 0
+            while x <= max_x {
+                let sad = calc_sad(s, sw, t, tw, th, x, y, sample_step, best_sad)
+                if sad < best_sad {
+                    best_sad = sad
+                    best_x = x
+                    best_y = y
+                }
+                x += stride
+            }
+            y += stride
+        }
+        let rx0 = if best_x > stride { best_x - stride } else { 0 }
+        let ry0 = if best_y > stride { best_y - stride } else { 0 }
+        let rx1 = if best_x + stride < max_x { best_x + stride } else { max_x }
+        let ry1 = if best_y + stride < max_y { best_y + stride } else { max_y }
+        let exact_sad: u64 = std.u64.MAX
+        let fx = best_x
+        let fy = best_y
+        for ry in ry0..=ry1 {
+            for rx in rx0..=rx1 {
+                let sad = calc_sad(s, sw, t, tw, th, rx, ry, 1, exact_sad)
+                if sad < exact_sad {
+                    exact_sad = sad
+                    fx = rx
+                    fy = ry
+                }
+            }
+        }
+        let score = (1.0 - exact_sad.to_f64() / denom).clamp(0.0, 1.0)
+        results.push(TemplateMatch {
+            x: fx,
+            y: fy,
+            width: tw,
+            height: th,
+            score,
+        })
+        return results
+    }
+
+    // Multi-match path: score coarse grid, sort, refine top candidates with non-max suppression
+    let candidates = Vec.new<TemplateMatch>()
+    let coarse_denom = if sample_step == 1 {
+        denom
+    } else {
+        let sx_cnt = (tw + sample_step - 1) / sample_step
+        let sy_cnt = (th + sample_step - 1) / sample_step
+        (sx_cnt * sy_cnt * 3 * 255).to_f64()
+    }
+    let y: u64 = 0
+    while y <= max_y {
+        let x: u64 = 0
+        while x <= max_x {
+            let sad = calc_sad(s, sw, t, tw, th, x, y, sample_step, std.u64.MAX)
+            let score = (1.0 - sad.to_f64() / coarse_denom).clamp(0.0, 1.0)
+            candidates.push(TemplateMatch { x, y, width: tw, height: th, score })
+            x += stride
+        }
+        y += stride
+    }
+    candidates.sort_by { a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal }
+    }
+
+    for i in 0..candidates.len() {
+        if results.len() >= max_results {
+            break
+        }
+        let cand = candidates[i]
+        let rx0 = if cand.x > stride { cand.x - stride } else { 0 }
+        let ry0 = if cand.y > stride { cand.y - stride } else { 0 }
+        let rx1 = if cand.x + stride < max_x { cand.x + stride } else { max_x }
+        let ry1 = if cand.y + stride < max_y { cand.y + stride } else { max_y }
+        let exact_sad: u64 = std.u64.MAX
+        let fx = cand.x
+        let fy = cand.y
+        for ry in ry0..=ry1 {
+            for rx in rx0..=rx1 {
+                let sad = calc_sad(s, sw, t, tw, th, rx, ry, 1, exact_sad)
+                if sad < exact_sad {
+                    exact_sad = sad
+                    fx = rx
+                    fy = ry
+                }
+            }
+        }
+        let suppressed = for j in 0..results.len() {
+            let prev_m = results[j]
+            if overlaps_match(fx, fy, prev_m.x, prev_m.y, tw, th) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !suppressed {
+            let score = (1.0 - exact_sad.to_f64() / denom).clamp(0.0, 1.0)
+            results.push(TemplateMatch {
+                x: fx,
+                y: fy,
+                width: tw,
+                height: th,
+                score,
+            })
+        }
+    }
+
+    results.sort_by { a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal }
+    }
+    results
+}
+
+/// Optical-flow patch displacement and predictive intercept calculator.
+pub fn predict_intercept(
+    prev: RgbImage,
+    curr: RgbImage,
+    patch_x: u64,
+    patch_y: u64,
+    patch_size: u64,
+    lead_steps: f64,
+) -> InterceptPrediction {
+    let w = prev.width
+    let h = prev.height
+    if w == 0 || h == 0 || curr.width != w || curr.height != h || patch_size == 0 || patch_x >= w || patch_y >= h {
+        return InterceptPrediction {
+            cur_x: patch_x.to_f64(),
+            cur_y: patch_y.to_f64(),
+            vx: 0.0,
+            vy: 0.0,
+            pred_x: patch_x.to_f64(),
+            pred_y: patch_y.to_f64(),
+            score: 0.0,
+        }
+    }
+    if prev.data.len() < w * h * 3 || curr.data.len() < w * h * 3 {
+        return InterceptPrediction {
+            cur_x: patch_x.to_f64(),
+            cur_y: patch_y.to_f64(),
+            vx: 0.0,
+            vy: 0.0,
+            pred_x: patch_x.to_f64(),
+            pred_y: patch_y.to_f64(),
+            score: 0.0,
+        }
+    }
+
+    let pw = if patch_x + patch_size <= w { patch_size } else { w - patch_x }
+    let ph = if patch_y + patch_size <= h { patch_size } else { h - patch_y }
+    let search_r = if patch_size > 16 { patch_size } else { 16 }
+    let sx0 = if patch_x > search_r { patch_x - search_r } else { 0 }
+    let sy0 = if patch_y > search_r { patch_y - search_r } else { 0 }
+    let max_cx = w - pw
+    let max_cy = h - ph
+    let sx1 = if patch_x + search_r < max_cx { patch_x + search_r } else { max_cx }
+    let sy1 = if patch_y + search_r < max_cy { patch_y + search_r } else { max_cy }
+
+    let a = prev.data.view_of()
+    let b = curr.data.view_of()
+    let best_sad: u64 = std.u64.MAX
+    let best_x = patch_x
+    let best_y = patch_y
+
+    for cy in sy0..=sy1 {
+        for cx in sx0..=sx1 {
+            let sad: u64 = 0
+            for py in 0..ph {
+                let row_a = ((patch_y + py) * w + patch_x) * 3
+                let row_b = ((cy + py) * w + cx) * 3
+                let span = pw * 3
+                for px in 0..span {
+                    sad += abs_diff_u8(a[row_a + px], b[row_b + px])
+                }
+                if sad > best_sad {
+                    break
+                }
+            }
+            if sad < best_sad {
+                best_sad = sad
+                best_x = cx
+                best_y = cy
+            }
+        }
+    }
+
+    let vx = best_x.to_f64() - patch_x.to_f64()
+    let vy = best_y.to_f64() - patch_y.to_f64()
+    let cur_x = best_x.to_f64() + pw.to_f64() * 0.5
+    let cur_y = best_y.to_f64() + ph.to_f64() * 0.5
+    let pred_x = (cur_x + vx * lead_steps).clamp(0.0, w.to_f64())
+    let pred_y = (cur_y + vy * lead_steps).clamp(0.0, h.to_f64())
+    let denom = (pw * ph * 3 * 255).to_f64()
+    let score = (1.0 - best_sad.to_f64() / denom).clamp(0.0, 1.0)
+
+    InterceptPrediction {
+        cur_x,
+        cur_y,
+        vx,
+        vy,
+        pred_x,
+        pred_y,
+        score,
+    }
+}

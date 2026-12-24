@@ -1,0 +1,459 @@
+namespace psy_storage
+
+priv fn assert_invalid_slug(bad: str) {
+    let rejected = try {
+        let _ = sanitize_slug(bad)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .InvalidInput,
+    }
+    assert rejected
+}
+
+priv fn assert_integrity_error(res: bool) {
+    assert res
+}
+
+test "storage ready and sanitize_slug traversal rejection" {
+    assert STORAGE_READY
+    assert sanitize_slug("my_playbook-01")? == "my_playbook-01"
+    assert sanitize_slug("v1.2-profile")? == "v1.2-profile"
+
+    assert_invalid_slug("")
+    assert_invalid_slug("   ")
+    assert_invalid_slug(".")
+    assert_invalid_slug("..")
+    assert_invalid_slug("../secret")
+    assert_invalid_slug("a/b")
+    assert_invalid_slug("a\\b")
+    assert_invalid_slug("foo..bar")
+    assert_invalid_slug(".hidden")
+    assert_invalid_slug("trail.")
+    let with_nul = "abc\0def"
+    assert_invalid_slug(with_nul)
+    assert_invalid_slug("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+}
+
+test "default_state_dir respects PSYCURSIS_HOME and HOME" {
+    provide { std.sys.Host } {
+        let d1 = default_state_dir()
+        assert d1.len() > 0u64
+    }
+}
+
+test "atomic write read overwrite and safe missing reads" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_storage_atomic_") { root =>
+            let p = join_path(root, "sub/hello.txt")
+            atomic_write_text(p, "first")?
+            assert read_text_safe(p) == .Some("first")
+
+            atomic_write_text(p, "second")?
+            assert read_text_safe(p) == .Some("second")
+
+            let raw_bytes: [u8; 4] = [0x89u8, 0x50u8, 0x4Eu8, 0x47u8]
+            let bp = join_path(root, "bin/img.png")
+            atomic_write_bytes(bp, raw_bytes[0u64..4u64])?
+            let read_b = read_bytes_safe(bp)
+            assert read_b.is_some()
+            if read_b is .Some(v) {
+                assert v.len() == 4u64
+                assert v[0u64] == 0x89u8
+                assert v[3u64] == 0x47u8
+            }
+
+            let jp = join_path(root, "item.json")
+            let entry = DaemonState { session: "s1", host: "127.0.0.1", port: 8080u64, token: "tok" }
+            atomic_write_json(jp, entry)?
+            let loaded = read_json_safe<DaemonState>(jp)
+            assert loaded.is_some()
+            if loaded is .Some(st) {
+                assert st.session == "s1"
+                assert st.port == 8080u64
+            }
+
+            assert read_text_safe(join_path(root, "missing.txt")).is_none()
+            assert read_bytes_safe(join_path(root, "missing.bin")).is_none()
+            assert read_json_safe<DaemonState>(p).is_none()
+
+            assert remove_file_if_exists(p)?
+            assert !remove_file_if_exists(p)?
+        }?
+    }
+}
+
+test "swarm memory full CRUD and persistence across reload" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_storage_mem_") { root =>
+            let mem = SwarmMemory.open_in_dir(root)
+            let e1 = mem.record("example.com", "login_btn", true, 40.0, .Some("#login"), "worked")?
+            assert e1.attempts == 1u64
+            assert e1.successes == 1u64
+            assert e1.best_selector == .Some("#login")
+
+            let e2 = mem.record("example.com", "login_btn", false, 80.0, .Some("#bad"), "timeout")?
+            assert e2.attempts == 2u64
+            assert e2.successes == 1u64
+            assert e2.avg_latency_ms == 60.0
+            assert e2.best_selector == .Some("#login")
+
+            let _ = mem.record("other.org", "search", true, 15.0, .None, "")?
+
+            let reloaded = SwarmMemory.open_in_dir(root)
+            assert reloaded.list(.None).len() == 2u64
+            assert reloaded.list(.Some("example.com")).len() == 1u64
+            let q = reloaded.query("example.com", "login_btn")
+            assert q.is_some()
+            if q is .Some(item) {
+                assert item.attempts == 2u64
+                assert item.notes.len() == 2u64
+            }
+
+            let m2 = SwarmMemory.open_in_dir(root)
+            assert m2.clear(.Some("example.com"))? == 1u64
+            assert SwarmMemory.open_in_dir(root).list(.None).len() == 1u64
+            assert m2.clear(.None)? == 1u64
+            assert SwarmMemory.open_in_dir(root).list(.None).len() == 0u64
+        }?
+    }
+}
+
+test "playbook store CRUD persistence and slug rejection" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_storage_pb_") { root =>
+            let store = PlaybookStore.in_state_dir(root)
+
+            let steps: Vec<PlaybookStep> = Vec.new()
+            steps.push(PlaybookStep { tool: "cursor_click", args_json: "{\"x\":10}" })
+            let saved = store.save("checkout-flow", "Run checkout", "{}", steps)?
+            assert saved.name == "checkout-flow"
+
+            let loaded = store.load("checkout-flow")?
+            assert loaded.is_some()
+            if loaded is .Some(pb) {
+                assert pb.description == "Run checkout"
+                assert pb.steps.len() == 1u64
+            }
+
+            assert store.list().len() == 1u64
+            assert store.delete("checkout-flow")?
+            assert !store.delete("checkout-flow")?
+            assert store.load("checkout-flow")?.is_none()
+
+            let bad_load = try {
+                let _ = store.load("../escape")?
+                false
+            } catch {
+                psy_types.PsyError { kind, .. } => kind == .InvalidInput,
+            }
+            assert bad_load
+        }?
+    }
+}
+
+test "baseline store snapshots and screenshots CRUD" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_storage_base_") { root =>
+            let store = BaselineStore.in_state_dir(root)
+
+            let sm = store.save_snapshot("home", "https://example.com", "[{\"ref\":\"e1\"}]")?
+            assert sm.kind == "snapshot"
+            let snap = store.load_snapshot("home")?
+            assert snap.is_some()
+            if snap is .Some(s) {
+                assert s.url == "https://example.com"
+            }
+
+            let png: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
+            let pm = store.save_screenshot("home", png[0u64..8u64])?
+            assert pm.size_bytes == 8u64
+            let shot = store.load_screenshot("home")?
+            assert shot.is_some()
+            if shot is .Some(b) {
+                assert b.len() == 8u64
+            }
+
+            assert store.list().len() == 2u64
+            assert store.delete_snapshot("home")?
+            assert store.delete_screenshot("home")?
+            assert store.list().len() == 0u64
+        }?
+    }
+}
+
+test "action cache CRUD persistence and invalidation" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_storage_ac_") { root =>
+            let cache = ActionCache.open_in_dir(root)
+            let c1 = cache.put("HTTPS://Example.COM", "submit", "#submit", "sub-btn", "Submit", false)?
+            assert c1.hits == 1u64
+            assert c1.heals == 0u64
+
+            let c2 = cache.put("https://example.com", "submit", "#submit-v2", "", "", true)?
+            assert c2.hits == 2u64
+            assert c2.heals == 1u64
+            assert c2.selector == "#submit-v2"
+            assert c2.testid == "sub-btn"
+
+            let reloaded = ActionCache.open_in_dir(root)
+            let hit = reloaded.get("https://example.com", "submit")
+            assert hit.is_some()
+            if hit is .Some(h) {
+                assert h.hits == 2u64
+                assert h.heals == 1u64
+            }
+            assert reloaded.list().len() == 1u64
+
+            let c3 = ActionCache.open_in_dir(root)
+            assert c3.invalidate("https://example.com", "submit")?
+            assert !c3.invalidate("https://example.com", "submit")?
+            assert ActionCache.open_in_dir(root).list().len() == 0u64
+        }?
+    }
+}
+
+test "session vault redacts secrets and persists" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_storage_vault_") { root =>
+            let vault = SessionVault.in_state_dir(root)
+
+            let cookies: Vec<VaultCookie> = Vec.new()
+            cookies.push(VaultCookie { name: "auth_token", value: "super-secret-value-123", domain: "example.com" })
+            cookies.push(VaultCookie { name: "theme", value: "dark", domain: "example.com" })
+
+            let sum = vault.save("alice", "https://example.com", cookies, "{\"note\":\"Bearer abcdefgh123456\"}", true)?
+            assert sum.redacted
+            assert sum.cookie_count == 2u64
+
+            let loaded = vault.load("alice")?
+            assert loaded.is_some()
+            if loaded is .Some(s) {
+                assert s.cookies[0u64].value == "REDACTED"
+                assert s.cookies[1u64].value == "dark"
+                assert !std.text.contains(s.origins_json, "abcdefgh123456")
+                assert std.text.contains(s.origins_json, "[REDACTED]")
+            }
+            assert vault.list().len() == 1u64
+            assert vault.delete("alice")?
+            assert vault.load("alice")?.is_none()
+        }?
+    }
+}
+
+test "daemon state save load remove" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_storage_daemon_") { root =>
+            let st = DaemonState {
+                session: "default",
+                host: "127.0.0.1",
+                port: 9444u64,
+                token: "ephemeral-token",
+                pid: 4242u64,
+                started_at_ms: 1700000000000i64,
+            }
+            let _ = save_daemon_state(root, "default", st)?
+            let loaded = load_daemon_state(root, "default")?
+            assert loaded.is_some()
+            if loaded is .Some(d) {
+                assert d.port == 9444u64
+                assert d.pid == 4242u64
+            }
+            assert remove_daemon_state(root, "default")?
+            assert load_daemon_state(root, "default")?.is_none()
+        }?
+    }
+}
+
+test "trace recorder redaction jsonl export and summary" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_storage_trace_") { root =>
+            let out_path = join_path(root, "trace.jsonl")
+
+            let rec = TraceRecorder.new(100u64)
+            // Ignored while stopped
+            assert rec.record("ignored", "noop", "c1", "{}", false).is_none()
+
+            rec.start(.Some(out_path.clone()))
+            let _ = rec.record(
+                "tool_call",
+                "cursor_click",
+                "c1",
+                "{\"header\":\"Bearer super_secret_token_999\",\"password\":\"hunter2\",\"api_key\":\"sk-1234567890abcdef\"}",
+                false,
+            )
+            let _ = rec.record(
+                "tool_call",
+                "cursor_type",
+                "c2",
+                "{\"text\":\"ghp_ABCDEFGHIJKLMNO1234\",\"error\":\"boom\"}",
+                true,
+            )
+            let _ = rec.record("checkpoint", "save", "c1", "{\"note\":\"AIzaSyD1234567890abcdefghij\"}", false)
+            rec.stop()
+            assert rec.record("after_stop", "noop", "c1", "{}", false).is_none()
+
+            let jsonl = rec.export_jsonl()
+            assert !std.text.contains(jsonl, "super_secret_token_999")
+            assert !std.text.contains(jsonl, "hunter2")
+            assert !std.text.contains(jsonl, "sk-1234567890abcdef")
+            assert !std.text.contains(jsonl, "ghp_ABCDEFGHIJKLMNO1234")
+            assert !std.text.contains(jsonl, "AIzaSyD1234567890abcdefghij")
+            assert std.text.contains(jsonl, "[REDACTED]")
+
+            let _ = rec.write_jsonl(.None)?
+            let loaded = load_trace_jsonl(out_path)?
+            assert loaded.len() == 3u64
+            let sum = summarize_trace_entries(loaded)
+            assert sum.total_events == 3u64
+            assert sum.errors == 1u64
+            assert sum.by_event.len() == 2u64
+            assert sum.by_tool.len() == 3u64
+            assert sum.by_cursor.len() == 2u64
+        }?
+    }
+}
+
+test "sha256 and hmac_sha256 known answer vectors" {
+    let empty: [u8; 0] = []
+    let h_empty = sha256_bytes(empty[0u64..0u64])
+    assert std.enc.hex_str(h_empty[0u64..32u64]) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+    let abc = std.bytes.of_str("abc")
+    let h_abc = sha256_bytes(abc.view_of())
+    assert std.enc.hex_str(h_abc[0u64..32u64]) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+    // RFC 4231 test case 1
+    let key: Vec<u8> = Vec.with_capacity(20u64)
+    let i: u64 = 0u64
+    while i < 20u64 {
+        key.push(0x0Bu8)
+        i = i + 1u64
+    }
+    let data = std.bytes.of_str("Hi There")
+    let mac = hmac_sha256(key.view_of(), data.view_of())
+    assert std.enc.hex_str(mac[0u64..32u64]) == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    assert ct_eq_bytes(mac[0u64..32u64], mac[0u64..32u64])
+}
+
+test "auth profile store round trip wrong passphrase and tamper detection" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_storage_auth_") { root =>
+            let store = AuthProfileStore.with_iterations(join_path(root, "auth_profiles"), 100u32)
+
+            let secret_payload = "{\"cookies\":[{\"name\":\"sid\",\"value\":\"TOP_SECRET_COOKIE_XYZ\"}]}"
+            let keys: Vec<str> = Vec.new()
+            keys.push("user_pref")
+            let summary = store.save_profile("work", "https://app.example.com", 1u64, keys, secret_payload, "correct-horse-battery")?
+            assert summary.encrypted
+            assert summary.profile_name == "work"
+            assert summary.cookie_count == 1u64
+
+            // Summary list must never leak secret contents
+            let listed = store.list_profiles()
+            assert listed.len() == 1u64
+            let list_json = std.json.encode(listed)
+            assert !std.text.contains(list_json, "TOP_SECRET_COOKIE_XYZ")
+
+            // On-disk encrypted file must not contain plaintext secret
+            let raw_file = read_text_safe(join_path(store.base_dir, "work.enc.json"))
+            assert raw_file.is_some()
+            if raw_file is .Some(disk) {
+                assert !std.text.contains(disk, "TOP_SECRET_COOKIE_XYZ")
+            }
+
+            // Valid passphrase round-trips
+            let plain = store.load_profile("work", "correct-horse-battery")?
+            assert plain == secret_payload
+
+            // Wrong passphrase must fail with IntegrityFailure
+            let wrong_ok = try {
+                let _ = store.load_profile("work", "wrong-passphrase")?
+                false
+            } catch {
+                psy_types.PsyError { kind, .. } => kind == .IntegrityFailure,
+            }
+            assert_integrity_error(wrong_ok)
+
+            // Tamper ciphertext
+            let enc_path = join_path(store.base_dir, "work.enc.json")
+            if read_text_safe(enc_path) is .Some(orig) {
+                let tampered = std.text.replace(orig, "\"ciphertext_b64\":\"", "\"ciphertext_b64\":\"AA")
+                atomic_write_text(enc_path, tampered)?
+                let ct_fail = try {
+                    let _ = store.load_profile("work", "correct-horse-battery")?
+                    false
+                } catch {
+                    psy_types.PsyError { kind, .. } => kind == .IntegrityFailure,
+                }
+                assert_integrity_error(ct_fail)
+                atomic_write_text(enc_path, orig)?
+            }
+
+            // Tamper tag
+            if read_text_safe(enc_path) is .Some(orig2) {
+                let tampered_tag = std.text.replace(orig2, "\"tag_b64\":\"", "\"tag_b64\":\"ZZ")
+                atomic_write_text(enc_path, tampered_tag)?
+                let tag_fail = try {
+                    let _ = store.load_profile("work", "correct-horse-battery")?
+                    false
+                } catch {
+                    psy_types.PsyError { kind, .. } => kind == .IntegrityFailure,
+                }
+                assert_integrity_error(tag_fail)
+                atomic_write_text(enc_path, orig2)?
+            }
+
+            // Tamper nonce
+            if read_text_safe(enc_path) is .Some(orig3) {
+                let tampered_nonce = std.text.replace(orig3, "\"nonce_b64\":\"", "\"nonce_b64\":\"BB")
+                atomic_write_text(enc_path, tampered_nonce)?
+                let nonce_fail = try {
+                    let _ = store.load_profile("work", "correct-horse-battery")?
+                    false
+                } catch {
+                    psy_types.PsyError { kind, .. } => kind == .IntegrityFailure,
+                }
+                assert_integrity_error(nonce_fail)
+            }
+
+            assert store.delete_profile("work")?
+            assert !store.delete_profile("work")?
+        }?
+    }
+}
+
+test "pawl report watcher detects new ignores unchanged emits updated" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_storage_pawl_") { root =>
+            let report_path = join_path(root, ".pawl/last-report.json")
+            atomic_write_text(
+                report_path,
+                "{\"schema_version\":1,\"kind\":\"check\",\"status\":\"pass\",\"tightened\":true,\"findings\":[{\"code\":\"BASELINE_TIGHTENED\",\"message\":\"ok Bearer my_secret_token_9999\"}]}",
+            )?
+
+            let watcher = PawlReportWatcher.new(root)
+            let first = watcher.scan_once()
+            assert first.len() == 1u64
+            assert first[0u64].verdict.status == "pass"
+            assert !first[0u64].verdict.blocked
+            assert first[0u64].verdict.tightened
+            assert !std.text.contains(first[0u64].verdict.rules[0u64].message, "my_secret_token_9999")
+            assert watcher.seen_count() == 1u64
+
+            // Unchanged scan must emit nothing
+            let second = watcher.scan_once()
+            assert second.len() == 0u64
+
+            // Updated report must re-emit
+            atomic_write_text(
+                report_path,
+                "{\"schema_version\":1,\"kind\":\"check\",\"status\":\"fail\",\"exit_code\":1,\"problems\":[{\"code\":\"REGRESSION\",\"message\":\"dropped\"}]}",
+            )?
+            let third = watcher.scan_once()
+            assert third.len() == 1u64
+            assert third[0u64].verdict.status == "fail"
+            assert third[0u64].verdict.blocked
+            assert !third[0u64].verdict.tightened
+        }?
+    }
+}

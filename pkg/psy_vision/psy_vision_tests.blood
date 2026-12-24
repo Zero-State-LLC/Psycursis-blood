@@ -1,0 +1,453 @@
+namespace psy_vision
+
+fn next_rand(state: u64) -> u64 {
+    state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+}
+
+fn make_gradient_rgb(width: u64, height: u64, seed: u64) -> RgbImage {
+    let img = RgbImage.new(width, height)
+    let s = seed
+    for y in 0..height {
+        for x in 0..width {
+            s = next_rand(s)
+            let r = (((x * 13 + y * 7) ^ (s >> 24)) & 255).to_u8()
+            let g = (((x * 5 + y * 17) ^ (s >> 16)) & 255).to_u8()
+            let b = (((x * 11 + y * 3) ^ (s >> 8)) & 255).to_u8()
+            RgbImage.set_pixel(mut img, x, y, r, g, b)
+        }
+    }
+    img
+}
+
+fn make_gradient_rgba(width: u64, height: u64, seed: u64) -> RgbaImage {
+    let img = RgbaImage.new(width, height)
+    let s = seed
+    for y in 0..height {
+        for x in 0..width {
+            s = next_rand(s)
+            let r = (((x * 19 + y * 7) ^ (s >> 24)) & 255).to_u8()
+            let g = (((x * 3 + y * 23) ^ (s >> 16)) & 255).to_u8()
+            let b = (((x * 11 + y * 13) ^ (s >> 8)) & 255).to_u8()
+            let a = (((x * 7 + y * 5) ^ s) & 255).to_u8()
+            RgbaImage.set_pixel(mut img, x, y, r, g, b, a)
+        }
+    }
+    img
+}
+
+test "vision abi constant and image basics" {
+    assert VISION_ABI == 900
+    let img = RgbImage.filled(4, 3, 10, 20, 30)
+    assert img.is_valid()
+    assert img.get_pixel(2, 1) == (10, 20, 30)
+    RgbImage.set_pixel(mut img, 2, 1, 200, 150, 100)
+    assert img.get_pixel(2, 1) == (200, 150, 100)
+
+    let rgba = RgbaImage.filled(2, 2, 11, 22, 33, 128)
+    let stripped = rgba.to_rgb()
+    assert stripped.get_pixel(0, 0) == (11, 22, 33)
+    assert stripped.data.len() == 12
+}
+
+test "png crc32 matches standard IEEE check value" {
+    let sample: [u8; 9] = [49, 50, 51, 52, 53, 54, 55, 56, 57] // "123456789"
+    assert crc32(sample) == 3421780262 // 0xCBF43926
+}
+
+test "png unfilter covers all 5 filter modes for RGB and RGBA" (seed: u64) {
+    let rgb = make_gradient_rgb(13, 9, seed)
+    for mode in 0u8..=4u8 {
+        let filtered = filter_scanlines_with_mode(rgb.data.view_of(), rgb.width, rgb.height, 3, mode)
+        let recovered = unfilter_scanlines(filtered.view_of(), rgb.width, rgb.height, 3)
+        assert recovered.len() == rgb.data.len()
+        for i in 0..rgb.data.len() {
+            assert recovered[i] == rgb.data[i]
+        }
+    }
+
+    let rgba = make_gradient_rgba(11, 7, seed ^ 99991)
+    for mode in 0u8..=4u8 {
+        let filtered = filter_scanlines_with_mode(rgba.data.view_of(), rgba.width, rgba.height, 4, mode)
+        let recovered = unfilter_scanlines(filtered.view_of(), rgba.width, rgba.height, 4)
+        assert recovered.len() == rgba.data.len()
+        for i in 0..rgba.data.len() {
+            assert recovered[i] == rgba.data[i]
+        }
+    }
+
+    // Invalid filter mode returns empty Vec
+    let bad = filter_scanlines_with_mode(rgb.data.view_of(), rgb.width, rgb.height, 3, 0)
+    bad[0] = 9
+    assert unfilter_scanlines(bad.view_of(), rgb.width, rgb.height, 3).is_empty()
+}
+
+test "png pack_scanlines prepends filter zero per row" {
+    let img = RgbImage.filled(3, 2, 1, 2, 3)
+    let packed = pack_scanlines(img.data.view_of(), 3, 2, 3)
+    assert packed.len() == 2 * (1 + 9)
+    assert packed[0] == 0
+    assert packed[1] == 1 && packed[2] == 2 && packed[3] == 3
+    assert packed[10] == 0
+    assert packed[11] == 1 && packed[12] == 2 && packed[13] == 3
+}
+
+test "png RGB and RGBA encode/decode round-trip" (seed: u64) {
+    let rgb = make_gradient_rgb(17, 13, seed)
+    let png = encode_rgb_png(rgb)
+    assert png.len() > 33
+    assert png[0] == 137 && png[1] == 80 && png[2] == 78 && png[3] == 71
+    let dec = decode_png_to_rgb(png.view_of())?
+    assert dec.width == 17 && dec.height == 13
+    for i in 0..rgb.data.len() {
+        assert dec.data[i] == rgb.data[i]
+    }
+
+    let rgba = make_gradient_rgba(12, 10, seed ^ 1337)
+    let rgba_png = encode_rgba_png(rgba)
+    let dec_rgba = decode_png_to_rgb(rgba_png.view_of())?
+    assert dec_rgba.width == 12 && dec_rgba.height == 10
+    for i in 0u64..(12u64 * 10u64) {
+        assert dec_rgba.data[i * 3] == rgba.data[i * 4]
+        assert dec_rgba.data[i * 3 + 1] == rgba.data[i * 4 + 1]
+        assert dec_rgba.data[i * 3 + 2] == rgba.data[i * 4 + 2]
+    }
+}
+
+test "png decode rejects corrupt signature, bad CRC, and truncated bytes" {
+    let img = RgbImage.filled(8, 8, 42, 84, 126)
+    let png = encode_rgb_png(img)
+
+    // Too short
+    let short_ok = try {
+        let _ = decode_png_to_rgb(png[0..4])?
+        false
+    } catch {
+        psy_types.PsyError { .. } => true
+    }
+    assert short_ok
+
+    // Bad signature
+    let bad_sig = Vec.with_capacity_u8(png.len())
+    bad_sig.push_bytes(png.view_of())
+    bad_sig[0] = 0
+    let sig_rejected = try {
+        let _ = decode_png_to_rgb(bad_sig.view_of())?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .Malformed
+    }
+    assert sig_rejected
+
+    // Corrupted CRC byte in IHDR
+    let bad_crc = Vec.with_capacity_u8(png.len())
+    bad_crc.push_bytes(png.view_of())
+    bad_crc[30] = bad_crc[30] ^ 255
+    let crc_rejected = try {
+        let _ = decode_png_to_rgb(bad_crc.view_of())?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .IntegrityFailure
+    }
+    assert crc_rejected
+
+    // Truncated stream
+    let trunc_rejected = try {
+        let _ = decode_png_to_rgb(png[0..(png.len() - 6)])?
+        false
+    } catch {
+        psy_types.PsyError { .. } => true
+    }
+    assert trunc_rejected
+}
+
+test "diff_hotspots detects BFS components and filters min_area" {
+    let prev = RgbImage.filled(64, 48, 20, 20, 20)
+    let curr = RgbImage.clone_img(prev)
+
+    // Big hotspot: 10x8 = 80 px at (10, 8)
+    for y in 8..16 {
+        for x in 10..20 {
+            RgbImage.set_pixel(mut curr, x, y, 240, 20, 20)
+        }
+    }
+    // Tiny noise pixel: 1 px (should be filtered by min_area=10)
+    RgbImage.set_pixel(mut curr, 50, 40, 255, 255, 255)
+    // Second medium hotspot: 6x6 = 36 px at (40, 20)
+    for y in 20..26 {
+        for x in 40..46 {
+            RgbImage.set_pixel(mut curr, x, y, 20, 180, 20)
+        }
+    }
+
+    let hs = diff_hotspots(prev, curr, 20, 10)
+    assert hs.len() == 2
+    assert hs[0].x == 10 && hs[0].y == 8 && hs[0].width == 10 && hs[0].height == 8
+    assert hs[0].area == 80
+    assert hs[0].score > hs[1].score
+    assert hs[1].x == 40 && hs[1].y == 20 && hs[1].area == 36
+
+    // Identical frames -> zero hotspots
+    assert diff_hotspots(prev, prev, 10, 1).is_empty()
+}
+
+test "ssim_dhash returns 1.0 and distance 0 on identical, lower on changed/inverted" {
+    let a = make_gradient_rgb(32, 32, 42)
+    let same = ssim_dhash(a, a, 10)
+    assert same.ssim > 0.999999
+    assert same.dhash_distance == 0
+    assert same.changed_bbox.is_none()
+
+    // Inverted image
+    let inv = RgbImage.new(32, 32)
+    for i in 0..a.data.len() {
+        inv.data[i] = 255 - a.data[i]
+    }
+    let inv_res = ssim_dhash(a, inv, 10)
+    assert inv_res.ssim < 0.2
+    assert inv_res.dhash_distance > 0
+    assert inv_res.changed_bbox.is_some()
+
+    // Local edit produces bounded changed_bbox
+    let mod_img = RgbImage.clone_img(a)
+    for y in 8..16 {
+        for x in 16..24 {
+            RgbImage.set_pixel(mut mod_img, x, y, 255, 0, 0)
+        }
+    }
+    let local_res = ssim_dhash(a, mod_img, 10)
+    assert local_res.ssim < 0.99
+    assert local_res.ssim > 0.5
+    let .Some(bbox) = local_res.changed_bbox else {
+        assert false
+        return
+    }
+    assert bbox.x <= 16 && bbox.y <= 8
+    assert bbox.x + bbox.width >= 24 && bbox.y + bbox.height >= 16
+}
+
+test "locate_template finds exact and multiple matches" {
+    let scene = RgbImage.filled(64, 48, 30, 40, 50)
+    let tmpl = RgbImage.new(8, 6)
+    for y in 0..6 {
+        for x in 0..8 {
+            let r = (x * 30).to_u8()
+            let g = (y * 40).to_u8()
+            let b = ((x + y) * 20).to_u8()
+            RgbImage.set_pixel(mut tmpl, x, y, r, g, b)
+            RgbImage.set_pixel(mut scene, 17 + x, 11 + y, r, g, b)
+            RgbImage.set_pixel(mut scene, 44 + x, 29 + y, r, g, b)
+        }
+    }
+
+    let one = locate_template(scene, tmpl, 1)
+    assert one.len() == 1
+    assert one[0].score > 0.999
+    assert (one[0].x == 17 && one[0].y == 11) || (one[0].x == 44 && one[0].y == 29)
+
+    let two = locate_template(scene, tmpl, 2)
+    assert two.len() == 2
+    assert two[0].score > 0.999 && two[1].score > 0.999
+    let found_first = (two[0].x == 17 && two[0].y == 11) || (two[1].x == 17 && two[1].y == 11)
+    let found_second = (two[0].x == 44 && two[0].y == 29) || (two[1].x == 44 && two[1].y == 29)
+    assert found_first && found_second
+}
+
+test "predict_intercept estimates patch velocity and lead position" {
+    let prev = RgbImage.filled(64, 64, 10, 10, 10)
+    let curr = RgbImage.filled(64, 64, 10, 10, 10)
+
+    // Textured 8x8 patch moves by (+5, +3)
+    for y in 0..8 {
+        for x in 0..8 {
+            let r = (80 + x * 20).to_u8()
+            let g = (40 + y * 25).to_u8()
+            let b = (120 + (x ^ y) * 15).to_u8()
+            RgbImage.set_pixel(mut prev, 20 + x, 20 + y, r, g, b)
+            RgbImage.set_pixel(mut curr, 25 + x, 23 + y, r, g, b)
+        }
+    }
+
+    let pred = predict_intercept(prev, curr, 20, 20, 8, 2.0)
+    assert (pred.vx - 5.0).abs() < 0.01
+    assert (pred.vy - 3.0).abs() < 0.01
+    assert (pred.cur_x - 29.0).abs() < 0.01
+    assert (pred.cur_y - 27.0).abs() < 0.01
+    assert (pred.pred_x - 39.0).abs() < 0.01
+    assert (pred.pred_y - 33.0).abs() < 0.01
+    assert pred.score > 0.999
+}
+
+test "plan_boids_step enforces separation, Human Bubble deflection, and lease bounds" {
+    let agents: Vec<BoidsAgent> = [
+        BoidsAgent { id: 0, x: 100.0, y: 100.0, vx: 0.0, vy: 0.0 },
+        BoidsAgent { id: 1, x: 105.0, y: 100.0, vx: 0.0, vy: 0.0 },
+    ]
+    let targets: Vec<psy_types.Point2D> = [
+        psy_types.Point2D { x: 100.0, y: 100.0 },
+        psy_types.Point2D { x: 105.0, y: 100.0 },
+    ]
+    let next = plan_boids_step(agents, targets, 40.0, 1.0, .None, .None, 50.0)
+    assert next[0].x < 100.0
+    assert next[1].x > 105.0
+    assert (next[1].x - next[0].x) > 5.0
+
+    // Human Bubble deflection pushes agent out to >= radius
+    let into_shield: Vec<BoidsAgent> = [
+        BoidsAgent { id: 0, x: 210.0, y: 200.0, vx: 0.0, vy: 0.0 },
+    ]
+    let center_tgt: Vec<psy_types.Point2D> = [
+        psy_types.Point2D { x: 200.0, y: 200.0 },
+    ]
+    let deflected = plan_boids_step(into_shield, center_tgt, 20.0, 0.0, .Some((200.0, 200.0, 50.0)), .None, 100.0)
+    let dx = deflected[0].x - 200.0
+    let dy = deflected[0].y - 200.0
+    assert (dx * dx + dy * dy).sqrt() >= 49.99
+
+    // Lease bounds clamping always wins
+    let lease = psy_types.RegionBounds.new(10.0, 10.0, 50.0, 50.0)
+    let far_tgt: Vec<psy_types.Point2D> = [
+        psy_types.Point2D { x: 999.0, y: -500.0 },
+    ]
+    let clamped = plan_boids_step(
+        [BoidsAgent { id: 0, x: 30.0, y: 30.0, vx: 0.0, vy: 0.0 }],
+        far_tgt,
+        20.0,
+        0.0,
+        .None,
+        .Some(lease),
+        1000.0,
+    )
+    assert lease.contains(clamped[0].x, clamped[0].y)
+    assert clamped[0].x == 60.0 && clamped[0].y == 10.0
+}
+
+test "smooth_trajectory endpoints, monotonicity, and bubble deflection" {
+    let pts = smooth_trajectory(10.0, 20.0, 110.0, 220.0, 25, .None)
+    assert pts.len() == 25
+    assert (pts[0].x - 10.0).abs() < 1e-9 && (pts[0].y - 20.0).abs() < 1e-9 && pts[0].t == 0.0
+    assert (pts[24].x - 110.0).abs() < 1e-9 && (pts[24].y - 220.0).abs() < 1e-9 && pts[24].t == 1.0
+    for i in 1..pts.len() {
+        assert pts[i].x >= pts[i - 1].x - 1e-9
+        assert pts[i].y >= pts[i - 1].y - 1e-9
+        assert pts[i].t > pts[i - 1].t
+    }
+    // Midpoint of symmetric minimum-jerk curve is exact midpoint
+    assert (pts[12].x - 60.0).abs() < 1e-9 && (pts[12].y - 120.0).abs() < 1e-9
+
+    // Deflection pushes interior points outside shield (100, 100, r=30)
+    let avoided = smooth_trajectory(0.0, 100.0, 200.0, 100.0, 41, .Some((100.0, 100.0, 30.0)))
+    assert avoided[0].x == 0.0 && avoided[40].x == 200.0
+    for i in 1..40 {
+        let vx = avoided[i].x - 100.0
+        let vy = avoided[i].y - 100.0
+        assert (vx * vx + vy * vy).sqrt() >= 29.99
+    }
+}
+
+test "find_overlaps sweep-line matches O(n^2) brute force on seeded inputs" (seed: u64) {
+    let n = 40
+    let rects = Vec.with_capacity<psy_types.RegionBounds>(n)
+    let s = seed
+    for _ in 0..n {
+        s = next_rand(s)
+        let x = ((s >> 32) % 200).to_f64()
+        s = next_rand(s)
+        let y = ((s >> 32) % 200).to_f64()
+        s = next_rand(s)
+        let w = ((s >> 32) % 50).to_f64()
+        s = next_rand(s)
+        let h = ((s >> 32) % 50).to_f64()
+        rects.push(psy_types.RegionBounds.new(x, y, w, h))
+    }
+
+    let sweep = find_overlaps(rects)
+    let brute = Vec.new<OverlapPair>()
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let a = rects[i]
+            let b = rects[j]
+            if a.width > 0.0 && a.height > 0.0 && b.width > 0.0 && b.height > 0.0 && a.overlaps(b) {
+                brute.push(OverlapPair { a: i, b: j })
+            }
+        }
+    }
+
+    assert sweep.len() == brute.len()
+    for i in 0..brute.len() {
+        assert sweep[i].a == brute[i].a
+        assert sweep[i].b == brute[i].b
+    }
+}
+
+test "5x7 bitmap annotator, annotated PNG round-trip, and RGBA overlay compositor" {
+    let base = RgbImage.filled(160, 120, 12, 16, 28)
+    let red = psy_types.RgbaColor { r: 239, g: 68, b: 68, a: 255 }
+    draw_rect_outline(mut base, 10, 10, 40, 30, 2, red)
+    assert base.get_pixel(10, 10) == (239, 68, 68)
+    assert base.get_pixel(49, 39) == (239, 68, 68)
+    assert base.get_pixel(25, 25) == (12, 16, 28)
+
+    let white = psy_types.RgbaColor { r: 255, g: 255, b: 255, a: 255 }
+    draw_text_5x7(mut base, 14, 14, "A@", white, 1)
+    // 'A' row 0 mask is 14 (0b01110) -> col 1..=3 lit
+    assert base.get_pixel(15, 14) == (255, 255, 255)
+    assert base.get_pixel(14, 14) == (12, 16, 28)
+
+    let boxes: Vec<AnnotationBox> = [
+        AnnotationBox {
+            ref_id: "e1",
+            label: "SUBMIT",
+            reason: "primary action",
+            bounds: psy_types.IntRect { x: 20, y: 24, width: 60, height: 24 },
+            color: psy_types.RgbaColor { r: 16, g: 185, b: 129, a: 255 },
+            priority: 0.92,
+            destructive: false,
+        },
+    ]
+    let clean = RgbImage.filled(160, 120, 12, 16, 28)
+    let annotated = render_annotated_rgb(clean, boxes, true)
+    assert annotated.width == 160 && annotated.height == 120
+    // Legend strip changed bottom row
+    assert annotated.get_pixel(10, 118) != (12, 16, 28)
+    // PNG wrapper round-trip
+    let input_png = encode_rgb_png(clean)
+    let out_png = render_annotated_png(input_png.view_of(), boxes, true)?
+    let out_rgb = decode_png_to_rgb(out_png.view_of())?
+    assert out_rgb.width == 160 && out_rgb.height == 120
+    assert out_rgb.get_pixel(10, 118) == annotated.get_pixel(10, 118)
+
+    // Overlay compositor: cursors + escalated amber cursor + Co-Op Shield
+    let cursors: Vec<OverlayCursor> = [
+        OverlayCursor { x: 40.0, y: 40.0, r: 34, g: 211, b: 238, escalated: false },
+        OverlayCursor { x: 100.0, y: 60.0, r: 34, g: 211, b: 238, escalated: true },
+    ]
+    let overlay = composite_overlay_rgba(160, 120, cursors, .Some((80.0, 60.0, 30.0)))
+    assert overlay.width == 160 && overlay.height == 120
+    let opaque_count: u64 = 0
+    for i in 0u64..(160u64 * 120u64) {
+        if overlay.data[i * 4 + 3] > 0 {
+            opaque_count += 1
+        }
+    }
+    assert opaque_count > 400
+    // Corner pixel far from cursors and shield remains transparent
+    assert overlay.get_pixel(0, 0) == (0, 0, 0, 0)
+    // Escalated cursor arrow interior uses amber (245, 158, 11)
+    let esc_px = overlay.get_pixel(102, 66)
+    assert esc_px.0 > 200 && esc_px.1 > 120 && esc_px.2 < 60 && esc_px.3 > 200
+}
+
+test "encode_ppm and rgba_to_ppm emit valid P6 headers and payloads" {
+    let img = RgbImage.filled(2, 3, 255, 128, 0)
+    let ppm = encode_ppm(img)
+    // "P6\n2 3\n255\n" is 11 bytes + 18 bytes RGB = 29
+    assert ppm.len() == 29
+    assert ppm[0] == 80 && ppm[1] == 54 && ppm[2] == 10 // "P6\n"
+    assert ppm[11] == 255 && ppm[12] == 128 && ppm[13] == 0
+
+    let rgba = RgbaImage.filled(2, 2, 0, 0, 0, 0)
+    let comp_ppm = rgba_to_ppm(rgba)
+    assert comp_ppm.len() == 11 + 12
+    // Transparent pixel composites to backdrop (4, 8, 18)
+    assert comp_ppm[11] == 4 && comp_ppm[12] == 8 && comp_ppm[13] == 18
+}

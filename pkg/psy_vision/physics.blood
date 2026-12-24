@@ -1,0 +1,235 @@
+namespace psy_vision
+
+const GOLDEN_ANGLE: f64 = 2.399_963_229_7
+
+/// 64-cursor Boids separation + target seeking + Co-Op Human Bubble deflection + lease clamping.
+pub fn plan_boids_step(
+    agents: Vec<BoidsAgent>,
+    targets: Vec<psy_types.Point2D>,
+    sep_radius: f64,
+    sep_weight: f64,
+    shield_opt: Option<(f64, f64, f64)>,
+    bounds_opt: Option<psy_types.RegionBounds>,
+    max_step: f64,
+) -> Vec<BoidsAgent> {
+    let n = agents.len()
+    if n == 0 {
+        return Vec.new<BoidsAgent>()
+    }
+    let rep_r = if sep_radius > 1.0 { sep_radius } else { 1.0 }
+    let out = Vec.with_capacity<BoidsAgent>(n)
+
+    for i in 0..n {
+        let a = agents[i]
+        let dx_t = 0.0
+        let dy_t = 0.0
+        if i < targets.len() {
+            let tgt = targets[i]
+            dx_t = tgt.x - a.x
+            dy_t = tgt.y - a.y
+        }
+
+        // Pairwise inverse-distance Boids separation
+        let rx = 0.0
+        let ry = 0.0
+        for j in 0..n {
+            if i == j {
+                continue
+            }
+            let o = agents[j]
+            let dx = a.x - o.x
+            let dy = a.y - o.y
+            let d2 = dx * dx + dy * dy
+            if d2 < rep_r * rep_r {
+                let dist = d2.sqrt()
+                if dist < 1e-3 {
+                    let angle = i.to_f64() * GOLDEN_ANGLE
+                    rx += angle.cos() * rep_r * 0.5
+                    ry += angle.sin() * rep_r * 0.5
+                } else {
+                    let push = ((rep_r - dist) / rep_r) * (rep_r * 0.55)
+                    rx += (dx / dist) * push
+                    ry += (dy / dist) * push
+                }
+            }
+        }
+
+        let step_x = dx_t + rx * sep_weight
+        let step_y = dy_t + ry * sep_weight
+
+        if max_step > 0.0 {
+            let step_len = (step_x * step_x + step_y * step_y).sqrt()
+            if step_len > max_step {
+                let scale = max_step / step_len
+                step_x = step_x * scale
+                step_y = step_y * scale
+            }
+        }
+
+        let nx = a.x + step_x
+        let ny = a.y + step_y
+
+        // Hard Co-Op Human Bubble force-field deflection
+        if shield_opt is .Some(shield) {
+            let hx = shield.0
+            let hy = shield.1
+            let hr = shield.2
+            if hr > 0.0 {
+                let dx = nx - hx
+                let dy = ny - hy
+                let dist = (dx * dx + dy * dy).sqrt()
+                if dist < hr {
+                    if dist < 1e-3 {
+                        nx = hx + hr
+                        ny = hy
+                    } else {
+                        let s = hr / dist
+                        nx = hx + dx * s
+                        ny = hy + dy * s
+                    }
+                }
+            }
+        }
+
+        // Hard lease boundary clamping
+        if bounds_opt is .Some(b) {
+            let clamped = b.clamp_point(nx, ny)
+            nx = clamped.0
+            ny = clamped.1
+        }
+
+        out.push(BoidsAgent {
+            id: a.id,
+            x: nx,
+            y: ny,
+            vx: nx - a.x,
+            vy: ny - a.y,
+        })
+    }
+    out
+}
+
+/// Flash & Hogan 5th-order minimum-jerk trajectory (`10t^3 - 15t^4 + 6t^5`)
+/// with optional Co-Op Human Bubble deflection on interior points.
+pub fn smooth_trajectory(
+    from_x: f64,
+    from_y: f64,
+    to_x: f64,
+    to_y: f64,
+    steps: u64,
+    shield_opt: Option<(f64, f64, f64)>,
+) -> Vec<TrajectoryPoint> {
+    let n = if steps < 2 { 2 } else if steps > 512 { 512 } else { steps }
+    let dx = to_x - from_x
+    let dy = to_y - from_y
+    let dist = (dx * dx + dy * dy).sqrt()
+    let perp_x = if dist > 1e-9 { -dy / dist } else { 0.0 }
+    let perp_y = if dist > 1e-9 { dx / dist } else { -1.0 }
+
+    let out = Vec.with_capacity<TrajectoryPoint>(n)
+    let denom = (n - 1).to_f64()
+
+    for i in 0..n {
+        let t = i.to_f64() / denom
+        let s = t * t * t * (10.0 - 15.0 * t + 6.0 * t * t)
+        let px = from_x + dx * s
+        let py = from_y + dy * s
+
+        if shield_opt is .Some(shield) {
+            let ax = shield.0
+            let ay = shield.1
+            let ar = shield.2
+            if ar > 0.0 && i > 0 && i + 1 < n {
+                let vx = px - ax
+                let vy = py - ay
+                let d = (vx * vx + vy * vy).sqrt()
+                if d < ar {
+                    let nx = if d > 1e-6 { vx / d } else { perp_x }
+                    let ny = if d > 1e-6 { vy / d } else { perp_y }
+                    let push = ar + 1.5
+                    px = ax + nx * push
+                    py = ay + ny * push
+                }
+            }
+        }
+        out.push(TrajectoryPoint { x: px, y: py, t })
+    }
+    out
+}
+
+fn cmp_pair_asc(p1: OverlapPair, p2: OverlapPair) -> std.Ordering {
+    if p1.a < p2.a {
+        .Less
+    } else if p1.a > p2.a {
+        .Greater
+    } else if p1.b < p2.b {
+        .Less
+    } else if p1.b > p2.b {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+/// O(n log n) sweep-line spatial rectangle overlap detector.
+/// Returns canonical pairs `(a, b)` with `a < b` sorted ascending.
+pub fn find_overlaps(rects: Vec<psy_types.RegionBounds>) -> Vec<OverlapPair> {
+    let n = rects.len()
+    if n < 2 {
+        return Vec.new<OverlapPair>()
+    }
+
+    let order = Vec.with_capacity<u64>(n)
+    for i in 0..n {
+        order.push(i)
+    }
+    order.sort_by { ia, ib =>
+        let xa = rects[ia].x
+        let xb = rects[ib].x
+        if xa < xb {
+            .Less
+        } else if xa > xb {
+            .Greater
+        } else if ia < ib {
+            .Less
+        } else if ia > ib {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+
+    let pairs = Vec.new<OverlapPair>()
+    for pos in 0..n {
+        let ia = order[pos]
+        let a = rects[ia]
+        if a.width <= 0.0 || a.height <= 0.0 {
+            continue
+        }
+        let a_right = a.x + a.width
+        let a_bottom = a.y + a.height
+        for q in (pos + 1)..n {
+            let ib = order[q]
+            let b = rects[ib]
+            if b.x >= a_right {
+                break
+            }
+            if b.width <= 0.0 || b.height <= 0.0 {
+                continue
+            }
+            let b_right = b.x + b.width
+            let b_bottom = b.y + b.height
+            let min_r = if a_right < b_right { a_right } else { b_right }
+            let max_l = if a.x > b.x { a.x } else { b.x }
+            let min_b = if a_bottom < b_bottom { a_bottom } else { b_bottom }
+            let max_t = if a.y > b.y { a.y } else { b.y }
+            if (min_r - max_l) > 0.0 && (min_b - max_t) > 0.0 {
+                let lo = if ia < ib { ia } else { ib }
+                let hi = if ia < ib { ib } else { ia }
+                pairs.push(OverlapPair { a: lo, b: hi })
+            }
+        }
+    }
+    pairs.sort_by { p1, p2 => cmp_pair_asc(p1, p2) }
+    pairs
+}

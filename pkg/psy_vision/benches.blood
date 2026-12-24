@@ -1,0 +1,132 @@
+namespace psy_vision
+
+pub fn bench_psy_boids_64c(mut b: std.perf.Bencher) -> u64 {
+    let agents = Vec.with_capacity<BoidsAgent>(64)
+    let targets = Vec.with_capacity<psy_types.Point2D>(64)
+    for i in 0..64 {
+        let fi = i.to_f64()
+        let col = (i % 8).to_f64()
+        let row = (i / 8).to_f64()
+        agents.push(BoidsAgent {
+            id: i,
+            x: 100.0 + col * 36.0,
+            y: 100.0 + row * 36.0,
+            vx: 0.0,
+            vy: 0.0,
+        })
+        targets.push(psy_types.Point2D {
+            x: 400.0 + fi * 2.0,
+            y: 300.0 + (col - 4.0) * 18.0,
+        })
+    }
+    let shield: Option<(f64, f64, f64)> = .Some((260.0, 220.0, 64.0))
+    let bounds: Option<psy_types.RegionBounds> = .Some(psy_types.RegionBounds.new(0.0, 0.0, 1280.0, 720.0))
+    let acc: u64 = 0
+    while b.step() {
+        let next = plan_boids_step(agents, targets, 48.0, 1.0, shield, bounds, 20.0)
+        acc = acc.wrapping_add(next.len())
+        acc = acc.wrapping_add(next[0].x.to_u64())
+    }
+    acc
+}
+
+pub fn bench_psy_sweep_line_500(mut b: std.perf.Bencher) -> u64 {
+    let rects = Vec.with_capacity<psy_types.RegionBounds>(500)
+    let state: u64 = 123456789
+    for _ in 0..500 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let x = ((state >> 32) % 1000).to_f64()
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let y = ((state >> 32) % 1000).to_f64()
+        let w = 20.0 + ((state >> 16) % 60).to_f64()
+        let h = 20.0 + ((state >> 8) % 60).to_f64()
+        rects.push(psy_types.RegionBounds.new(x, y, w, h))
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let pairs = find_overlaps(rects)
+        acc = acc.wrapping_add(pairs.len())
+    }
+    acc
+}
+
+pub fn bench_psy_frame_diff_320x180(mut b: std.perf.Bencher) -> u64 {
+    let prev = RgbImage.filled(320, 180, 16, 24, 40)
+    let curr = RgbImage.clone_img(prev)
+    for y in 40..72 {
+        for x in 80..128 {
+            RgbImage.set_pixel(mut curr, x, y, 220, 180, 60)
+        }
+    }
+    for y in 110..136 {
+        for x in 200..244 {
+            RgbImage.set_pixel(mut curr, x, y, 40, 220, 140)
+        }
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let boxes = diff_hotspots(prev, curr, 24, 8)
+        acc = acc.wrapping_add(boxes.len())
+    }
+    acc
+}
+
+pub fn bench_psy_ssim_dhash_320x180(mut b: std.perf.Bencher) -> u64 {
+    let a = RgbImage.new(320, 180)
+    let c = RgbImage.new(320, 180)
+    for y in 0..180 {
+        for x in 0..320 {
+            let r = ((x * 3 + y) % 255).to_u8()
+            let g = ((x + y * 5) % 255).to_u8()
+            let bl = ((x * 2 + y * 2) % 255).to_u8()
+            RgbImage.set_pixel(mut a, x, y, r, g, bl)
+            let delta: u8 = if x >= 100 && x < 140 && y >= 60 && y < 100 { 40 } else { 0 }
+            let r2 = if r > 215 { r } else { r + delta }
+            RgbImage.set_pixel(mut c, x, y, r2, g, bl)
+        }
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let res = ssim_dhash(a, c, 12)
+        acc = acc.wrapping_add(res.dhash_distance)
+        acc = acc.wrapping_add((res.ssim * 1000.0).to_u64())
+    }
+    acc
+}
+
+pub fn bench_psy_min_jerk_32(mut b: std.perf.Bencher) -> u64 {
+    let shield: Option<(f64, f64, f64)> = .Some((200.0, 200.0, 48.0))
+    let acc: u64 = 0
+    while b.step() {
+        let pts = smooth_trajectory(20.0, 20.0, 380.0, 380.0, 32, shield)
+        acc = acc.wrapping_add(pts.len())
+        acc = acc.wrapping_add(pts[16].x.to_u64())
+    }
+    acc
+}
+
+pub fn bench_psy_png_roundtrip(mut b: std.perf.Bencher) -> u64 {
+    let img = RgbImage.new(64, 64)
+    for y in 0..64 {
+        for x in 0..64 {
+            RgbImage.set_pixel(
+                mut img,
+                x,
+                y,
+                ((x * 4) % 255).to_u8(),
+                ((y * 4) % 255).to_u8(),
+                (((x + y) * 2) % 255).to_u8(),
+            )
+        }
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let encoded = encode_rgb_png(img)
+        acc = acc.wrapping_add(encoded.len())
+        let decoded = decode_png_to_rgb(encoded.view_of()) catch {
+            psy_types.PsyError { .. } => RgbImage.new(0, 0)
+        }
+        acc = acc.wrapping_add(decoded.data.len())
+    }
+    acc
+}
