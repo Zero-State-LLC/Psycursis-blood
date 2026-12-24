@@ -7,8 +7,8 @@ Rules and commands for AI agents working in `Psycursis-blood`.
 1. **Zero external runtime dependencies:** Only Blood `std` + `cli` + `bind`. No third-party runtime packages.
 2. **Capability isolation:** Keep `caps: []` on `pkg/psy_types`, `pkg/psy_vision`, and `pkg/psy_domain`. Never add I/O or `std.os.Libc` to pure packages.
 3. **Exact MCP parity:** Keep exactly **75 annotated tools** (`core: 15`, `browser: 35`, `qa: 47`, `full: 75`), **14 resources**, and **5 prompts** matching `pkg/psy_mcp/catalog.blood`.
-4. **Zero unsafe DOM sinks & Bearer-only auth:** Keep `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval(`, and `new Function` at `0` in `assets/overlay/*.js`, `WEBMCP_BOOTSTRAP_JS`, and `render_watch_html()`. Never accept auth tokens in URL query strings.
-5. **Clean stdio framing:** Only NDJSON JSON-RPC 2.0 goes to stdout in stdio mode; diagnostics go to stderr.
+4. **Zero unsafe DOM sinks, Wayfind `/watch`, & Bearer-only auth:** Keep `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval(`, and `new Function` at `0` in `assets/overlay/*.js`, `assets/decks/*`, `WEBMCP_BOOTSTRAP_JS`, and `render_watch_html()` (Hallmark v2.0.0 Wayfind, `0 FAIL / 0 WARN` in `sloplint`, zero external CDNs). Never accept auth tokens in URL query strings.
+5. **Clean stdio framing & strict CLI:** Only NDJSON JSON-RPC 2.0 goes to stdout in stdio mode; diagnostics go to stderr. Unknown CLI flags must exit `2` rather than swallowing subsequent flags.
 6. **Single version source:** Keep `VERSION`, every `package.blood`, and `psy_types.VERSION` synchronized at `9.0.0`.
 7. **Linear resource hygiene:** `CdpSession`, `WsClient`, and `Coordinator` are `linear struct`s — always close sockets explicitly on exit/overwrite.
 8. **Security caveat:** Blood's `std.crypto` is pre-alpha/unaudited per upstream docs; keep that caveat documented whenever referencing `AuthProfileStore`.

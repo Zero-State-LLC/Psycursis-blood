@@ -16,7 +16,7 @@ All Blood numbers below were measured directly on this Linux x86-64 host (Blood 
 ## Release Binary (`psycursis --opt 3`)
 
 - Binary path: `/tmp/psycursis-release`
-- Binary size: **2.63 MiB** (`2,753,408` bytes / `2.75 MB`, single self-contained executable; 0 runtime deps)
+- Binary size: **2.63 MiB** (`2,756,480` bytes / `2.76 MB`, single self-contained executable; 0 runtime deps)
 - `psycursis bench` JSON output:
   ```json
   {"version":"9.0.0","abi":900,"benchmarks":{"boids_64c_us":4,"sweep_line_500_us":77,"frame_diff_320x180_us":256,"ssim_dhash_320x180_us":294,"ssim_score":0.9806578949414099,"min_jerk_32_us":0,"png_roundtrip_64x64_us":98,"png_bytes":135}}

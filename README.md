@@ -1,6 +1,6 @@
 # Psycursis (Blood Edition v9.0.0)
 
-Native **Blood** rewrite of [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) — **1–64 parallel AI cursors** (`AI-01`..`AI-64`) over a single **2.63 MiB (2.75 MB)** self-contained native binary with **zero external runtime dependencies**, compile-time capability isolation, typed effects, exact **75 MCP tool** parity (`core: 15`, `browser: 35`, `qa: 47`, `full: 75`), **14 live resources**, and **5 workflow prompts**.
+Native **Blood** rewrite of [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) — **1–64 parallel AI cursors** (`AI-01`..`AI-64`) over a single **2.63 MiB (2.76 MB)** self-contained native binary with **zero external runtime dependencies**, compile-time capability isolation, typed effects, exact **75 MCP tool** parity (`core: 15`, `browser: 35`, `qa: 47`, `full: 75`), **14 live resources**, and **5 workflow prompts**.
 
 Replaces the Python `3.10+` runtime and both Rust crates (`psycursis-core` + `psycursis-overlay`) from v8.6.0 with a single 9-member Blood workspace.
 
@@ -39,8 +39,18 @@ blood bench pkg/psy_vision -k psy_
 - **Stdio MCP (default):** `./psycursis --backend auto --tool-profile full` (clean NDJSON JSON-RPC 2.0 on stdout; diagnostics strictly on stderr).
 - **Streamable HTTP/SSE MCP:** `./psycursis --transport http --host 127.0.0.1 --port 8790 --auth-token <secret>`
   - Public liveness: `GET /health`
-  - Bearer-authenticated routes (`Authorization: Bearer <token>` header only — query-string `?token=` is rejected with `401`): `POST /mcp` (`Mcp-Session-Id`), `DELETE /mcp`, `GET /`, `GET /metrics`, `GET /watch` (0 unsafe DOM sinks), `GET /events` (`?format=ag-ui`), `GET /events/recent`, `POST /ag-ui`, `GET /stream`, `GET /stream/<cursor_id>`, `GET /stream/<cursor_id>/mjpeg`, `GET/POST /control/*`, and optional static decks at `/decks/*` (`--serve-decks`).
-  - Refuses non-loopback binds without `--auth-token` unless explicitly overridden.
+  - Bearer-authenticated routes (`Authorization: Bearer <token>` header only — query-string `?token=` is rejected with `401`): `POST /mcp` (`Mcp-Session-Id`, `404` on forged/unknown session), `DELETE /mcp`, `GET /`, `GET /metrics`, `GET /watch` (Hallmark v2.0.0 Wayfind UI, `sloplint`: `0 FAIL, 0 WARN`, 0 unsafe DOM sinks, 0 CDNs), `GET /events` (`?format=ag-ui`), `GET /events/recent`, `POST /ag-ui`, `GET /stream`, `GET /stream/<cursor_id>`, `GET /stream/<cursor_id>/mjpeg`, `GET/POST /control/*` (profile-enforced `403` for disabled tools), and optional static decks at `/decks/*` (`--serve-decks`).
+  - Refuses non-loopback binds without `--auth-token` unless explicitly overridden, and exits `2` on unknown CLI flags.
+
+## Wayfind `/watch` Mission Control
+
+- **Daylight signage theme:** Hallmark v2.0.0 **Wayfind** (`platform` colourway, `app` scope) — cool grey paper, blue-black ink, cobalt live/primary control, amber departure-board numerals, and square `2px` ink borders.
+- **Three live views:** `Viewport` (uniform `640×360` contain projection with per-cursor RGB PNG markers matching table swatches and Shift+click human safety bubble), `2D Map` (data-driven proportional sector map), and `3D Strata` (drag-to-orbit isometric stack with `Pause motion` / `Reset view` and `prefers-reduced-motion`).
+- **Live operational wiring:** Smart-Act command bar (`cursor_id` + `intent`, honest `"ok":false` status tone), `Cursors` table, `WebMCP tools` table (`tool_name` invocation), and `AG-UI 1.0 stream` polling `/events/recent` with UTC `HH:MM:SS` times and `lastEventSeq` deduplication.
+
+## Companion Python/Rust Repo
+
+`Psycursis-blood` (`v9.0.0`) achieves security, zero-`innerHTML`, and Wayfind `/watch` UI parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) (`v8.6.0` + [PR #39](https://github.com/Zero-State-LLC/Psycursis/pull/39)).
 - **Persistent CLI daemon:**
   ```bash
   ./psycursis do serve --backend mock --port 8790
@@ -69,7 +79,7 @@ app/psycursis/      Entry binary: CLI flags, bench, overlay-probe, `do` daemon
 
 | Metric | Blood v9.0.0 (`-O3`) | Notes |
 |---|---:|---|
-| Binary size | **2.63 MiB** (`2.75 MB`) | Single native executable, 0 runtime deps |
+| Binary size | **2.63 MiB** (`2.76 MB`) | Single native executable, 0 runtime deps |
 | Peak RSS (`blood bench`) | **1.8–2.5 MiB** | All 6 vision/physics benches |
 | 64-cursor Boids step | **3.34 µs** | vs 7.02 µs Rust `abi=800` |
 | 32-step min-jerk kinematics | **0.109 µs** | Native direct call (no FFI/ctypes) |

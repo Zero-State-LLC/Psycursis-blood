@@ -554,7 +554,10 @@ pub fn tool_mesh_dispatch(
     if act == "register" {
         let name = json_str(args, "name", "")
         let url = json_str(args, "url", "")
-        let tok = json_str_opt(args, "auth_token")
+        let tok: Option<str> = match json_str_opt(args, "auth_token") {
+            .Some(t) => .Some(t),
+            .None => json_str_opt(args, "token"),
+        }
         let weight = json_u64(args, "weight", 1)
         let cap = json_u64(args, "max_browsers", 10)
         let tags = json_str_array(args, "tags")
@@ -586,7 +589,30 @@ pub fn tool_fleet_manage(
     let act = psy_domain.ascii_lower(json_str(args, "action", "status"))
     if act == "register_node" || act == "remove_node" || act == "health" {
         let mapped = if act == "register_node" { "register" } else if act == "remove_node" { "remove" } else { "health" }
-        let mod_args = "{\"action\":\"$mapped\",\"name\":\"${psy_domain.escape_json_str(json_str(args, "name", ""))}\",\"url\":\"${psy_domain.escape_json_str(json_str(args, "url", ""))}\"}"
+        let parts: Vec<str> = [
+            "\"action\":\"$mapped\"",
+            "\"name\":\"${psy_domain.escape_json_str(json_str(args, "name", ""))}\"",
+            "\"url\":\"${psy_domain.escape_json_str(json_str(args, "url", ""))}\"",
+        ]
+        if act == "register_node" {
+            let tok_opt: Option<str> = match json_str_opt(args, "auth_token") {
+                .Some(t) => .Some(t),
+                .None => json_str_opt(args, "token"),
+            }
+            if tok_opt is .Some(t) {
+                parts.push("\"auth_token\":\"${psy_domain.escape_json_str(t)}\"")
+            }
+            if json_field_raw(args, "weight") is .Some(w) {
+                parts.push("\"weight\":$w")
+            }
+            if json_field_raw(args, "max_browsers") is .Some(mb) {
+                parts.push("\"max_browsers\":$mb")
+            }
+            if json_field_raw(args, "tags") is .Some(tg) {
+                parts.push("\"tags\":$tg")
+            }
+        }
+        let mod_args = "{${std.text.join(parts, ",")}}"
         return tool_mesh_dispatch(mut c, mod_args)?
     }
     if act == "provision_fleet" {
