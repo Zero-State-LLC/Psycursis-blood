@@ -794,7 +794,13 @@ pub fn tool_playbook_manage(
 pub fn tool_mission_control_status(mut c: Coordinator) -> str needs { std.sys.Fs } {
     let pb_count = c.playbooks.list().len()
     let cp_count = c.checkpoints.len()
-    "{\"ok\":true,\"events_published\":${c.event_bus.seq},\"sketch_rev\":${c.sketch.rev},\"checkpoints\":$cp_count,\"playbooks\":$pb_count,\"heatmap_points\":${c.heatmap.points.len()},\"paused\":${c.paused},\"escalation_count\":${c.escalations.len()},\"tool_calls\":${c.tool_calls}}"
+    let cursor_parts: Vec<str> = []
+    for i in 0..c.cursors.len() {
+        let cs = c.cursors[i]
+        cursor_parts.push("{\"cursor_id\":\"${psy_domain.escape_json_str(cs.cursor_id)}\",\"label\":\"${psy_domain.escape_json_str(cs.label)}\",\"color\":\"${psy_domain.escape_json_str(cs.color)}\",\"x\":${cs.x},\"y\":${cs.y},\"paused\":${cs.paused},\"active_drag\":${cs.active_drag}}")
+    }
+    let bubble_json = "{\"x\":${c.human_bubble.x},\"y\":${c.human_bubble.y},\"radius\":${c.human_bubble.radius},\"active\":${c.human_bubble.active}}"
+    "{\"ok\":true,\"events_published\":${c.event_bus.seq},\"sketch_rev\":${c.sketch.rev},\"checkpoints\":$cp_count,\"playbooks\":$pb_count,\"heatmap_points\":${c.heatmap.points.len()},\"paused\":${c.paused},\"escalation_count\":${c.escalations.len()},\"tool_calls\":${c.tool_calls},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(cursor_parts, ",")}],\"human_bubble\":$bubble_json}"
 }
 
 pub fn tool_native_engine_status(args: str) -> str needs { std.sys.Clock } {

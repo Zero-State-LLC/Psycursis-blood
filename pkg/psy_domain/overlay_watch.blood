@@ -100,10 +100,12 @@ pub fn verify_no_unsafe_dom_sinks(source: str) -> Vec<str> {
 }
 
 /// Render the self-contained, zero-innerHTML, zero-CDN Psycursis `/watch`
-/// Mission Control HTML/CSS/JS document.
+/// Mission Control HTML/CSS/JS document styled with Hallmark Wayfind
+/// (`platform` colourway, `app` scope).
 /// Uses `document.createElement`, `textContent`, and `replaceChildren`, with
-/// three views (`Viewport`, `2D Map` aurora treemap, `3D Strata` isometric stack),
-/// live WebMCP drawer, Smart-Act bar, and AG-UI 1.0 streaming `fetch()` SSE
+/// three views (`Viewport`, `2D Map` proportional sector map, `3D Strata`
+/// interactive isometric stack), live telemetry departure strip, Cursors and
+/// WebMCP tables, Smart-Act bar, and AG-UI 1.0 streaming `fetch()` SSE
 /// authenticated strictly via `Authorization: Bearer` header (never URL query strings).
 pub fn render_watch_html() -> str {
 r#"<!doctype html>
@@ -111,125 +113,804 @@ r#"<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="description" content="Psycursis live cursor swarm mission control with Viewport, 2D Map, 3D Strata, WebMCP tools, and AG-UI 1.0 stream." />
 <title>Psycursis Mission Control</title>
 <style>
+  /* Hallmark · v2.0.0 · wayfind: platform · scope: app · seed psycursis-mission-control-live-2e9f·175c6536·2026-12-24·r0 · hero: workbench · nav: top-bar · footer: none */
+  /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 · weakest: V, single-page console stays horizontal; offset with cool grey paper chrome, an ink departure-board strip, and a square 2px bordered stage */
+  /* Hallmark · waive 64 · Wayfind material is monospace signage across all tables, controls, and figures · every glyph sits on the fixed departure-board cell grid */
+  /* Hallmark · answered F4 · the top-bar view switcher is a Wayfind edge-joined cell strip where only the active cell fills ink; Connect is the single cobalt primary action */
   :root {
-    --bg: #070b14;
-    --panel: rgba(13, 20, 36, 0.88);
-    --line: rgba(56, 189, 248, 0.22);
-    --ink: #e2e8f0;
-    --muted: #94a3b8;
-    --cyan: #22d3ee;
-    --mint: #34d399;
-    --violet: #a78bfa;
-    --rose: #fb7185;
+    color-scheme: light;
+    --space-3xs: 2px;
+    --space-2xs: 4px;
+    --space-xs: 8px;
+    --space-sm: 12px;
+    --space-md: 16px;
+    --space-lg: 24px;
+    --space-xl: 40px;
+    --space-2xl: 64px;
+    --space-3xl: 96px;
+    --text-xs: 0.75rem;
+    --text-sm: 0.8125rem;
+    --text-md: 0.875rem;
+    --text-lg: 1.0625rem;
+    --text-xl: 1.25rem;
+    --text-2xl: 1.625rem;
+    --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --dur-micro: 120ms;
+    --dur-short: 220ms;
+    --container: 1440px;
+    --gutter: var(--space-lg);
+    --control-h: 38px;
+    --z-base: 1;
+    --z-raised: 10;
+    --z-sticky-nav: 300;
+    --color-paper: oklch(95.5% 0.006 250);
+    --color-paper-2: oklch(91% 0.009 250);
+    --color-paper-3: oklch(99.5% 0.005 250);
+    --color-ink: oklch(16% 0.014 262);
+    --color-ink-2: oklch(29% 0.014 262);
+    --color-muted: oklch(44% 0.016 260);
+    --color-rule: oklch(78% 0.011 250);
+    --color-ink-rule: oklch(34% 0.014 262);
+    --color-accent: oklch(51% 0.22 264);
+    --color-accent-2: oklch(81% 0.16 82);
+    --color-accent-ink: oklch(99.5% 0.003 250);
+    --color-focus: oklch(51% 0.22 264);
+    --color-error: oklch(50% 0.19 27);
+    --color-success: oklch(46% 0.12 150);
+    --font-display: "Chivo Mono", ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --font-body: var(--font-display);
+    --font-outlier: var(--font-body);
+    --radius-card: 0;
+    --rule-hair: 1px;
+    --rule-bar: 2px;
+    --tracking-display: -0.025em;
+    --display-weight: 800;
   }
-  * { box-sizing: border-box; }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { overflow-x: clip; }
+  html { scrollbar-color: var(--color-muted) var(--color-paper); scroll-padding-top: var(--space-2xl); }
   body {
     margin: 0;
-    min-height: 100vh;
-    background: radial-gradient(circle at 20% 0%, #10203d 0%, var(--bg) 60%);
-    color: var(--ink);
-    font: 13px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif;
+    min-height: 100dvh;
+    background: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-body);
+    font-size: var(--text-md);
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    caret-color: var(--color-accent);
   }
-  header {
+  ::selection { background: var(--color-accent-2); color: var(--color-ink); }
+  :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+  a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 0.16em; }
+  a:hover { color: var(--color-accent); }
+  h1, h2, h3 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-weight: var(--display-weight);
+    font-synthesis: none;
+    letter-spacing: var(--tracking-display);
+    line-height: 1.1;
+    overflow-wrap: break-word;
+    min-width: 0;
+    text-wrap: balance;
+  }
+  p { margin: 0; text-wrap: pretty; }
+  [hidden] { display: none !important; }
+  button, input { font: inherit; }
+
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .container {
+    width: 100%;
+    max-width: var(--container);
+    margin-inline: auto;
+    padding-inline: var(--gutter);
+  }
+
+  /* Top bar */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-sticky-nav);
+    background: var(--color-paper);
+    border-bottom: var(--rule-bar) solid var(--color-ink);
+  }
+  .topbar-inner {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    padding: 10px 16px;
-    border-bottom: 1px solid var(--line);
-    background: rgba(7, 11, 20, 0.92);
+    gap: var(--space-sm) var(--space-md);
+    padding-block: var(--space-sm);
   }
-  .brand { font-weight: 700; letter-spacing: 0.04em; color: var(--cyan); }
-  .tabs { display: flex; gap: 6px; }
-  button, input {
-    font: inherit;
-    color: var(--ink);
-    background: rgba(30, 41, 59, 0.85);
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    padding: 5px 10px;
+  .wordmark {
+    font-size: var(--text-xl);
+    font-weight: 800;
+    line-height: 1;
+    white-space: nowrap;
   }
-  button { cursor: pointer; }
-  button[aria-pressed="true"] { background: rgba(34, 211, 238, 0.18); border-color: var(--cyan); }
-  main { display: grid; grid-template-columns: 1fr 330px; gap: 12px; padding: 12px; }
-  .stage, aside {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 12px;
+  .view-cells {
+    display: inline-flex;
+    align-items: stretch;
   }
-  .pane { display: none; min-height: 440px; }
-  .pane.active { display: block; }
-  .canvas-box { width: 100%; height: 420px; border-radius: 8px; background: #04070d; border: 1px solid var(--line); }
-  .bar { display: flex; gap: 8px; margin-bottom: 10px; }
-  .bar input { flex: 1; }
-  .list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow: auto; }
-  .card {
-    padding: 7px 9px;
-    border-radius: 7px;
-    border: 1px solid rgba(148, 163, 184, 0.22);
-    background: rgba(15, 23, 42, 0.8);
+  .view-cell {
+    height: var(--control-h);
+    padding-inline: var(--space-md);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    background: transparent;
+    color: var(--color-ink);
+    font-size: var(--text-sm);
+    font-weight: 800;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color var(--dur-micro) steps(1), color var(--dur-micro) steps(1);
   }
-  .muted { color: var(--muted); font-size: 11px; }
-  .ok { color: var(--mint); }
-  .warn { color: var(--rose); }
-  #log { font-family: ui-monospace, monospace; font-size: 11px; max-height: 180px; overflow: auto; }
+  .view-cell + .view-cell {
+    margin-left: calc(var(--rule-bar) * -1);
+  }
+  .view-cell:hover {
+    background: var(--color-paper-2);
+  }
+  .view-cell:active {
+    background: var(--color-ink-2);
+    color: var(--color-paper);
+  }
+  .view-cell[aria-pressed="true"] {
+    position: relative;
+    z-index: var(--z-raised);
+    background: var(--color-ink);
+    color: var(--color-paper);
+  }
+  .view-cell:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  .auth-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-xs);
+  }
+
+  .field {
+    height: var(--control-h);
+    padding-inline: var(--space-sm);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    background: var(--color-paper-3);
+    color: var(--color-ink);
+    font-size: var(--text-sm);
+    line-height: 1;
+    min-width: 0;
+  }
+  .field::placeholder { color: var(--color-muted); }
+  .field:hover:not(:disabled) { border-color: var(--color-ink-2); }
+  .field:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+    background: var(--color-paper-2);
+  }
+  .field--token { width: 176px; }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2xs);
+    height: var(--control-h);
+    padding-inline: var(--space-md);
+    border: var(--rule-bar) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    background: transparent;
+    color: var(--color-ink);
+    font-size: var(--text-sm);
+    font-weight: 800;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color var(--dur-micro) steps(1), color var(--dur-micro) steps(1), border-color var(--dur-micro) steps(1);
+  }
+  .btn:hover:not(:disabled) { background: var(--color-paper-2); }
+  .btn:active:not(:disabled) { background: var(--color-ink); color: var(--color-paper); }
+  .btn:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+  .btn[aria-busy="true"] {
+    cursor: progress;
+  }
+  .btn--primary {
+    background: var(--color-accent);
+    border-color: var(--color-accent);
+    color: var(--color-accent-ink);
+  }
+  .btn--primary:hover:not(:disabled) {
+    background: var(--color-ink);
+    border-color: var(--color-ink);
+    color: var(--color-paper);
+  }
+  .btn--primary:active:not(:disabled) {
+    background: var(--color-ink-2);
+    border-color: var(--color-ink-2);
+    color: var(--color-paper);
+  }
+  .btn--sm {
+    height: var(--space-xl);
+    max-height: 30px;
+    padding-inline: var(--space-sm);
+    font-size: var(--text-xs);
+  }
+  .btn[data-state="paused"] {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+    border-color: var(--color-ink);
+  }
+
+  /* Departure-board telemetry band */
+  .band--ink {
+    background: var(--color-ink);
+    color: var(--color-paper);
+    border-bottom: var(--rule-bar) solid var(--color-ink);
+  }
+  .board-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(180px, 1.3fr);
+    align-items: stretch;
+  }
+  .board-cell {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: var(--space-3xs);
+    padding-block: var(--space-sm);
+    padding-inline: var(--space-md);
+    border-right: var(--rule-hair) solid var(--color-ink-rule);
+    min-width: 0;
+  }
+  .board-cell:first-child { padding-left: 0; }
+  .board-cell:last-child { border-right: 0; padding-right: 0; align-items: flex-end; text-align: right; }
+  .board-label {
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--color-paper-2);
+  }
+  .board-value {
+    font-size: var(--text-2xl);
+    font-weight: 800;
+    line-height: 1;
+    color: var(--color-accent-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .board-value--state {
+    font-size: var(--text-lg);
+    color: var(--color-paper);
+  }
+  .board-cell--alert {
+    background: var(--color-accent-2);
+    color: var(--color-ink);
+  }
+  .board-cell--alert .board-label,
+  .board-cell--alert .board-value {
+    color: var(--color-ink);
+  }
+  .conn-badge {
+    display: inline-flex;
+    align-items: center;
+    padding-block: var(--space-2xs);
+    padding-inline: var(--space-xs);
+    border: var(--rule-bar) solid var(--color-ink-rule);
+    font-size: var(--text-xs);
+    font-weight: 800;
+    color: var(--color-paper);
+    white-space: nowrap;
+  }
+  .conn-badge[data-status="live"] {
+    background: var(--color-accent);
+    border-color: var(--color-accent);
+    color: var(--color-accent-ink);
+  }
+  .conn-badge[data-status="error"] {
+    background: var(--color-accent-2);
+    border-color: var(--color-accent-2);
+    color: var(--color-ink);
+  }
+  .conn-meta {
+    font-size: var(--text-xs);
+    color: var(--color-paper-2);
+  }
+
+  /* Main layout */
+  .workspace {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-lg);
+    padding-block: var(--space-md) var(--space-2xl);
+  }
+
+  /* Smart-Act bar */
+  .command-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2xs);
+  }
+  .command-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-xs);
+  }
+  .command-label {
+    font-size: var(--text-sm);
+    font-weight: 800;
+    color: var(--color-ink);
+    padding-right: var(--space-xs);
+    white-space: nowrap;
+  }
+  .command-row .field {
+    flex: 1 1 260px;
+  }
+  .status-line {
+    min-height: 1.5em;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--color-muted);
+    overflow-wrap: break-word;
+  }
+  .status-line[data-tone="ok"] { color: var(--color-success); }
+  .status-line[data-tone="error"] { color: var(--color-error); }
+
+  /* Interactive stage */
+  .stage-frame {
+    border: var(--rule-bar) solid var(--color-ink);
+    background: var(--color-paper-3);
+  }
+  .stage-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-xs) var(--space-md);
+    padding-block: var(--space-xs);
+    padding-inline: var(--space-md);
+    background: var(--color-paper-2);
+    border-bottom: var(--rule-bar) solid var(--color-ink);
+  }
+  .stage-title-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-sm);
+  }
+  .stage-title {
+    font-size: var(--text-md);
+    font-weight: 800;
+  }
+  .stage-readout {
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--color-muted);
+  }
+  .stage-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-xs);
+  }
+  .stage-note {
+    font-size: var(--text-xs);
+    color: var(--color-muted);
+  }
+  .canvas-wrap {
+    position: relative;
+    width: 100%;
+    height: 390px;
+    background: var(--color-paper-3);
+  }
+  .stage-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+  }
+  .stage-canvas--orbit { cursor: grab; }
+  .stage-canvas--orbit:active { cursor: grabbing; }
+
+  /* Operational hairline tables */
+  .ops-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xl);
+  }
+  .table-block {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+    min-width: 0;
+  }
+  .table-head-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-xs);
+  }
+  .table-head-group {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-xs);
+  }
+  .section-heading {
+    font-size: var(--text-lg);
+    font-weight: 800;
+  }
+  .section-count {
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--color-muted);
+  }
+  .ops-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--space-xl);
+    align-items: start;
+  }
+  .table-scroll {
+    width: 100%;
+    overflow-x: auto;
+    border-bottom: var(--rule-bar) solid var(--color-ink);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--text-sm);
+    text-align: left;
+  }
+  th {
+    padding-block: var(--space-xs);
+    padding-inline: var(--space-xs);
+    border-bottom: var(--rule-bar) solid var(--color-ink);
+    font-size: var(--text-xs);
+    font-weight: 800;
+    color: var(--color-ink);
+    white-space: nowrap;
+  }
+  th:first-child, td:first-child { padding-left: 0; }
+  th:last-child, td:last-child { padding-right: 0; }
+  td {
+    padding-block: var(--space-xs);
+    padding-inline: var(--space-xs);
+    border-bottom: var(--rule-hair) solid var(--color-rule);
+    vertical-align: middle;
+    color: var(--color-ink-2);
+  }
+  tbody tr:last-child td { border-bottom: 0; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.empty-cell {
+    padding-block: var(--space-md);
+    color: var(--color-muted);
+    font-size: var(--text-xs);
+  }
+  .swatch {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border: var(--rule-hair) solid var(--color-ink);
+    margin-right: var(--space-xs);
+    vertical-align: middle;
+    background: var(--color-accent);
+  }
+  .state-tag {
+    display: inline-block;
+    padding-block: var(--space-3xs);
+    padding-inline: var(--space-xs);
+    border: var(--rule-hair) solid var(--color-ink);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--color-ink);
+    white-space: nowrap;
+  }
+  .state-tag--alert {
+    background: var(--color-accent-2);
+    border-color: var(--color-ink);
+    color: var(--color-ink);
+    font-weight: 800;
+  }
+  .state-tag--live {
+    background: var(--color-accent);
+    border-color: var(--color-accent);
+    color: var(--color-accent-ink);
+    font-weight: 800;
+  }
+  .detail-cell {
+    max-width: 34ch;
+    overflow-wrap: break-word;
+    font-size: var(--text-xs);
+  }
+  .noscript-box {
+    margin: var(--space-lg) auto;
+    max-width: var(--container);
+    padding: var(--space-md) var(--gutter);
+    border: var(--rule-bar) solid var(--color-ink);
+    background: var(--color-paper-2);
+    color: var(--color-ink);
+  }
+
+  @media (max-width: 60rem) {
+    :root { --gutter: var(--space-md); }
+    .board-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .board-cell {
+      border-bottom: var(--rule-hair) solid var(--color-ink-rule);
+    }
+    .board-cell:nth-child(2n) { border-right: 0; }
+    .board-cell:last-child {
+      grid-column: 1 / -1;
+      border-bottom: 0;
+      align-items: flex-start;
+      text-align: left;
+      padding-left: 0;
+    }
+    .ops-split { grid-template-columns: minmax(0, 1fr); }
+    .canvas-wrap { height: 340px; }
+  }
+  @media (max-width: 40rem) {
+    .field--token { width: 140px; }
+    .board-cell { padding-inline: var(--space-xs); }
+    .board-cell:first-child { padding-left: 0; }
+    .canvas-wrap { height: 280px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
 </style>
 </head>
 <body>
-<header>
-  <span class="brand">PSYCURSIS 9 // MISSION CONTROL</span>
-  <div class="tabs" role="tablist">
-    <button type="button" data-view="viewport" aria-pressed="true">Viewport</button>
-    <button type="button" data-view="map" aria-pressed="false">2D Map</button>
-    <button type="button" data-view="strata" aria-pressed="false">3D Strata</button>
+<header class="topbar">
+  <div class="container topbar-inner">
+    <h1 class="wordmark">Psycursis</h1>
+    <div class="view-cells" role="tablist" aria-label="Workspace view">
+      <button type="button" role="tab" class="view-cell" data-view="viewport" aria-pressed="true" aria-selected="true">Viewport</button>
+      <button type="button" role="tab" class="view-cell" data-view="map" aria-pressed="false" aria-selected="false">2D Map</button>
+      <button type="button" role="tab" class="view-cell" data-view="strata" aria-pressed="false" aria-selected="false">3D Strata</button>
+    </div>
+    <div class="auth-controls">
+      <label class="visually-hidden" for="token-input">Bearer token</label>
+      <input id="token-input" class="field field--token" type="password" autocomplete="off" placeholder="Bearer token" aria-label="Bearer token" />
+      <button id="connect-btn" type="button" class="btn btn--primary">Connect</button>
+      <button id="pause-btn" type="button" class="btn" data-state="open" disabled>Pause</button>
+    </div>
   </div>
 </header>
-<main>
-  <section class="stage">
-    <div class="bar">
-      <input id="smart-input" type="text" placeholder="Smart-Act command (e.g. click Sign In)" aria-label="Smart-Act command" />
-      <button id="smart-btn" type="button">Execute</button>
+
+<section class="band--ink" aria-label="Live telemetry summary">
+  <div class="container board-grid">
+    <div class="board-cell">
+      <span class="board-label">Cursors</span>
+      <span id="stat-cursors" class="board-value">--</span>
     </div>
-    <div id="pane-viewport" class="pane active">
-      <canvas id="viewport-canvas" class="canvas-box" aria-label="Live Viewport"></canvas>
+    <div class="board-cell">
+      <span class="board-label">Tool calls</span>
+      <span id="stat-tools" class="board-value">--</span>
     </div>
-    <div id="pane-map" class="pane">
-      <canvas id="treemap-canvas" class="canvas-box" aria-label="2D Map Aurora Treemap"></canvas>
+    <div class="board-cell">
+      <span class="board-label">Events</span>
+      <span id="stat-events" class="board-value">--</span>
     </div>
-    <div id="pane-strata" class="pane">
-      <canvas id="strata-canvas" class="canvas-box" aria-label="3D Strata Isometric Stack"></canvas>
+    <div id="gate-cell" class="board-cell">
+      <span class="board-label">Gate</span>
+      <span id="stat-gate" class="board-value board-value--state">Idle</span>
+    </div>
+    <div class="board-cell">
+      <span id="conn-state" class="conn-badge" data-status="idle" role="status" aria-live="polite">Disconnected</span>
+      <span id="conn-meta" class="conn-meta">Header auth only</span>
+    </div>
+  </div>
+</section>
+
+<noscript>
+  <div class="noscript-box">
+    JavaScript is disabled. Psycursis Mission Control requires JavaScript for live canvas frames and AG-UI 1.0 streaming. Use /health and /mcp directly for scripted access.
+  </div>
+</noscript>
+
+<main class="container workspace">
+  <section class="command-section" aria-label="Smart-Act command">
+    <div class="command-row">
+      <label class="command-label" for="smart-input">Command</label>
+      <input id="smart-input" class="field" type="text" placeholder="click Sign In" aria-describedby="smart-status" />
+      <button id="smart-btn" type="button" class="btn">Run</button>
+    </div>
+    <div id="smart-status" class="status-line" role="status" aria-live="polite"></div>
+  </section>
+
+  <section class="stage-frame" aria-label="Live stage">
+    <div class="stage-bar">
+      <div class="stage-title-group">
+        <h2 id="stage-title" class="stage-title">Viewport</h2>
+        <span id="stage-readout" class="stage-readout">640 x 360</span>
+      </div>
+      <div class="stage-tools">
+        <span id="stage-note" class="stage-note">Shift+click stage to place human bubble</span>
+        <button id="refresh-frame-btn" type="button" class="btn btn--sm">Refresh frame</button>
+        <button id="motion-toggle" type="button" class="btn btn--sm" aria-pressed="false" hidden>Pause motion</button>
+        <button id="strata-reset" type="button" class="btn btn--sm" hidden>Reset view</button>
+      </div>
+    </div>
+    <div id="pane-viewport" class="canvas-wrap">
+      <canvas id="viewport-canvas" class="stage-canvas" aria-label="Live overlay viewport canvas"></canvas>
+    </div>
+    <div id="pane-map" class="canvas-wrap" hidden>
+      <canvas id="treemap-canvas" class="stage-canvas" aria-label="2D proportional sector map canvas"></canvas>
+    </div>
+    <div id="pane-strata" class="canvas-wrap" hidden>
+      <canvas id="strata-canvas" class="stage-canvas stage-canvas--orbit" aria-label="3D isometric strata stack canvas"></canvas>
     </div>
   </section>
-  <aside>
-    <div class="bar">
-      <input id="token-input" type="password" placeholder="Bearer token (header only)" aria-label="Bearer token" />
-      <button id="connect-btn" type="button">Connect</button>
+
+  <section class="ops-section" aria-label="Operational tables">
+    <div class="table-block">
+      <div class="table-head-row">
+        <div class="table-head-group">
+          <h2 class="section-heading">Cursors</h2>
+          <span id="cursor-count" class="section-count">0</span>
+        </div>
+        <button id="telemetry-refresh-btn" type="button" class="btn btn--sm">Refresh</button>
+      </div>
+      <div class="table-scroll">
+        <table aria-label="Active cursors">
+          <thead>
+            <tr>
+              <th>Cursor</th>
+              <th>Label</th>
+              <th class="num">Position</th>
+              <th>State</th>
+            </tr>
+          </thead>
+          <tbody id="cursors-body">
+            <tr><td class="empty-cell" colspan="4">Disconnected. Enter a Bearer token and select Connect to load live cursors.</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
-    <h3>WebMCP Tools <span id="webmcp-count" class="muted">0</span></h3>
-    <div id="webmcp-list" class="list"></div>
-    <h3>AG-UI 1.0 Stream</h3>
-    <div id="log" class="list"></div>
-  </aside>
+
+    <div class="ops-split">
+      <div class="table-block">
+        <div class="table-head-row">
+          <div class="table-head-group">
+            <h2 class="section-heading">WebMCP tools</h2>
+            <span id="webmcp-count" class="section-count">0</span>
+          </div>
+          <button id="webmcp-refresh-btn" type="button" class="btn btn--sm">Scan</button>
+        </div>
+        <div class="table-scroll">
+          <table aria-label="Discovered WebMCP tools">
+            <thead>
+              <tr>
+                <th>Tool</th>
+                <th>Description</th>
+                <th class="num">Action</th>
+              </tr>
+            </thead>
+            <tbody id="webmcp-body">
+              <tr><td class="empty-cell" colspan="3">No WebMCP scan loaded yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="table-block">
+        <div class="table-head-row">
+          <div class="table-head-group">
+            <h2 class="section-heading">AG-UI 1.0 stream</h2>
+            <span id="event-count" class="section-count">0</span>
+          </div>
+          <button id="log-clear-btn" type="button" class="btn btn--sm">Clear</button>
+        </div>
+        <div class="table-scroll">
+          <table aria-label="AG-UI 1.0 event ledger">
+            <thead>
+              <tr>
+                <th class="num">Time</th>
+                <th>Event</th>
+                <th>Detail</th>
+              </tr>
+            </thead>
+            <tbody id="log">
+              <tr><td class="empty-cell" colspan="3">No events received yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
 </main>
+
 <script>
 (() => {
-  const state = { view: 'viewport', tools: [], events: [], abort: null };
-  const logEl = document.getElementById('log');
-  const toolsEl = document.getElementById('webmcp-list');
-  const countEl = document.getElementById('webmcp-count');
+  const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const tokCss = (name, fallback) => {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return v || fallback;
+  };
+  const palette = () => ({
+    paper: tokCss('--color-paper', 'oklch(95.5% 0.006 250)'),
+    paper2: tokCss('--color-paper-2', 'oklch(91% 0.009 250)'),
+    paper3: tokCss('--color-paper-3', 'oklch(99.5% 0.005 250)'),
+    ink: tokCss('--color-ink', 'oklch(16% 0.014 262)'),
+    ink2: tokCss('--color-ink-2', 'oklch(29% 0.014 262)'),
+    muted: tokCss('--color-muted', 'oklch(44% 0.016 260)'),
+    rule: tokCss('--color-rule', 'oklch(78% 0.011 250)'),
+    accent: tokCss('--color-accent', 'oklch(51% 0.22 264)'),
+    accent2: tokCss('--color-accent-2', 'oklch(81% 0.16 82)'),
+    accentInk: tokCss('--color-accent-ink', 'oklch(99.5% 0.003 250)'),
+    font: tokCss('--font-body', 'monospace'),
+  });
+
+  const state = {
+    view: 'viewport',
+    connected: false,
+    telemetry: null,
+    tools: [],
+    webmcpNote: 'No WebMCP scan loaded yet.',
+    events: [],
+    frameImg: null,
+    frameUrl: null,
+    abort: null,
+    pollTimer: null,
+    strata: { yaw: 0.58, pitch: 0.42, dragging: false, lastX: 0, lastY: 0, paused: prefersReduced, raf: null },
+  };
+
   const tokenEl = document.getElementById('token-input');
+  const connectBtn = document.getElementById('connect-btn');
+  const pauseBtn = document.getElementById('pause-btn');
   const smartEl = document.getElementById('smart-input');
+  const smartBtn = document.getElementById('smart-btn');
+  const smartStatus = document.getElementById('smart-status');
+  const statCursors = document.getElementById('stat-cursors');
+  const statTools = document.getElementById('stat-tools');
+  const statEvents = document.getElementById('stat-events');
+  const statGate = document.getElementById('stat-gate');
+  const gateCell = document.getElementById('gate-cell');
+  const connBadge = document.getElementById('conn-state');
+  const connMeta = document.getElementById('conn-meta');
+  const stageTitle = document.getElementById('stage-title');
+  const stageReadout = document.getElementById('stage-readout');
+  const stageNote = document.getElementById('stage-note');
+  const refreshFrameBtn = document.getElementById('refresh-frame-btn');
+  const motionToggle = document.getElementById('motion-toggle');
+  const strataReset = document.getElementById('strata-reset');
+  const cursorCountEl = document.getElementById('cursor-count');
+  const cursorsBody = document.getElementById('cursors-body');
+  const webmcpCountEl = document.getElementById('webmcp-count');
+  const webmcpBody = document.getElementById('webmcp-body');
+  const eventCountEl = document.getElementById('event-count');
+  const logBody = document.getElementById('log');
 
   const clearNode = (el) => { el.replaceChildren(); };
 
-  const addLog = (text, cls) => {
-    const row = document.createElement('div');
-    row.className = 'card ' + (cls || '');
-    row.textContent = text;
-    logEl.prepend(row);
-    while (logEl.childNodes.length > 40) logEl.removeChild(logEl.lastChild);
+  const setStatus = (msg, tone) => {
+    smartStatus.textContent = msg || '';
+    smartStatus.dataset.tone = tone || 'info';
+  };
+
+  const setConn = (status, label, meta) => {
+    connBadge.dataset.status = status;
+    connBadge.textContent = label;
+    if (meta !== undefined) connMeta.textContent = meta;
   };
 
   const authHeaders = (json) => {
@@ -240,164 +921,733 @@ r#"<!doctype html>
     return h;
   };
 
-  const renderTools = () => {
-    countEl.textContent = String(state.tools.length);
-    clearNode(toolsEl);
-    if (!state.tools.length) {
-      const empty = document.createElement('div');
-      empty.className = 'muted';
-      empty.textContent = 'No WebMCP tools discovered yet.';
-      toolsEl.appendChild(empty);
+  const emptyRow = (tbody, cols, msg) => {
+    clearNode(tbody);
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.className = 'empty-cell';
+    td.colSpan = cols;
+    td.textContent = msg;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  };
+
+  const renderEvents = () => {
+    eventCountEl.textContent = String(state.events.length);
+    if (!state.events.length) {
+      emptyRow(logBody, 3, 'No events received yet.');
       return;
     }
+    clearNode(logBody);
+    for (const ev of state.events) {
+      const tr = document.createElement('tr');
+      const tdSeq = document.createElement('td');
+      tdSeq.className = 'num';
+      tdSeq.textContent = ev.seq !== undefined ? String(ev.seq) : String(state.events.length);
+      const tdName = document.createElement('td');
+      tdName.textContent = String(ev.name || ev.type || 'event');
+      const tdDetail = document.createElement('td');
+      tdDetail.className = 'detail-cell';
+      tdDetail.textContent = String(ev.detail || '');
+      tr.appendChild(tdSeq);
+      tr.appendChild(tdName);
+      tr.appendChild(tdDetail);
+      logBody.appendChild(tr);
+    }
+  };
+
+  const pushEvent = (seq, name, detail) => {
+    state.events.unshift({ seq, name, detail });
+    if (state.events.length > 40) state.events.length = 40;
+    renderEvents();
+  };
+
+  const renderTelemetry = () => {
+    const t = state.telemetry;
+    if (!t) {
+      statCursors.textContent = '--';
+      statTools.textContent = '--';
+      statEvents.textContent = '--';
+      statGate.textContent = 'Idle';
+      gateCell.classList.remove('board-cell--alert');
+      pauseBtn.disabled = true;
+      pauseBtn.textContent = 'Pause';
+      pauseBtn.dataset.state = 'open';
+      cursorCountEl.textContent = '0';
+      emptyRow(cursorsBody, 4, 'Disconnected. Enter a Bearer token and select Connect to load live cursors.');
+      return;
+    }
+    const cursors = Array.isArray(t.cursors) ? t.cursors : [];
+    const escCount = Number(t.escalation_count || 0);
+    statCursors.textContent = String(t.cursor_count !== undefined ? t.cursor_count : cursors.length);
+    statTools.textContent = String(t.tool_calls || 0);
+    statEvents.textContent = String(t.events_published || 0);
+    if (escCount > 0) {
+      statGate.textContent = 'Blocked (' + escCount + ')';
+      gateCell.classList.add('board-cell--alert');
+    } else if (t.paused) {
+      statGate.textContent = 'Paused';
+      gateCell.classList.add('board-cell--alert');
+    } else {
+      statGate.textContent = 'Open';
+      gateCell.classList.remove('board-cell--alert');
+    }
+    pauseBtn.disabled = false;
+    pauseBtn.textContent = t.paused ? 'Resume' : 'Pause';
+    pauseBtn.dataset.state = t.paused ? 'paused' : 'open';
+
+    cursorCountEl.textContent = String(cursors.length);
+    if (!cursors.length) {
+      emptyRow(cursorsBody, 4, 'Pool has 0 active cursors. Call pool_init over /mcp to spawn slots.');
+      return;
+    }
+    clearNode(cursorsBody);
+    for (const c of cursors) {
+      const tr = document.createElement('tr');
+      const tdId = document.createElement('td');
+      const sw = document.createElement('span');
+      sw.className = 'swatch';
+      if (c.color && /^#[0-9a-fA-F]{3,8}$/.test(String(c.color))) {
+        sw.style.backgroundColor = String(c.color);
+      }
+      tdId.appendChild(sw);
+      tdId.appendChild(document.createTextNode(String(c.cursor_id || 'c?')));
+
+      const tdLbl = document.createElement('td');
+      tdLbl.textContent = String(c.label || 'Cursor');
+
+      const tdPos = document.createElement('td');
+      tdPos.className = 'num';
+      const px = Math.round(Number(c.x || 0));
+      const py = Math.round(Number(c.y || 0));
+      tdPos.textContent = px + ', ' + py;
+
+      const tdState = document.createElement('td');
+      const tag = document.createElement('span');
+      if (c.paused) {
+        tag.className = 'state-tag state-tag--alert';
+        tag.textContent = 'Paused';
+      } else if (c.active_drag) {
+        tag.className = 'state-tag state-tag--live';
+        tag.textContent = 'Dragging';
+      } else {
+        tag.className = 'state-tag';
+        tag.textContent = 'Ready';
+      }
+      tdState.appendChild(tag);
+
+      tr.appendChild(tdId);
+      tr.appendChild(tdLbl);
+      tr.appendChild(tdPos);
+      tr.appendChild(tdState);
+      cursorsBody.appendChild(tr);
+    }
+  };
+
+  const renderTools = () => {
+    webmcpCountEl.textContent = String(state.tools.length);
+    if (!state.tools.length) {
+      emptyRow(webmcpBody, 3, state.webmcpNote);
+      return;
+    }
+    clearNode(webmcpBody);
     for (const tool of state.tools) {
-      const card = document.createElement('div');
-      card.className = 'card';
-      const title = document.createElement('strong');
-      title.textContent = String(tool.name || 'tool');
-      const desc = document.createElement('div');
-      desc.className = 'muted';
-      desc.textContent = String(tool.description || '');
-      card.appendChild(title);
-      card.appendChild(desc);
-      toolsEl.appendChild(card);
+      const tr = document.createElement('tr');
+      const tdName = document.createElement('td');
+      tdName.textContent = String(tool.name || 'tool');
+      const tdDesc = document.createElement('td');
+      tdDesc.className = 'detail-cell';
+      tdDesc.textContent = String(tool.description || '');
+      const tdAct = document.createElement('td');
+      tdAct.className = 'num';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn--sm';
+      btn.textContent = 'Run';
+      btn.addEventListener('click', () => runWebMcpTool(String(tool.name || ''), btn));
+      tdAct.appendChild(btn);
+      tr.appendChild(tdName);
+      tr.appendChild(tdDesc);
+      tr.appendChild(tdAct);
+      webmcpBody.appendChild(tr);
+    }
+  };
+
+  const sizeCanvas = (canvas) => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(300, canvas.clientWidth || 640);
+    const h = Math.max(200, canvas.clientHeight || 400);
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, w, h };
+  };
+
+  const drawViewport = () => {
+    const canvas = document.getElementById('viewport-canvas');
+    const { ctx, w, h } = sizeCanvas(canvas);
+    if (!ctx) return;
+    const p = palette();
+    ctx.fillStyle = p.paper3;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle drafting grid
+    ctx.strokeStyle = p.paper2;
+    ctx.lineWidth = 1;
+    const step = 40;
+    for (let x = step; x < w; x += step) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    }
+    for (let y = step; y < h; y += step) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+
+    // Uniform contain projection so 640x360 PNG frames and live markers stay circular and aligned
+    const scale = Math.min(w / 640, h / 360);
+    const dw = 640 * scale;
+    const dh = 360 * scale;
+    const ox = (w - dw) * 0.5;
+    const oy = (h - dh) * 0.5;
+
+    if (state.frameImg) {
+      ctx.save();
+      ctx.strokeStyle = p.rule;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ox, oy, dw, dh);
+      ctx.drawImage(state.frameImg, ox, oy, dw, dh);
+      ctx.restore();
+    }
+
+    const t = state.telemetry;
+    if (t && t.human_bubble && t.human_bubble.active) {
+      const bx = ox + Number(t.human_bubble.x || 0) * scale;
+      const by = oy + Number(t.human_bubble.y || 0) * scale;
+      const br = Number(t.human_bubble.radius || 72) * scale;
+      ctx.strokeStyle = p.accent;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(bx, by, br, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    const cursors = t && Array.isArray(t.cursors) ? t.cursors : [];
+    ctx.font = '800 11px ' + p.font;
+    for (const c of cursors) {
+      const cx = Math.max(8, Math.min(w - 8, ox + Number(c.x || 0) * scale));
+      const cy = Math.max(8, Math.min(h - 8, oy + Number(c.y || 0) * scale));
+      if (!state.frameImg) {
+        const fill = c.paused ? p.accent2 : p.accent;
+        ctx.fillStyle = fill;
+        ctx.strokeStyle = p.ink;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.rect(cx - 5, cy - 5, 10, 10);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      const lbl = String(c.cursor_id || 'c');
+      const tw = ctx.measureText(lbl).width + 10;
+      ctx.fillStyle = c.paused ? p.accent2 : p.ink;
+      ctx.fillRect(cx + 9, cy - 9, tw, 18);
+      ctx.fillStyle = c.paused ? p.ink : p.paper;
+      ctx.fillText(lbl, cx + 14, cy + 4);
+    }
+
+    if (!state.frameImg && cursors.length === 0) {
+      ctx.strokeStyle = p.rule;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(24, 24, w - 48, h - 48);
+      ctx.fillStyle = p.ink;
+      ctx.font = '800 13px ' + p.font;
+      ctx.fillText('Live viewport idle', 40, h / 2 - 6);
+      ctx.fillStyle = p.muted;
+      ctx.font = '400 12px ' + p.font;
+      ctx.fillText('Enter a Bearer token and select Connect to load /stream/c1 and cursor telemetry.', 40, h / 2 + 16);
     }
   };
 
   const drawTreemap = () => {
     const canvas = document.getElementById('treemap-canvas');
-    const ctx = canvas.getContext('2d');
+    const { ctx, w, h } = sizeCanvas(canvas);
     if (!ctx) return;
-    canvas.width = canvas.clientWidth || 640;
-    canvas.height = canvas.clientHeight || 420;
-    ctx.fillStyle = '#04070d';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    const cells = [
-      { label: 'Viewport', color: '#0891b2' },
-      { label: 'WebMCP', color: '#6366f1' },
-      { label: 'AG-UI 1.0', color: '#059669' },
-      { label: 'Pawl Ratchet', color: '#be123c' }
+    const p = palette();
+    ctx.fillStyle = p.paper3;
+    ctx.fillRect(0, 0, w, h);
+
+    const t = state.telemetry || {};
+    const sectors = [
+      { label: 'Cursors', value: Number(t.cursor_count || 0), fill: p.ink, text: p.paper, fig: p.accent2 },
+      { label: 'Tool calls', value: Number(t.tool_calls || 0), fill: p.accent, text: p.accentInk, fig: p.accentInk },
+      { label: 'Events', value: Number(t.events_published || 0), fill: p.paper2, text: p.ink, fig: p.ink },
+      { label: 'Checkpoints', value: Number(t.checkpoints || 0) + Number(t.playbooks || 0), fill: p.paper, text: p.ink, fig: p.ink },
+      { label: 'Escalations', value: Number(t.escalation_count || 0), fill: p.accent2, text: p.ink, fig: p.ink },
     ];
-    const cw = canvas.width / 2 - 12;
-    const ch = canvas.height / 2 - 12;
-    cells.forEach((c, idx) => {
-      const x = 8 + (idx % 2) * (cw + 8);
-      const y = 8 + Math.floor(idx / 2) * (ch + 8);
-      ctx.fillStyle = c.color;
-      ctx.globalAlpha = 0.25;
-      ctx.fillRect(x, y, cw, ch);
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = c.color;
-      ctx.strokeRect(x, y, cw, ch);
-      ctx.fillStyle = '#e2e8f0';
-      ctx.fillText(c.label, x + 12, y + 24);
-    });
+    const weights = sectors.map((s) => Math.max(1, s.value));
+    const total = weights.reduce((a, b) => a + b, 0);
+    const pad = 16;
+    const innerW = w - pad * 2;
+    const innerH = h - pad * 2;
+    const topSum = weights[0] + weights[1];
+    const splitY = Math.max(110, Math.min(innerH - 110, Math.round(innerH * (topSum / total))));
+    const topW1 = Math.max(120, Math.min(innerW - 120, Math.round(innerW * (weights[0] / topSum))));
+    const botSum = weights[2] + weights[3] + weights[4];
+    const botW1 = Math.max(90, Math.round(innerW * (weights[2] / botSum)));
+    const botW2 = Math.max(90, Math.round(innerW * (weights[3] / botSum)));
+    const botW3 = innerW - botW1 - botW2;
+
+    const rects = [
+      { x: pad, y: pad, w: topW1, h: splitY, s: sectors[0] },
+      { x: pad + topW1, y: pad, w: innerW - topW1, h: splitY, s: sectors[1] },
+      { x: pad, y: pad + splitY, w: botW1, h: innerH - splitY, s: sectors[2] },
+      { x: pad + botW1, y: pad + splitY, w: botW2, h: innerH - splitY, s: sectors[3] },
+      { x: pad + botW1 + botW2, y: pad + splitY, w: Math.max(60, botW3), h: innerH - splitY, s: sectors[4] },
+    ];
+
+    for (const r of rects) {
+      ctx.fillStyle = r.s.fill;
+      ctx.fillRect(r.x, r.y, r.w, r.h);
+      ctx.strokeStyle = p.ink;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(r.x, r.y, r.w, r.h);
+
+      ctx.fillStyle = r.s.text;
+      ctx.font = '500 12px ' + p.font;
+      ctx.fillText(r.s.label, r.x + 14, r.y + 26);
+
+      ctx.fillStyle = r.s.fig;
+      ctx.font = '800 32px ' + p.font;
+      const fig = state.telemetry ? String(r.s.value) : '--';
+      ctx.fillText(fig, r.x + 14, r.y + 68);
+    }
   };
 
   const drawStrata = () => {
     const canvas = document.getElementById('strata-canvas');
-    const ctx = canvas.getContext('2d');
+    const { ctx, w, h } = sizeCanvas(canvas);
     if (!ctx) return;
-    canvas.width = canvas.clientWidth || 640;
-    canvas.height = canvas.clientHeight || 420;
-    ctx.fillStyle = '#04070d';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    const layers = ['DOM & AX', 'WebMCP', 'Swarm Bus', 'Pawl Gate'];
-    layers.forEach((name, i) => {
-      const ox = canvas.width * 0.5 - 120;
-      const oy = 90 + i * 68;
-      ctx.fillStyle = 'rgba(34,211,238,0.14)';
-      ctx.strokeStyle = '#22d3ee';
-      ctx.beginPath();
-      ctx.moveTo(ox, oy);
-      ctx.lineTo(ox + 180, oy - 30);
-      ctx.lineTo(ox + 260, oy + 10);
-      ctx.lineTo(ox + 80, oy + 40);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#e2e8f0';
-      ctx.fillText(name, ox + 75, oy + 12);
+    const p = palette();
+    ctx.fillStyle = p.paper3;
+    ctx.fillRect(0, 0, w, h);
+
+    const t = state.telemetry || {};
+    const layers = [
+      { name: 'DOM & AX', detail: (t.cursor_count || 0) + ' cursors', fill: p.paper, text: p.ink, stroke: p.ink },
+      { name: 'WebMCP', detail: state.tools.length + ' tools', fill: p.accent, text: p.accentInk, stroke: p.ink },
+      { name: 'Swarm Bus', detail: (t.events_published || 0) + ' events', fill: p.paper2, text: p.ink, stroke: p.ink },
+      { name: 'Pawl Gate', detail: t.paused ? 'Paused' : 'Open', fill: t.paused ? p.accent2 : p.ink, text: t.paused ? p.ink : p.paper, stroke: p.ink },
+    ];
+    const yaw = state.strata.yaw;
+    const pitch = state.strata.pitch;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const proj = (x, y, z) => ({
+      x: w * 0.5 + (x * cosY - y * sinY) * 1.0,
+      y: h * 0.51 + (x * sinY + y * cosY) * (pitch * 0.72) - z,
     });
+    const hw = Math.min(130, w * 0.22);
+    const hd = Math.min(68, h * 0.16);
+
+    layers.forEach((layer, idx) => {
+      const z = (idx - 1.5) * 82;
+      const pts = [
+        proj(-hw, -hd, z),
+        proj(hw, -hd, z),
+        proj(hw, hd, z),
+        proj(-hw, hd, z),
+      ];
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      ctx.lineTo(pts[1].x, pts[1].y);
+      ctx.lineTo(pts[2].x, pts[2].y);
+      ctx.lineTo(pts[3].x, pts[3].y);
+      ctx.closePath();
+      ctx.fillStyle = layer.fill;
+      ctx.fill();
+      ctx.strokeStyle = layer.stroke;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      const mid = proj(0, 0, z);
+      ctx.fillStyle = layer.text;
+      ctx.font = '800 13px ' + p.font;
+      ctx.textAlign = 'center';
+      ctx.fillText(layer.name, mid.x, mid.y - 2);
+      ctx.font = '500 11px ' + p.font;
+      ctx.fillText(state.telemetry ? layer.detail : '--', mid.x, mid.y + 15);
+      ctx.textAlign = 'left';
+    });
+
+    stageReadout.textContent = 'yaw ' + state.strata.yaw.toFixed(2) + ' rad';
   };
 
-  const setView = (view) => {
+  const renderActiveView = () => {
+    if (state.view === 'viewport') {
+      stageTitle.textContent = 'Viewport';
+      stageNote.textContent = 'Shift+click stage to place human bubble';
+      stageReadout.textContent = '640 x 360';
+      drawViewport();
+    } else if (state.view === 'map') {
+      stageTitle.textContent = '2D Map';
+      stageNote.textContent = 'Proportional counts from live telemetry';
+      stageReadout.textContent = state.telemetry ? 'Live totals' : 'Waiting for data';
+      drawTreemap();
+    } else {
+      stageTitle.textContent = '3D Strata';
+      stageNote.textContent = 'Drag canvas to orbit layers';
+      drawStrata();
+    }
+  };
+
+  const stopStrataLoop = () => {
+    if (state.strata.raf !== null) {
+      cancelAnimationFrame(state.strata.raf);
+      state.strata.raf = null;
+    }
+  };
+
+  const tickStrata = () => {
+    if (state.view !== 'strata' || state.strata.paused || prefersReduced) {
+      stopStrataLoop();
+      return;
+    }
+    if (!state.strata.dragging) {
+      state.strata.yaw += 0.004;
+      drawStrata();
+    }
+    state.strata.raf = requestAnimationFrame(tickStrata);
+  };
+
+  const setView = (view, pushUrl) => {
+    if (view !== 'viewport' && view !== 'map' && view !== 'strata') view = 'viewport';
     state.view = view;
     document.querySelectorAll('button[data-view]').forEach((b) => {
-      b.setAttribute('aria-pressed', b.dataset.view === view ? 'true' : 'false');
+      const active = b.dataset.view === view ? 'true' : 'false';
+      b.setAttribute('aria-pressed', active);
+      b.setAttribute('aria-selected', active);
     });
-    document.getElementById('pane-viewport').classList.toggle('active', view === 'viewport');
-    document.getElementById('pane-map').classList.toggle('active', view === 'map');
-    document.getElementById('pane-strata').classList.toggle('active', view === 'strata');
-    if (view === 'map') drawTreemap();
-    if (view === 'strata') drawStrata();
+    document.getElementById('pane-viewport').hidden = view !== 'viewport';
+    document.getElementById('pane-map').hidden = view !== 'map';
+    document.getElementById('pane-strata').hidden = view !== 'strata';
+    refreshFrameBtn.hidden = view !== 'viewport';
+    motionToggle.hidden = view !== 'strata';
+    strataReset.hidden = view !== 'strata';
+    if (pushUrl && window.history && window.history.replaceState) {
+      const u = new URL(window.location.href);
+      u.searchParams.set('view', view);
+      window.history.replaceState({}, '', u.toString());
+    }
+    stopStrataLoop();
+    renderActiveView();
+    if (view === 'strata' && !state.strata.paused && !prefersReduced) {
+      state.strata.raf = requestAnimationFrame(tickStrata);
+    }
   };
 
   document.querySelectorAll('button[data-view]').forEach((b) => {
-    b.addEventListener('click', () => setView(b.dataset.view));
+    b.addEventListener('click', () => setView(b.dataset.view, true));
   });
+
+  motionToggle.addEventListener('click', () => {
+    state.strata.paused = !state.strata.paused;
+    motionToggle.setAttribute('aria-pressed', state.strata.paused ? 'true' : 'false');
+    motionToggle.textContent = state.strata.paused ? 'Resume motion' : 'Pause motion';
+    if (state.strata.paused) stopStrataLoop();
+    else if (state.view === 'strata' && !prefersReduced) tickStrata();
+  });
+
+  strataReset.addEventListener('click', () => {
+    state.strata.yaw = 0.58;
+    state.strata.pitch = 0.42;
+    drawStrata();
+  });
+
+  const strataCanvas = document.getElementById('strata-canvas');
+  strataCanvas.addEventListener('pointerdown', (e) => {
+    state.strata.dragging = true;
+    state.strata.lastX = e.clientX;
+    state.strata.lastY = e.clientY;
+    strataCanvas.setPointerCapture(e.pointerId);
+  });
+  strataCanvas.addEventListener('pointermove', (e) => {
+    if (!state.strata.dragging) return;
+    const dx = e.clientX - state.strata.lastX;
+    const dy = e.clientY - state.strata.lastY;
+    state.strata.lastX = e.clientX;
+    state.strata.lastY = e.clientY;
+    state.strata.yaw += dx * 0.01;
+    state.strata.pitch = Math.max(0.18, Math.min(0.85, state.strata.pitch + dy * 0.006));
+    drawStrata();
+  });
+  const endDrag = () => { state.strata.dragging = false; };
+  strataCanvas.addEventListener('pointerup', endDrag);
+  strataCanvas.addEventListener('pointercancel', endDrag);
+
+  const viewportCanvas = document.getElementById('viewport-canvas');
+  viewportCanvas.addEventListener('click', async (e) => {
+    if (!e.shiftKey) return;
+    const rect = viewportCanvas.getBoundingClientRect();
+    const scale = Math.min(Math.max(1, rect.width) / 640, Math.max(1, rect.height) / 360);
+    const ox = (rect.width - 640 * scale) * 0.5;
+    const oy = (rect.height - 360 * scale) * 0.5;
+    const x = Math.max(0, Math.min(640, Math.round((e.clientX - rect.left - ox) / scale)));
+    const y = Math.max(0, Math.min(360, Math.round((e.clientY - rect.top - oy) / scale)));
+    try {
+      const r = await fetch('/control/bubble', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ x, y, radius: 72, active: true }),
+      });
+      if (r.ok) {
+        setStatus('Human bubble set at ' + x + ', ' + y + '.', 'ok');
+        await fetchTelemetry();
+        await fetchFrame();
+      } else {
+        setStatus('Bubble update refused: HTTP ' + r.status, 'error');
+      }
+    } catch (_) {
+      setStatus('Bubble request failed.', 'error');
+    }
+  });
+
+  const fetchTelemetry = async () => {
+    try {
+      const r = await fetch('/control/telemetry', { method: 'GET', headers: authHeaders(false) });
+      if (r.status === 401) {
+        setConn('error', 'Auth required', 'HTTP 401 on /control/telemetry');
+        return false;
+      }
+      if (!r.ok) {
+        setConn('error', 'Error', 'HTTP ' + r.status + ' on /control/telemetry');
+        return false;
+      }
+      state.telemetry = await r.json();
+      state.connected = true;
+      setConn('live', 'Live', 'Bearer header active');
+      renderTelemetry();
+      renderActiveView();
+      return true;
+    } catch (_) {
+      setConn('error', 'Offline', 'Could not reach /control/telemetry');
+      return false;
+    }
+  };
+
+  const fetchFrame = async () => {
+    try {
+      const r = await fetch('/stream/c1', { method: 'GET', headers: authHeaders(false) });
+      if (!r.ok) return;
+      const blob = await r.blob();
+      const nextUrl = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        if (state.frameUrl) URL.revokeObjectURL(state.frameUrl);
+        state.frameUrl = nextUrl;
+        state.frameImg = img;
+        if (state.view === 'viewport') drawViewport();
+      };
+      img.onerror = () => { URL.revokeObjectURL(nextUrl); };
+      img.src = nextUrl;
+    } catch (_) {}
+  };
+
+  const fetchWebMcp = async () => {
+    try {
+      const r = await fetch('/control/webmcp', { method: 'GET', headers: authHeaders(false) });
+      if (!r.ok) {
+        state.tools = [];
+        state.webmcpNote = 'WebMCP unavailable (HTTP ' + r.status + '). Connect a live CDP tab first.';
+        renderTools();
+        return;
+      }
+      const data = await r.json();
+      if (Array.isArray(data.tools)) {
+        state.tools = data.tools;
+        state.webmcpNote = 'No WebMCP tools discovered on the active page.';
+      } else {
+        state.tools = [];
+        state.webmcpNote = 'No WebMCP tools array in response.';
+      }
+      renderTools();
+    } catch (_) {
+      state.tools = [];
+      state.webmcpNote = 'WebMCP scan failed.';
+      renderTools();
+    }
+  };
+
+  const runWebMcpTool = async (name, btn) => {
+    if (!name) return;
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+    try {
+      const r = await fetch('/control/act', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ tool: 'cursor_batch', arguments: { actions: [{ action: 'webmcp_call', name }] } }),
+      });
+      const txt = await r.text();
+      setStatus('WebMCP ' + name + ' HTTP ' + r.status + ': ' + txt.slice(0, 140), r.ok ? 'ok' : 'error');
+      await fetchTelemetry();
+    } catch (_) {
+      setStatus('WebMCP request failed for ' + name + '.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.removeAttribute('aria-busy');
+    }
+  };
 
   const connectAgUi = async () => {
     if (state.abort) state.abort.abort();
     const ctrl = new AbortController();
     state.abort = ctrl;
+    connectBtn.disabled = true;
+    connectBtn.setAttribute('aria-busy', 'true');
+    setConn('idle', 'Connecting', 'Checking /control/telemetry');
+
+    const okTel = await fetchTelemetry();
+    if (!okTel) {
+      connectBtn.disabled = false;
+      connectBtn.removeAttribute('aria-busy');
+      return;
+    }
+    await fetchFrame();
+    await fetchWebMcp();
+
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(() => {
+      if (state.connected) {
+        fetchTelemetry();
+        if (state.view === 'viewport') fetchFrame();
+      }
+    }, 3000);
+
     try {
       const resp = await fetch('/events?format=ag-ui', {
         method: 'GET',
         headers: authHeaders(false),
-        signal: ctrl.signal
+        signal: ctrl.signal,
       });
       if (!resp.ok || !resp.body) {
-        addLog('AG-UI connect failed: HTTP ' + resp.status, 'warn');
-        return;
-      }
-      addLog('AG-UI 1.0 stream connected', 'ok');
-      const reader = resp.body.getReader();
-      const dec = new TextDecoder();
-      let buf = '';
-      while (true) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        buf += dec.decode(chunk.value, { stream: true });
-        const frames = buf.split('\n\n');
-        buf = frames.pop() || '';
-        for (const frame of frames) {
-          const line = frame.split('\n').find((l) => l.startsWith('data:'));
-          if (!line) continue;
-          const raw = line.slice(5).trim();
-          if (!raw || raw === '[DONE]') continue;
-          try {
-            const ev = JSON.parse(raw);
-            addLog(String(ev.type || 'EVENT') + ' ' + String(ev.name || ''), 'ok');
-            if (ev.name === 'psycursis.webmcp' && ev.value && Array.isArray(ev.value.tools)) {
-              state.tools = ev.value.tools;
-              renderTools();
-            }
-          } catch (_) {}
+        pushEvent('--', 'ag-ui.error', 'HTTP ' + resp.status);
+      } else {
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        while (true) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          buf += dec.decode(chunk.value, { stream: true });
+          const frames = buf.split('\n\n');
+          buf = frames.pop() || '';
+          for (const frame of frames) {
+            const line = frame.split('\n').find((l) => l.startsWith('data:'));
+            if (!line) continue;
+            const raw = line.slice(5).trim();
+            if (!raw || raw === '[DONE]') continue;
+            try {
+              const ev = JSON.parse(raw);
+              const detail = ev.value ? JSON.stringify(ev.value).slice(0, 120) : '';
+              let tsLabel = String(ev.seq || state.events.length + 1);
+              if (ev.timestamp) {
+                const n = Number(ev.timestamp);
+                if (Number.isFinite(n) && n > 1e11) {
+                  const d = new Date(n);
+                  tsLabel = d.toISOString().slice(11, 19);
+                } else {
+                  tsLabel = String(ev.timestamp);
+                }
+              }
+              pushEvent(tsLabel, ev.name || ev.type || 'EVENT', detail);
+              if (ev.name === 'psycursis.webmcp' && ev.value && Array.isArray(ev.value.tools)) {
+                state.tools = ev.value.tools;
+                renderTools();
+              }
+            } catch (_) {}
+          }
         }
       }
     } catch (err) {
-      if (err && err.name !== 'AbortError') addLog('Stream error', 'warn');
+      if (err && err.name !== 'AbortError') {
+        pushEvent('--', 'ag-ui.error', 'Stream interrupted');
+      }
+    } finally {
+      connectBtn.disabled = false;
+      connectBtn.removeAttribute('aria-busy');
     }
   };
 
-  document.getElementById('connect-btn').addEventListener('click', connectAgUi);
-  document.getElementById('smart-btn').addEventListener('click', async () => {
-    const cmd = smartEl.value.trim();
-    if (!cmd) return;
+  pauseBtn.addEventListener('click', async () => {
+    const isPaused = state.telemetry && state.telemetry.paused;
+    const ep = isPaused ? '/control/resume' : '/control/pause';
+    pauseBtn.disabled = true;
     try {
-      const r = await fetch('/api/smart_act', {
-        method: 'POST',
-        headers: authHeaders(true),
-        body: JSON.stringify({ command: cmd })
-      });
-      addLog('smart_act HTTP ' + r.status + ': ' + cmd, r.ok ? 'ok' : 'warn');
+      const r = await fetch(ep, { method: 'POST', headers: authHeaders(true), body: '{}' });
+      if (r.ok) {
+        setStatus(isPaused ? 'Swarm resumed.' : 'Swarm paused.', 'ok');
+        await fetchTelemetry();
+      } else {
+        setStatus('Gate toggle failed: HTTP ' + r.status, 'error');
+      }
     } catch (_) {
-      addLog('smart_act request failed', 'warn');
+      setStatus('Gate toggle request failed.', 'error');
+    } finally {
+      pauseBtn.disabled = false;
     }
   });
 
+  connectBtn.addEventListener('click', connectAgUi);
+  refreshFrameBtn.addEventListener('click', fetchFrame);
+  document.getElementById('telemetry-refresh-btn').addEventListener('click', fetchTelemetry);
+  document.getElementById('webmcp-refresh-btn').addEventListener('click', fetchWebMcp);
+  document.getElementById('log-clear-btn').addEventListener('click', () => {
+    state.events = [];
+    renderEvents();
+  });
+
+  const runSmartAct = async () => {
+    const cmd = smartEl.value.trim();
+    if (!cmd) {
+      setStatus('Enter a command before running.', 'error');
+      return;
+    }
+    smartBtn.disabled = true;
+    smartBtn.setAttribute('aria-busy', 'true');
+    try {
+      const r = await fetch('/control/act', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ tool: 'cursor_click', arguments: { intent: cmd } }),
+      });
+      const txt = await r.text();
+      setStatus('HTTP ' + r.status + ': ' + txt.slice(0, 180), r.ok ? 'ok' : 'error');
+      if (r.ok) await fetchTelemetry();
+    } catch (_) {
+      setStatus('Command request failed.', 'error');
+    } finally {
+      smartBtn.disabled = false;
+      smartBtn.removeAttribute('aria-busy');
+    }
+  };
+  smartBtn.addEventListener('click', runSmartAct);
+  smartEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') runSmartAct(); });
+
+  window.addEventListener('resize', renderActiveView);
+
+  if (prefersReduced) {
+    motionToggle.setAttribute('aria-pressed', 'true');
+    motionToggle.textContent = 'Resume motion';
+  }
+  const initView = new URLSearchParams(window.location.search).get('view') || 'viewport';
+  renderTelemetry();
   renderTools();
+  renderEvents();
+  setView(initView, false);
 })();
 </script>
 </body>
