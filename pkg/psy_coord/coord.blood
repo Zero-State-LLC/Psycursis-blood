@@ -1,3 +1,967 @@
 namespace psy_coord
 
-pub const COORD_READY: bool = false
+pub const COORD_READY: bool = true
+
+/// Central Psycursis 9 coordinator owning cursor pool, leases, security policy,
+/// CDP WebSocket session, domain subsystems, persistent stores, and native backends.
+pub linear struct Coordinator {
+    pub cursors: Vec<psy_types.CursorSlot>,
+    pub leases: Vec<psy_types.CursorLease>,
+    pub enforce_leases: bool,
+    pub conflict_policy: psy_types.ConflictPolicy,
+    pub target: psy_types.TargetWindow,
+    pub tuning: psy_types.SwarmTuning,
+    pub label_prefix: str,
+    pub policy: psy_domain.SecurityPolicy,
+    pub mock_backend: psy_backends.MockBackend,
+    pub cdp_url: Option<str>,
+    pub cdp_mode: str,
+    pub cdp_pool: Option<psy_net.CdpPool>,
+    pub cdp_session: Option<psy_net.CdpSession>,
+    pub event_bus: psy_domain.EventBus,
+    pub blackboard: psy_domain.SwarmBlackboard,
+    pub human_bubble: psy_domain.HumanBubble,
+    pub reflexes: psy_domain.ReflexCompiler,
+    pub sketch: psy_domain.CognitiveSketchBoard,
+    pub heatmap: psy_domain.FrictionHeatmap,
+    pub wormhole: psy_domain.WormholeHub,
+    pub fleet_mesh: psy_net.FleetMesh,
+    pub local_fleet: psy_net.LocalBrowserFleet,
+    pub trace: psy_storage.TraceRecorder,
+    pub memory: psy_storage.SwarmMemory,
+    pub playbooks: psy_storage.PlaybookStore,
+    pub baselines: psy_storage.BaselineStore,
+    pub action_cache: psy_storage.ActionCache,
+    pub vault: psy_storage.SessionVault,
+    pub auth_profiles: psy_storage.AuthProfileStore,
+    pub pawl_watcher: psy_storage.PawlReportWatcher,
+    pub latest_dag_json: str,
+    pub watchers_json: str,
+    pub checkpoints: Map<str, str>,
+    pub paused: bool,
+    pub escalations: Vec<str>,
+    pub state_dir: str,
+    pub tool_calls: u64,
+    pub backend_pref: str,
+    pub visual_profile: psy_types.VisualProfile,
+    pub mpx_backend: psy_backends.LinuxMpxBackend,
+    pub touch_backend: psy_backends.MultiTouchBackend,
+    pub cua_backend: psy_backends.CuaDriverBackend,
+    pub noca_backend: psy_backends.NocaLiteBackend,
+    pub pool_active: bool,
+    pub overlay_injected: bool,
+    priv contexts: Map<str, str>,
+    priv hotfixes: Map<str, str>,
+    priv network_capturing: bool,
+    priv network_capture_pattern: str,
+    priv network_mocks_json: Vec<str>,
+    priv last_dom_elements_json: str,
+    priv last_dom_url: str,
+    priv watchers_list: Vec<str>,
+}
+
+/// Construct a new Coordinator with isolated or default persistent storage.
+pub fn Coordinator.new(
+    backend_pref: str,
+    cdp_url: Option<str>,
+    cdp_mode: str,
+    visual_profile: psy_types.VisualProfile,
+    block_destructive: bool,
+    enable_multitouch: bool,
+    state_dir: str,
+) -> Coordinator needs { std.sys.Fs, std.sys.Env } {
+    let dir = if state_dir.trim().is_empty() {
+        psy_storage.default_state_dir()
+    } else {
+        state_dir.trim()
+    }
+    let clean_mode = if cdp_mode.trim().is_empty() {
+        "hybrid"
+    } else {
+        cdp_mode.trim()
+    }
+    let clean_backend = if backend_pref.trim().is_empty() {
+        "auto"
+    } else {
+        backend_pref.trim()
+    }
+    let policy = psy_domain.SecurityPolicy {
+        block_destructive,
+        redact_secrets: true,
+    }
+    let target = psy_types.TargetWindow {
+        cdp_url: cdp_url.clone(),
+    }
+    let pool_opt: Option<psy_net.CdpPool> = match cdp_url {
+        .Some(u) => {
+            let t = u.trim()
+            if t.is_empty() { .None } else { .Some(psy_net.CdpPool.new(t)) }
+        },
+        .None => .None,
+    }
+    let auth_store = psy_storage.AuthProfileStore.with_iterations(
+        psy_storage.join_path(dir, "auth_profiles"),
+        10_000u32,
+    )
+    Coordinator {
+        cursors: [],
+        leases: [],
+        enforce_leases: false,
+        conflict_policy: .Switched,
+        target,
+        tuning: psy_types.SwarmTuning {},
+        label_prefix: "AI-",
+        policy: policy.clone(),
+        mock_backend: psy_backends.MockBackend.default(),
+        cdp_url: cdp_url.clone(),
+        cdp_mode: clean_mode,
+        cdp_pool: pool_opt,
+        cdp_session: .None,
+        event_bus: psy_domain.EventBus.new(256),
+        blackboard: psy_domain.SwarmBlackboard.new(128),
+        human_bubble: psy_domain.HumanBubble {},
+        reflexes: psy_domain.ReflexCompiler.new(),
+        sketch: psy_domain.CognitiveSketchBoard.new("Swarm Whiteboard"),
+        heatmap: psy_domain.FrictionHeatmap.new(512),
+        wormhole: psy_domain.WormholeHub.new(64),
+        fleet_mesh: psy_net.FleetMesh.new(policy),
+        local_fleet: psy_net.LocalBrowserFleet.new(32, 8),
+        trace: psy_storage.TraceRecorder.new(500),
+        memory: psy_storage.SwarmMemory.open_in_dir(dir),
+        playbooks: psy_storage.PlaybookStore.in_state_dir(dir),
+        baselines: psy_storage.BaselineStore.in_state_dir(dir),
+        action_cache: psy_storage.ActionCache.open_in_dir(dir),
+        vault: psy_storage.SessionVault.in_state_dir(dir),
+        auth_profiles: auth_store,
+        pawl_watcher: psy_storage.PawlReportWatcher.new(dir),
+        latest_dag_json: "{\"waves\":[],\"total_nodes\":0}",
+        watchers_json: "{\"watchers\":[]}",
+        checkpoints: Map.new(),
+        paused: false,
+        escalations: [],
+        state_dir: dir,
+        tool_calls: 0,
+        backend_pref: clean_backend,
+        visual_profile,
+        mpx_backend: psy_backends.LinuxMpxBackend.default(),
+        touch_backend: psy_backends.MultiTouchBackend.new(enable_multitouch),
+        cua_backend: psy_backends.CuaDriverBackend.default(),
+        noca_backend: psy_backends.NocaLiteBackend.default(),
+        pool_active: false,
+        overlay_injected: false,
+        contexts: Map.new(),
+        hotfixes: Map.new(),
+        network_capturing: false,
+        network_capture_pattern: "*",
+        network_mocks_json: [],
+        last_dom_elements_json: "[]",
+        last_dom_url: "",
+        watchers_list: [],
+    }
+}
+
+/// Cleanly consume the linear Coordinator and close any open CDP WebSocket session.
+pub fn Coordinator.close(move c: Coordinator) needs { std.sys.Net, std.sys.Random } {
+    let Coordinator { cdp_session, .. } = move c
+    match move cdp_session {
+        .Some(s) => s.close(),
+        .None => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JSON parsing & encoding helpers
+// ---------------------------------------------------------------------------
+
+pub fn raw_bytes_to_str(bytes: [u8]) -> str {
+    std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { .. } => ""
+    }
+}
+
+pub fn encode_str_array(items: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for i in 0..items.len() {
+        parts.push("\"${psy_domain.escape_json_str(items[i])}\"")
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+pub fn normalize_json_obj(s: str) -> str {
+    let t = s.trim()
+    if t.is_empty() { "{}" } else { t }
+}
+
+pub fn json_field_raw(json: str, key: str) -> Option<str> {
+    let t = normalize_json_obj(json)
+    let bytes = std.bytes.of_str(t)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return .None }
+    if kind != .Object {
+        return .None
+    }
+    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return .None }
+    match fopt {
+        .Some(fc) => {
+            let rb = fc.raw() catch { std.json.Bad { .. } => return .None }
+            .Some(raw_bytes_to_str(rb))
+        },
+        .None => .None,
+    }
+}
+
+pub fn json_str_opt(json: str, key: str) -> Option<str> {
+    let t = normalize_json_obj(json)
+    let bytes = std.bytes.of_str(t)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return .None }
+    if kind != .Object {
+        return .None
+    }
+    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return .None }
+    match fopt {
+        .Some(fc) => {
+            let fk = fc.kind() catch { std.json.Bad { .. } => return .None }
+            if fk == .Null {
+                .None
+            } else if fk == .Str {
+                .Some(fc.as_str() catch { std.json.Bad { .. } => return .None })
+            } else {
+                let rb = fc.raw() catch { std.json.Bad { .. } => return .None }
+                .Some(raw_bytes_to_str(rb))
+            }
+        },
+        .None => .None,
+    }
+}
+
+pub fn json_str(json: str, key: str, fallback: str) -> str {
+    match json_str_opt(json, key) {
+        .Some(s) => s,
+        .None => fallback.clone(),
+    }
+}
+
+pub fn json_i64(json: str, key: str, fallback: i64) -> i64 {
+    let t = normalize_json_obj(json)
+    let bytes = std.bytes.of_str(t)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return fallback }
+    if kind != .Object { return fallback }
+    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return fallback }
+    match fopt {
+        .Some(fc) => {
+            let fk = fc.kind() catch { std.json.Bad { .. } => return fallback }
+            if fk != .Number { return fallback }
+            fc.as_i64() catch {
+                std.json.Bad { .. } => (fc.as_f64() catch { std.json.Bad { .. } => return fallback }).to_i64()
+            }
+        },
+        .None => fallback,
+    }
+}
+
+pub fn json_u64(json: str, key: str, fallback: u64) -> u64 {
+    let t = normalize_json_obj(json)
+    let bytes = std.bytes.of_str(t)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return fallback }
+    if kind != .Object { return fallback }
+    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return fallback }
+    match fopt {
+        .Some(fc) => {
+            let fk = fc.kind() catch { std.json.Bad { .. } => return fallback }
+            if fk != .Number { return fallback }
+            fc.as_u64() catch {
+                std.json.Bad { .. } => {
+                    let fv = fc.as_f64() catch { std.json.Bad { .. } => return fallback }
+                    if fv < 0.0 { 0 } else { fv.to_u64() }
+                }
+            }
+        },
+        .None => fallback,
+    }
+}
+
+pub fn json_f64_opt(json: str, key: str) -> Option<f64> {
+    let t = normalize_json_obj(json)
+    let bytes = std.bytes.of_str(t)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return .None }
+    if kind != .Object { return .None }
+    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return .None }
+    match fopt {
+        .Some(fc) => {
+            let fk = fc.kind() catch { std.json.Bad { .. } => return .None }
+            if fk != .Number { return .None }
+            .Some(fc.as_f64() catch { std.json.Bad { .. } => return .None })
+        },
+        .None => .None,
+    }
+}
+
+pub fn json_f64(json: str, key: str, fallback: f64) -> f64 {
+    match json_f64_opt(json, key) {
+        .Some(v) => v,
+        .None => fallback,
+    }
+}
+
+pub fn json_bool_opt(json: str, key: str) -> Option<bool> {
+    let t = normalize_json_obj(json)
+    let bytes = std.bytes.of_str(t)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return .None }
+    if kind != .Object { return .None }
+    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return .None }
+    match fopt {
+        .Some(fc) => {
+            let fk = fc.kind() catch { std.json.Bad { .. } => return .None }
+            if fk != .Bool { return .None }
+            .Some(fc.as_bool() catch { std.json.Bad { .. } => return .None })
+        },
+        .None => .None,
+    }
+}
+
+pub fn json_bool(json: str, key: str, fallback: bool) -> bool {
+    match json_bool_opt(json, key) {
+        .Some(b) => b,
+        .None => fallback,
+    }
+}
+
+pub fn json_str_array(json: str, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let raw_opt = json_field_raw(json, key)
+    let .Some(raw) = raw_opt else { return out }
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return out }
+    if kind != .Array { return out }
+    while true {
+        let next = cur.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(el) = next else { break }
+        let ek = el.kind() catch { std.json.Bad { .. } => continue }
+        if ek == .Str {
+            let s = el.as_str() catch { std.json.Bad { .. } => continue }
+            out.push(s)
+        } else {
+            let rb = el.raw() catch { std.json.Bad { .. } => continue }
+            out.push(raw_bytes_to_str(rb))
+        }
+    }
+    out
+}
+
+pub fn json_raw_array(json: str, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let raw_opt = json_field_raw(json, key)
+    let .Some(raw) = raw_opt else { return out }
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return out }
+    if kind != .Array { return out }
+    while true {
+        let next = cur.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(el) = next else { break }
+        let rb = el.raw() catch { std.json.Bad { .. } => continue }
+        out.push(raw_bytes_to_str(rb))
+    }
+    out
+}
+
+pub fn parse_region_bounds(raw_json: str) -> Option<psy_types.RegionBounds> {
+    let x_opt = json_f64_opt(raw_json, "x")
+    let y_opt = json_f64_opt(raw_json, "y")
+    let w_opt = json_f64_opt(raw_json, "width")
+    let h_opt = json_f64_opt(raw_json, "height")
+    if x_opt is .Some(x) && y_opt is .Some(y) && w_opt is .Some(w) && h_opt is .Some(h) {
+        .Some(psy_types.RegionBounds.new(x, y, w, h))
+    } else {
+        .None
+    }
+}
+
+pub fn parse_target_override(c: Coordinator, args_json: str) -> psy_types.TargetWindow {
+    match json_field_raw(args_json, "target") {
+        .Some(tjson) => {
+            let pid_opt: Option<i64> = match json_field_raw(tjson, "pid") {
+                .Some(_) => .Some(json_i64(tjson, "pid", 0)),
+                .None => c.target.pid,
+            }
+            let wid_opt: Option<i64> = match json_field_raw(tjson, "window_id") {
+                .Some(_) => .Some(json_i64(tjson, "window_id", 0)),
+                .None => c.target.window_id,
+            }
+            let app_opt: Option<str> = match json_str_opt(tjson, "app") {
+                .Some(a) => .Some(a),
+                .None => c.target.app.clone(),
+            }
+            let cdp_opt: Option<str> = match json_str_opt(tjson, "cdp_url") {
+                .Some(u) => .Some(u),
+                .None => c.target.cdp_url.clone(),
+            }
+            psy_types.TargetWindow { pid: pid_opt, window_id: wid_opt, app: app_opt, cdp_url: cdp_opt }
+        },
+        .None => psy_types.TargetWindow {
+            pid: c.target.pid,
+            window_id: c.target.window_id,
+            app: c.target.app.clone(),
+            cdp_url: c.target.cdp_url.clone(),
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cursor lookup, leases, events, CDP connection, capabilities
+// ---------------------------------------------------------------------------
+
+pub fn find_cursor_idx(c: Coordinator, id_or_label: str) -> Option<u64> {
+    let want = id_or_label.trim()
+    if want.is_empty() {
+        return if c.cursors.len() > 0 { .Some(0) } else { .None }
+    }
+    let want_low = psy_domain.ascii_lower(want)
+    for i in 0..c.cursors.len() {
+        let s = c.cursors[i]
+        if s.cursor_id == want || s.label == want || psy_domain.ascii_lower(s.label) == want_low {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn resolve_cursor(c: Coordinator, id_or_label: str) -> Option<psy_types.CursorSlot> {
+    match find_cursor_idx(c, id_or_label) {
+        .Some(idx) => .Some(c.cursors[idx].clone()),
+        .None => .None,
+    }
+}
+
+pub fn ensure_cursor_slot(mut c: Coordinator, id_or_label: str) -> psy_types.CursorSlot {
+    if resolve_cursor(c, id_or_label) is .Some(slot) {
+        return slot
+    }
+    if c.cursors.is_empty() {
+        let s = psy_types.CursorSlot.new(0, "psycursis", c.label_prefix)
+        c.cursors.push(s.clone())
+        let _ = c.mock_backend.ensure_session(s.clone())
+        return s
+    }
+    c.cursors[0].clone()
+}
+
+pub fn update_cursor_pos(mut c: Coordinator, cursor_id: str, x: f64, y: f64) {
+    if find_cursor_idx(c, cursor_id) is .Some(idx) {
+        let next = c.cursors[idx].clone()
+        next.x = x
+        next.y = y
+        let _ = std.mem.replace(mut c.cursors[idx], next)
+    }
+}
+
+pub fn set_cursor_paused(mut c: Coordinator, cursor_id: str, is_paused: bool) {
+    if find_cursor_idx(c, cursor_id) is .Some(idx) {
+        let next = c.cursors[idx].clone()
+        next.paused = is_paused
+        let _ = std.mem.replace(mut c.cursors[idx], next)
+    }
+}
+
+pub fn emit_event(
+    mut c: Coordinator,
+    kind: str,
+    cursor_id: Option<str>,
+    payload_json: str,
+) needs { std.sys.Clock } {
+    let now_ms = psy_storage.wall_timestamp_ms()
+    let _ = c.event_bus.publish(kind, now_ms, cursor_id.clone(), payload_json)
+    if c.trace.recording {
+        let cid = match cursor_id {
+            .Some(id) => id,
+            .None => "",
+        }
+        let _ = c.trace.record(kind, kind, cid, payload_json, false)
+    }
+}
+
+pub fn prune_expired_leases(mut c: Coordinator) needs { std.sys.Clock } {
+    let now_ms = psy_storage.wall_timestamp_ms()
+    let kept: Vec<psy_types.CursorLease> = []
+    let expired_ids: Vec<str> = []
+    for i in 0..c.leases.len() {
+        let l = c.leases[i]
+        if l.is_expired(now_ms) {
+            expired_ids.push(l.cursor_id.clone())
+        } else {
+            kept.push(l.clone())
+        }
+    }
+    if expired_ids.len() > 0 {
+        c.leases = kept
+        for ei in 0..expired_ids.len() {
+            if find_cursor_idx(c, expired_ids[ei]) is .Some(idx) {
+                let next = c.cursors[idx].clone()
+                next.owner = .None
+                let _ = std.mem.replace(mut c.cursors[idx], next)
+            }
+        }
+    }
+}
+
+pub fn check_lease_access(
+    mut c: Coordinator,
+    cursor_id: str,
+    owner: Option<str>,
+    px_opt: Option<f64>,
+    py_opt: Option<f64>,
+) needs { std.sys.Clock } fails { psy_types.PsyError } {
+    prune_expired_leases(mut c)
+    if !c.enforce_leases {
+        return
+    }
+    for i in 0..c.leases.len() {
+        let l = c.leases[i]
+        if l.cursor_id == cursor_id {
+            let req_owner = match owner {
+                .Some(o) => o.trim(),
+                .None => "",
+            }
+            if req_owner.is_empty() || req_owner != l.owner {
+                fail psy_types.PsyError.lease("cursor '$cursor_id' is leased by '${l.owner}' (got '$req_owner')")
+            }
+            if l.bounds is .Some(b) {
+                if px_opt is .Some(px) && py_opt is .Some(py) {
+                    if !b.contains(px, py) {
+                        fail psy_types.PsyError.permission("coordinates ($px,$py) fall outside lease bounds for cursor '$cursor_id'")
+                    }
+                }
+            }
+            return
+        }
+    }
+}
+
+pub fn put_cdp_session(mut c: Coordinator, move s: psy_net.CdpSession) needs { std.sys.Net, std.sys.Random } {
+    let old = std.mem.replace(mut c.cdp_session, .Some(s))
+    match move old {
+        .Some(prev) => prev.close(),
+        .None => {}
+    }
+}
+
+pub fn ensure_cdp_connected(
+    mut c: Coordinator,
+) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    if c.cdp_session.is_some() {
+        return true
+    }
+    let url = match c.cdp_url {
+        .Some(u) => {
+            let t = u.trim()
+            if t.is_empty() { return false }
+            t
+        },
+        .None => return false,
+    }
+    let pool = match c.cdp_pool {
+        .Some(p) => p.clone(),
+        .None => psy_net.CdpPool.new(url),
+    }
+    let _ = pool.refresh_targets() catch { _ => return false }
+    let chosen_id = ""
+    for i in 0..pool.targets.len() {
+        let t = pool.targets[i]
+        if t.target_type == "page" && !t.ws_url.is_empty() {
+            chosen_id = t.id.clone()
+            break
+        }
+    }
+    if chosen_id.is_empty() && pool.targets.len() > 0 && !pool.targets[0].ws_url.is_empty() {
+        chosen_id = pool.targets[0].id.clone()
+    }
+    if chosen_id.is_empty() {
+        c.cdp_pool = .Some(pool)
+        return false
+    }
+    let sess = pool.connect_target(chosen_id) catch {
+        _ => {
+            c.cdp_pool = .Some(pool)
+            return false
+        }
+    }
+    c.cdp_pool = .Some(pool)
+    put_cdp_session(mut c, move sess)
+    true
+}
+
+pub fn capabilities_now(c: Coordinator) -> psy_types.Capabilities needs { std.sys.Env, std.sys.Fs } {
+    let primary_name = if c.backend_pref == "mock" {
+        "mock"
+    } else if c.backend_pref == "noca_lite" || c.backend_pref == "noca-lite" {
+        "noca_lite"
+    } else if c.backend_pref == "cua_driver" || c.backend_pref == "cua-driver" {
+        "cua_driver"
+    } else {
+        if c.cua_backend.is_available() {
+            "cua_driver"
+        } else if c.noca_backend.is_available() {
+            "noca_lite"
+        } else {
+            "mock"
+        }
+    }
+    let primary_avail = if primary_name == "mock" {
+        true
+    } else if primary_name == "cua_driver" {
+        c.cua_backend.is_available()
+    } else if primary_name == "noca_lite" {
+        c.noca_backend.is_available()
+    } else {
+        true
+    }
+    psy_backends.detect_host_capabilities(
+        primary_name,
+        primary_avail,
+        c.mock_backend.has_parallel_drag() || c.cua_backend.has_parallel_drag(),
+        c.mpx_backend.is_available(),
+        c.touch_backend.is_available(),
+        c.cdp_session.is_some(),
+        c.cdp_mode,
+        c.cdp_url,
+        c.conflict_policy,
+        psy_types.MAX_CURSORS,
+    )
+}
+
+pub fn status_json(mut c: Coordinator) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    prune_expired_leases(mut c)
+    let caps = capabilities_now(c)
+    let c_parts: Vec<str> = []
+    for i in 0..c.cursors.len() {
+        c_parts.push(std.json.encode(c.cursors[i]))
+    }
+    let l_parts: Vec<str> = []
+    for i in 0..c.leases.len() {
+        l_parts.push(std.json.encode(c.leases[i]))
+    }
+    let cdp_str = match c.cdp_url {
+        .Some(u) => "\"${psy_domain.escape_json_str(u)}\"",
+        .None => "null",
+    }
+    "{\"version\":\"${psy_types.VERSION}\",\"pool_active\":${c.pool_active},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(c_parts, ",")}],\"leases\":[${std.text.join(l_parts, ",")}],\"enforce_leases\":${c.enforce_leases},\"conflict_policy\":\"${c.conflict_policy.as_str()}\",\"cdp_url\":$cdp_str,\"cdp_connected\":${c.cdp_session.is_some()},\"cdp_mode\":\"${psy_domain.escape_json_str(c.cdp_mode)}\",\"visual_profile\":\"${c.visual_profile.as_str()}\",\"backend_pref\":\"${psy_domain.escape_json_str(c.backend_pref)}\",\"paused\":${c.paused},\"escalation_count\":${c.escalations.len()},\"tool_calls\":${c.tool_calls},\"capabilities\":${std.json.encode(caps)}}"
+}
+
+pub fn native_status_json() -> str {
+    "{\"engine\":\"pure_blood\",\"abi\":${psy_vision.VISION_ABI},\"loaded\":true,\"lib\":\"in_process_blood\",\"features\":[\"boids_64c\",\"sweep_line\",\"frame_diff_bfs\",\"ssim_dhash\",\"sad_template\",\"optical_flow_intercept\",\"min_jerk_trajectory\",\"rgba_compositor\",\"png_codec\"]}"
+}
+
+pub fn parse_dom_elements_from_json(raw_json: str) -> Vec<psy_domain.DomElement> {
+    let out: Vec<psy_domain.DomElement> = []
+    let bytes = std.bytes.of_str(raw_json)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return out }
+    if kind != .Array { return out }
+    while true {
+        let next = cur.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(el) = next else { break }
+        let ek = el.kind() catch { std.json.Bad { .. } => continue }
+        if ek != .Object { continue }
+        let ref_id = el.str_or("ref", el.str_or("ref_id", "") catch { std.json.Bad { .. } => "" }) catch { std.json.Bad { .. } => "" }
+        let tag = el.str_or("tag", "") catch { std.json.Bad { .. } => "" }
+        let role = el.str_or("role", tag) catch { std.json.Bad { .. } => tag }
+        let label = el.str_or("name", el.str_or("label", "") catch { std.json.Bad { .. } => "" }) catch { std.json.Bad { .. } => "" }
+        let testid = el.str_or("testid", "") catch { std.json.Bad { .. } => "" }
+        let css_path = el.str_or("selector", el.str_or("css_path", "") catch { std.json.Bad { .. } => "" }) catch { std.json.Bad { .. } => "" }
+        let val = el.str_or("value", "") catch { std.json.Bad { .. } => "" }
+        let x = el.f64_or("x", 0.0) catch { std.json.Bad { .. } => 0.0 }
+        let y = el.f64_or("y", 0.0) catch { std.json.Bad { .. } => 0.0 }
+        let w = el.f64_or("width", 0.0) catch { std.json.Bad { .. } => 0.0 }
+        let h = el.f64_or("height", 0.0) catch { std.json.Bad { .. } => 0.0 }
+        out.push(psy_domain.DomElement {
+            ref_id,
+            role,
+            tag,
+            label,
+            value: if val.is_empty() { .None } else { .Some(val) },
+            x,
+            y,
+            width: w,
+            height: h,
+            testid,
+            css_path,
+            in_viewport: x >= 0.0 && y >= 0.0,
+        })
+    }
+    out
+}
+
+pub fn load_png_bytes(
+    mut c: Coordinator,
+    args_json: str,
+    path_key: str,
+    b64_key: str,
+) -> Vec<u8> needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    if json_str_opt(args_json, path_key) is .Some(p) {
+        if !p.trim().is_empty() {
+            match psy_storage.read_bytes_safe(p.trim()) {
+                .Some(b) => return b,
+                .None => fail psy_types.PsyError.not_found("PNG file not found: '$p'"),
+            }
+        }
+    }
+    if json_str_opt(args_json, b64_key) is .Some(b64) {
+        if !b64.trim().is_empty() {
+            return std.enc.base64_decode_vec(std.bytes.of_str(b64.trim()).view_of(), .Standard) catch {
+                std.Malformed { .. } => fail psy_types.PsyError.malformed("invalid base64 image in '$b64_key'")
+            }
+        }
+    }
+    if ensure_cdp_connected(mut c) {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try s.capture_screenshot_png(true)
+                put_cdp_session(mut c, move s)
+                return res?
+            },
+            .None => {},
+        }
+    }
+    fail psy_types.PsyError.invalid("missing image input ('$path_key' or '$b64_key') and no live CDP session connected")
+}
+
+pub fn capture_page_state_snapshot(
+    mut c: Coordinator,
+) -> psy_domain.PageStateSnapshot needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } {
+    if c.cdp_session.is_some() {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try s.get_page_state_for_expect()
+                put_cdp_session(mut c, move s)
+                if res is .Ok(snap) {
+                    return snap
+                }
+            },
+            .None => {},
+        }
+    }
+    let last_vals: Vec<str> = []
+    for i in 0..c.cursors.len() {
+        if c.mock_backend.cursor_state(c.cursors[i].cursor_id) is .Some(st) {
+            if !st.last_text.is_empty() {
+                last_vals.push(st.last_text)
+            }
+        }
+    }
+    let joined = std.text.join(last_vals, "\n")
+    psy_domain.PageStateSnapshot {
+        url: c.last_dom_url.clone(),
+        visible_text: joined.clone(),
+        raw_text: joined.clone(),
+        control_values: last_vals,
+        lines: joined.lines(),
+    }
+}
+
+pub fn evaluate_optional_expect(
+    mut c: Coordinator,
+    args_json: str,
+    before: psy_domain.PageStateSnapshot,
+) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let raw_opt = json_field_raw(args_json, "expect")
+    let .Some(exp_raw) = raw_opt else { return .None }
+    let spec = psy_domain.parse_expect_json(exp_raw)?
+    let after = capture_page_state_snapshot(mut c)
+    let res = psy_domain.evaluate_expect(spec, before, after)
+    .Some(std.json.encode(res))
+}
+
+// ---------------------------------------------------------------------------
+// All 14 MCP resources
+// ---------------------------------------------------------------------------
+
+pub fn read_resource(
+    mut c: Coordinator,
+    uri: str,
+) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { psy_types.PsyError } {
+    let u = uri.trim()
+    if u == "psycursis://status" {
+        return status_json(mut c)
+    }
+    if u == "psycursis://capabilities" {
+        return std.json.encode(capabilities_now(c))
+    }
+    if u == "psycursis://tuning" {
+        return std.json.encode(c.tuning)
+    }
+    if u == "psycursis://trace/latest" {
+        let sum = c.trace.summary()
+        let recent: Vec<str> = []
+        let start = if c.trace.events.len() > 20 { c.trace.events.len() - 20 } else { 0 }
+        for i in start..c.trace.events.len() {
+            recent.push(std.json.encode(c.trace.events[i]))
+        }
+        return "{\"recording\":${c.trace.recording},\"summary\":${std.json.encode(sum)},\"recent\":[${std.text.join(recent, ",")}]}"
+    }
+    if u == "psycursis://blackboard" {
+        let keys = c.blackboard.keys()
+        let parts: Vec<str> = []
+        for i in 0..keys.len() {
+            if c.blackboard.get(keys[i]) is .Some(entry) {
+                parts.push(std.json.encode(entry))
+            }
+        }
+        return "{\"revision\":${c.blackboard.revision},\"count\":${parts.len()},\"entries\":[${std.text.join(parts, ",")}]}"
+    }
+    if u == "psycursis://reflexes" {
+        let names = c.reflexes.list_names()
+        let parts: Vec<str> = []
+        for i in 0..names.len() {
+            if c.reflexes.get(names[i]) is .Some(r) {
+                parts.push(std.json.encode(r))
+            }
+        }
+        return "{\"count\":${parts.len()},\"reflexes\":[${std.text.join(parts, ",")}]}"
+    }
+    if u == "psycursis://mesh" {
+        return "{\"nodes\":${c.fleet_mesh.list_public_json()},\"local_fleet\":${c.local_fleet.status_json()}}"
+    }
+    if u == "psycursis://sketch" {
+        let nparts: Vec<str> = []
+        for i in 0..c.sketch.nodes.len() { nparts.push(std.json.encode(c.sketch.nodes[i])) }
+        let eparts: Vec<str> = []
+        for i in 0..c.sketch.edges.len() { eparts.push(std.json.encode(c.sketch.edges[i])) }
+        let noteparts: Vec<str> = []
+        for i in 0..c.sketch.notes.len() { noteparts.push(std.json.encode(c.sketch.notes[i])) }
+        return "{\"title\":\"${psy_domain.escape_json_str(c.sketch.title)}\",\"rev\":${c.sketch.rev},\"nodes\":[${std.text.join(nparts, ",")}],\"edges\":[${std.text.join(eparts, ",")}],\"notes\":[${std.text.join(noteparts, ",")}]}"
+    }
+    if u == "psycursis://playbooks" {
+        let list = c.playbooks.list()
+        let parts: Vec<str> = []
+        for i in 0..list.len() { parts.push(std.json.encode(list[i])) }
+        return "{\"count\":${parts.len()},\"playbooks\":[${std.text.join(parts, ",")}]}"
+    }
+    if u == "psycursis://heatmap" {
+        let buckets = c.heatmap.snapshot(64)
+        let parts: Vec<str> = []
+        for i in 0..buckets.len() { parts.push(std.json.encode(buckets[i])) }
+        return "{\"point_count\":${c.heatmap.points.len()},\"buckets\":[${std.text.join(parts, ",")}]}"
+    }
+    if u == "psycursis://native" {
+        return native_status_json()
+    }
+    if u == "psycursis://memory" {
+        let list = c.memory.list(.None)
+        let parts: Vec<str> = []
+        for i in 0..list.len() { parts.push(std.json.encode(list[i])) }
+        return "{\"count\":${parts.len()},\"entries\":[${std.text.join(parts, ",")}]}"
+    }
+    if u == "psycursis://dag" {
+        return c.latest_dag_json.clone()
+    }
+    if u == "psycursis://watchers" {
+        return c.watchers_json.clone()
+    }
+    fail psy_types.PsyError.not_found("unknown resource URI: $uri")
+}
+
+// ---------------------------------------------------------------------------
+// Unified dispatcher for ALL 75 MCP tools
+// ---------------------------------------------------------------------------
+
+pub fn dispatch_tool(
+    mut c: Coordinator,
+    name: str,
+    args_json: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    c.tool_calls = c.tool_calls + 1
+    let args = normalize_json_obj(args_json)
+
+    // Pool & cursor actions (15 tools)
+    if name == "pool_init" { return tool_pool_init(mut c, args)? }
+    if name == "pool_status" { return tool_pool_status(mut c) }
+    if name == "pool_capabilities" { return tool_pool_capabilities(c, args) }
+    if name == "pool_close" { return tool_pool_close(mut c) }
+    if name == "cursor_move" { return tool_cursor_move(mut c, args)? }
+    if name == "cursor_click" { return tool_cursor_click(mut c, args)? }
+    if name == "cursor_drag" { return tool_cursor_drag(mut c, args)? }
+    if name == "cursor_scroll" { return tool_cursor_scroll(mut c, args)? }
+    if name == "cursor_type" { return tool_cursor_type(mut c, args)? }
+    if name == "cursor_batch" { return tool_cursor_batch(mut c, args)? }
+    if name == "cursor_parallel_drag" { return tool_cursor_parallel_drag(mut c, args)? }
+    if name == "window_state" { return tool_window_state(mut c, args)? }
+    if name == "cursor_lease" { return tool_cursor_lease(mut c, args)? }
+    if name == "cursor_release" { return tool_cursor_release(mut c, args) }
+    if name == "cursor_trajectory_plan" { return tool_cursor_trajectory_plan(mut c, args)? }
+
+    // CDP browser tools (26 tools)
+    if name == "cdp_list_tabs" { return tool_cdp_list_tabs(mut c, args)? }
+    if name == "cdp_new_tab" { return tool_cdp_new_tab(mut c, args)? }
+    if name == "cdp_close_tab" { return tool_cdp_close_tab(mut c, args)? }
+    if name == "cdp_attach_tabs" { return tool_cdp_attach_tabs(mut c, args)? }
+    if name == "cdp_navigate" { return tool_cdp_navigate(mut c, args)? }
+    if name == "cdp_snapshot" { return tool_cdp_snapshot(mut c, args)? }
+    if name == "cdp_press_key" { return tool_cdp_press_key(mut c, args)? }
+    if name == "cdp_select_option" { return tool_cdp_select_option(mut c, args)? }
+    if name == "cdp_wait_for" { return tool_cdp_wait_for(mut c, args)? }
+    if name == "cdp_extract" { return tool_cdp_extract(mut c, args)? }
+    if name == "cdp_screenshot" { return tool_cdp_screenshot(mut c, args)? }
+    if name == "fill_form_parallel" { return tool_fill_form_parallel(mut c, args)? }
+    if name == "cdp_context_manage" { return tool_cdp_context_manage(mut c, args)? }
+    if name == "cdp_session_vault" { return tool_cdp_session_vault(mut c, args)? }
+    if name == "cdp_upload_files" { return tool_cdp_upload_files(mut c, args)? }
+    if name == "cdp_wait_download" { return tool_cdp_wait_download(mut c, args)? }
+    if name == "cdp_network_capture" { return tool_cdp_network_capture(mut c, args) }
+    if name == "cdp_network_mock" { return tool_cdp_network_mock(mut c, args)? }
+    if name == "cdp_network_fault" { return tool_cdp_network_fault(mut c, args)? }
+    if name == "cdp_locate_healed" { return tool_cdp_locate_healed(mut c, args)? }
+    if name == "cdp_state_checkpoint" { return tool_cdp_state_checkpoint(mut c, args)? }
+    if name == "cdp_hotfix_preview" { return tool_cdp_hotfix_preview(mut c, args)? }
+    if name == "cdp_a11y_audit" { return tool_cdp_a11y_audit(mut c, args)? }
+    if name == "cdp_layout_audit" { return tool_cdp_layout_audit(mut c, args)? }
+    if name == "cdp_perf_audit" { return tool_cdp_perf_audit(mut c, args)? }
+    if name == "cdp_windows" { return tool_cdp_windows(mut c, args)? }
+
+    // Swarm, QA, vision, fleet, memory & native tools (34 tools)
+    if name == "host_bridge_status" { return tool_host_bridge_status(args) }
+    if name == "swarm_step" { return tool_swarm_step(mut c, args)? }
+    if name == "swarm_run" { return tool_swarm_run(mut c, args)? }
+    if name == "tuning_set" { return tool_tuning_set(mut c, args)? }
+    if name == "course_benchmark" { return tool_course_benchmark(mut c, args)? }
+    if name == "policy_set" { return tool_policy_set(mut c, args) }
+    if name == "swarm_resume" { return tool_swarm_resume(mut c, args)? }
+    if name == "trace_control" { return tool_trace_control(mut c, args)? }
+    if name == "swarm_fork" { return tool_swarm_fork(mut c, args)? }
+    if name == "swarm_relay" { return tool_swarm_relay(mut c, args)? }
+    if name == "qa_race_test" { return tool_qa_race_test(mut c, args)? }
+    if name == "qa_chaos_swarm" { return tool_qa_chaos_swarm(mut c, args)? }
+    if name == "coop_set_human_bubble" { return tool_coop_set_human_bubble(mut c, args) }
+    if name == "reflex_manage" { return tool_reflex_manage(mut c, args)? }
+    if name == "swarm_command" { return tool_swarm_command(mut c, args)? }
+    if name == "portal_teleport" { return tool_portal_teleport(mut c, args)? }
+    if name == "ghost_compare" { return tool_ghost_compare(c, args)? }
+    if name == "mesh_dispatch" { return tool_mesh_dispatch(mut c, args)? }
+    if name == "fleet_manage" { return tool_fleet_manage(mut c, args)? }
+    if name == "blackboard_sketch" { return tool_blackboard_sketch(mut c, args) }
+    if name == "swarm_matrix" { return tool_swarm_matrix(mut c, args)? }
+    if name == "playbook_manage" { return tool_playbook_manage(mut c, args)? }
+    if name == "mission_control_status" { return tool_mission_control_status(mut c) }
+    if name == "native_engine_status" { return tool_native_engine_status(args) }
+    if name == "swarm_physics_plan" { return tool_swarm_physics_plan(mut c, args)? }
+    if name == "vision_diff_hotspots" { return tool_vision_diff_hotspots(mut c, args)? }
+    if name == "vision_locate_template" { return tool_vision_locate_template(mut c, args)? }
+    if name == "vision_predict_intercept" { return tool_vision_predict_intercept(mut c, args)? }
+    if name == "vision_ssim_diff" { return tool_vision_ssim_diff(mut c, args)? }
+    if name == "vision_watch" { return tool_vision_watch(mut c, args)? }
+    if name == "swarm_plan_dag" { return tool_swarm_plan_dag(mut c, args)? }
+    if name == "memory_manage" { return tool_memory_manage(mut c, args)? }
+    if name == "overlay_render_frame" { return tool_overlay_render_frame(c, args) }
+    if name == "trace_compile_playbook" { return tool_trace_compile_playbook(mut c, args)? }
+
+    fail psy_types.PsyError.not_found("unknown tool: $name")
+}

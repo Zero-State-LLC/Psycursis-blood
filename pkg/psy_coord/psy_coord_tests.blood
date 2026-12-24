@@ -1,0 +1,209 @@
+namespace psy_coord
+
+priv fn is_valid_json_nonempty(s: str) -> bool {
+    let t = s.trim()
+    if t.is_empty() { return false }
+    let bytes = std.bytes.of_str(t)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let k = cur.kind() catch { std.json.Bad { .. } => return false }
+    k == .Object || k == .Array
+}
+
+test "COORD_READY and all 75 tools dispatch without unknown tool error" {
+    assert COORD_READY
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_all75_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let tools: Vec<str> = [
+                "pool_init", "pool_status", "pool_capabilities", "pool_close",
+                "cursor_move", "cursor_click", "cursor_drag", "cursor_scroll",
+                "cursor_type", "cursor_batch", "cursor_parallel_drag", "window_state",
+                "cdp_snapshot", "cdp_list_tabs", "cdp_attach_tabs", "fill_form_parallel",
+                "cursor_lease", "cursor_release", "qa_race_test", "host_bridge_status",
+                "swarm_step", "swarm_run", "cdp_navigate", "cdp_new_tab",
+                "cdp_close_tab", "cdp_press_key", "cdp_select_option", "cdp_wait_for",
+                "cdp_extract", "cdp_screenshot", "tuning_set", "course_benchmark",
+                "policy_set", "swarm_resume", "trace_control", "swarm_fork",
+                "swarm_relay", "qa_chaos_swarm", "cdp_layout_audit", "coop_set_human_bubble",
+                "reflex_manage", "swarm_command", "portal_teleport", "ghost_compare",
+                "mesh_dispatch", "cdp_windows", "fleet_manage", "blackboard_sketch",
+                "cdp_network_fault", "cdp_state_checkpoint", "swarm_matrix", "cdp_hotfix_preview",
+                "cdp_a11y_audit", "playbook_manage", "mission_control_status", "native_engine_status",
+                "swarm_physics_plan", "vision_diff_hotspots", "vision_locate_template", "vision_predict_intercept",
+                "swarm_plan_dag", "memory_manage", "overlay_render_frame", "cdp_context_manage",
+                "cdp_session_vault", "cdp_upload_files", "cdp_wait_download", "cdp_network_capture",
+                "cdp_network_mock", "cdp_locate_healed", "trace_compile_playbook", "vision_ssim_diff",
+                "vision_watch", "cursor_trajectory_plan", "cdp_perf_audit",
+            ]
+            assert tools.len() == 75
+            for i in 0..tools.len() {
+                let name = tools[i]
+                let res = try dispatch_tool(mut c, name, "{}")
+                if res is .Err(e) {
+                    assert !e.message.contains("unknown tool")
+                }
+            }
+            // Verify unknown tool actually fails with NotFound
+            let bad = try dispatch_tool(mut c, "does_not_exist_xyz", "{}")
+            match bad {
+                .Ok(_) => assert false,
+                .Err(e) => assert e.kind == .NotFound && e.message.contains("unknown tool"),
+            }
+            c.close()
+        }?
+    }
+}
+
+test "all 14 resource URIs return valid non-empty JSON" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_res14_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let uris: Vec<str> = [
+                "psycursis://status",
+                "psycursis://capabilities",
+                "psycursis://tuning",
+                "psycursis://trace/latest",
+                "psycursis://blackboard",
+                "psycursis://reflexes",
+                "psycursis://mesh",
+                "psycursis://sketch",
+                "psycursis://playbooks",
+                "psycursis://heatmap",
+                "psycursis://native",
+                "psycursis://memory",
+                "psycursis://dag",
+                "psycursis://watchers",
+            ]
+            assert uris.len() == 14
+            let res = try {
+                for i in 0..uris.len() {
+                    let body = read_resource(mut c, uris[i])?
+                    assert is_valid_json_nonempty(body)
+                }
+            }
+            c.close()
+            res?
+        }?
+    }
+}
+
+test "pool lifecycle and lease enforcement deny wrong owner and allow right owner" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_lease_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let init = dispatch_tool(mut c, "pool_init", r#"{"count":3,"enforce_leases":true}"#)?
+                assert init.contains("\"cursor_count\":3")
+                assert init.contains("\"enforce_leases\":true")
+
+                let lease = dispatch_tool(mut c, "cursor_lease", r#"{"owner":"agent_a","cursor_id":"c1","bounds":{"x":0,"y":0,"width":200,"height":200}}"#)?
+                assert lease.contains("\"owner\":\"agent_a\"")
+
+                // Wrong owner must fail with LeaseConflict
+                let denied = try dispatch_tool(mut c, "cursor_click", r#"{"cursor_id":"c1","owner":"agent_b","x":50,"y":50}"#)
+                match denied {
+                    .Ok(_) => assert false,
+                    .Err(e) => assert e.kind == .LeaseConflict,
+                }
+
+                // Outside bounds must fail with PermissionDenied
+                let oob = try dispatch_tool(mut c, "cursor_click", r#"{"cursor_id":"c1","owner":"agent_a","x":400,"y":50}"#)
+                match oob {
+                    .Ok(_) => assert false,
+                    .Err(e) => assert e.kind == .PermissionDenied,
+                }
+
+                // Right owner inside bounds succeeds
+                let allowed = dispatch_tool(mut c, "cursor_click", r#"{"cursor_id":"c1","owner":"agent_a","x":50,"y":50}"#)?
+                assert allowed.contains("\"ok\":true")
+
+                // Release lease and close pool
+                let rel = dispatch_tool(mut c, "cursor_release", r#"{"cursor_id":"c1","owner":"agent_a"}"#)?
+                assert rel.contains("\"released_count\":1")
+                let closed = dispatch_tool(mut c, "pool_close", "{}")?
+                assert closed.contains("\"closed_cursors\":3")
+            }
+            c.close()
+            r?
+        }?
+    }
+}
+
+test "policy_set enforces block_destructive and allowed_hosts" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_policy_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let _ = dispatch_tool(mut c, "pool_init", r#"{"count":2}"#)?
+                let _ = dispatch_tool(mut c, "policy_set", r#"{"block_destructive":true,"allowed_hosts":["example.com","127.0.0.1"]}"#)?
+
+                let blocked_click = try dispatch_tool(mut c, "cursor_click", r#"{"cursor_id":"c1","intent":"Delete Account"}"#)
+                match blocked_click {
+                    .Ok(_) => assert false,
+                    .Err(e) => assert e.kind == .PolicyBlocked,
+                }
+
+                let blocked_nav = try dispatch_tool(mut c, "cdp_navigate", r#"{"url":"https://evil.invalid/steal"}"#)
+                match blocked_nav {
+                    .Ok(_) => assert false,
+                    .Err(e) => assert e.kind == .PolicyBlocked,
+                }
+
+                let ok_nav = dispatch_tool(mut c, "cdp_navigate", r#"{"url":"https://example.com/ok"}"#)?
+                assert ok_nav.contains("\"ok\":true")
+            }
+            c.close()
+            r?
+        }?
+    }
+}
+
+test "swarm_plan_dag computes topological waves and rejects cycles" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_dag_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let plan = dispatch_tool(mut c, "swarm_plan_dag", r#"{"title":"Pipeline","sketch":true,"nodes":[{"id":"a","label":"Fetch"},{"id":"b","label":"Parse","depends_on":["a"]},{"id":"c","label":"Audit","depends_on":["a"]},{"id":"d","label":"Report","depends_on":["b","c"]}]}"#)?
+                assert plan.contains("\"total_nodes\":4")
+                let sketch = read_resource(mut c, "psycursis://sketch")?
+                assert sketch.contains("\"Pipeline\"")
+
+                let cyc = try dispatch_tool(mut c, "swarm_plan_dag", r#"{"nodes":[{"id":"x","depends_on":["y"]},{"id":"y","depends_on":["x"]}]}"#)
+                match cyc {
+                    .Ok(_) => assert false,
+                    .Err(e) => assert e.kind == .CycleDetected,
+                }
+            }
+            c.close()
+            r?
+        }?
+    }
+}
+
+test "trajectory, boids physics, native status, and overlay frame" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_vis_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let _ = dispatch_tool(mut c, "pool_init", r#"{"count":4}"#)?
+                let _ = dispatch_tool(mut c, "coop_set_human_bubble", r#"{"x":100,"y":100,"radius":60,"active":true}"#)?
+
+                let traj = dispatch_tool(mut c, "cursor_trajectory_plan", r#"{"cursor_id":"c1","x":240,"y":180,"steps":12,"avoid_human_bubble":true,"apply":true}"#)?
+                assert traj.contains("\"point_count\":12")
+                assert traj.contains("\"applied\":true")
+
+                let phys = dispatch_tool(mut c, "swarm_physics_plan", r#"{"targets":[{"cursor_id":"c1","x":120,"y":120},{"cursor_id":"c2","x":125,"y":120}],"steps":3,"apply":true}"#)?
+                assert phys.contains("\"count\":2")
+
+                let nat = dispatch_tool(mut c, "native_engine_status", r#"{"run_bench":true,"cursors":8,"frames":5}"#)?
+                assert nat.contains("\"engine\":\"pure_blood\"")
+                assert nat.contains("\"boids_us\"")
+
+                let ov = dispatch_tool(mut c, "overlay_render_frame", r#"{"width":80,"height":48,"include_png_b64":true}"#)?
+                assert ov.contains("\"png_b64\"")
+            }
+            c.close()
+            r?
+        }?
+    }
+}

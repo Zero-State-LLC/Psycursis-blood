@@ -1,0 +1,782 @@
+namespace psy_coord
+
+pub fn tool_pool_init(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let raw_count = json_u64(args, "count", 5)
+    let count = if raw_count < psy_types.MIN_CURSORS {
+        psy_types.MIN_CURSORS
+    } else if raw_count > psy_types.MAX_CURSORS {
+        psy_types.MAX_CURSORS
+    } else {
+        raw_count
+    }
+    if json_str_opt(args, "conflict_policy") is .Some(cp_str) {
+        c.conflict_policy = psy_types.ConflictPolicy.parse(cp_str)?
+    }
+    if json_bool_opt(args, "enforce_leases") is .Some(el) {
+        c.enforce_leases = el
+    }
+    if json_str_opt(args, "label_prefix") is .Some(lp) {
+        if !lp.is_empty() {
+            c.label_prefix = lp
+        }
+    }
+    if json_str_opt(args, "cdp_mode") is .Some(cm) {
+        if !cm.trim().is_empty() {
+            c.cdp_mode = cm.trim()
+        }
+    }
+    if json_bool_opt(args, "enable_multitouch") is .Some(mt) {
+        c.touch_backend.enabled = mt
+    }
+    if json_field_raw(args, "allowed_hosts") is .Some(_) {
+        c.policy.allowed_hosts = json_str_array(args, "allowed_hosts")
+    }
+    if json_str_opt(args, "cdp_url") is .Some(u) {
+        let trimmed = u.trim()
+        if !trimmed.is_empty() {
+            c.cdp_url = .Some(trimmed.clone())
+            c.target.cdp_url = .Some(trimmed.clone())
+            c.cdp_pool = .Some(psy_net.CdpPool.new(trimmed))
+        }
+    }
+    c.target = parse_target_override(c, args)
+
+    c.cursors = []
+    c.leases = []
+    c.mock_backend.reset()
+    for i in 0..count {
+        let slot = psy_types.CursorSlot.new(i, "psycursis", c.label_prefix)
+        let _ = c.mock_backend.ensure_session(slot.clone())
+        c.cursors.push(slot)
+    }
+
+    // Apply optional panes map { "c1": "left", ... }
+    if json_field_raw(args, "panes") is .Some(panes_raw) {
+        let bytes = std.bytes.of_str(panes_raw)
+        let cur = std.json.Cursor.new(bytes.view_of())
+        let pk = cur.kind() catch { std.json.Bad { .. } => .Null }
+        if pk == .Object {
+            while true {
+                let nf = cur.next_field() catch { std.json.Bad { .. } => break }
+                let .Some(field) = nf else { break }
+                let key = field.key_str() catch { std.json.Bad { .. } => "" }
+                let val = field.value.as_str() catch { std.json.Bad { .. } => "" }
+                if find_cursor_idx(c, key) is .Some(idx) {
+                    let next = c.cursors[idx].clone()
+                    next.pane = .Some(val)
+                    let _ = std.mem.replace(mut c.cursors[idx], next)
+                }
+            }
+        }
+    }
+
+    if c.cdp_url.is_some() {
+        let _ = ensure_cdp_connected(mut c)
+    }
+    c.pool_active = true
+    emit_event(mut c, "pool_init", .None, "{\"count\":$count,\"enforce_leases\":${c.enforce_leases}}")
+    status_json(mut c)
+}
+
+pub fn tool_pool_status(mut c: Coordinator) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    status_json(mut c)
+}
+
+pub fn tool_pool_capabilities(c: Coordinator, args: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let _ = parse_target_override(c, args)
+    std.json.encode(capabilities_now(c))
+}
+
+pub fn tool_pool_close(mut c: Coordinator) -> str needs { std.sys.Net, std.sys.Random, std.sys.Clock } {
+    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+    match move sess_opt {
+        .Some(s) => s.close(),
+        .None => {}
+    }
+    let closed_cursors = c.cursors.len()
+    let closed_leases = c.leases.len()
+    c.cursors = []
+    c.leases = []
+    c.pool_active = false
+    c.overlay_injected = false
+    c.paused = false
+    c.escalations = []
+    c.mock_backend.reset()
+    let _ = c.mpx_backend.build_cleanup_commands()
+    emit_event(mut c, "pool_close", .None, "{\"closed_cursors\":$closed_cursors,\"closed_leases\":$closed_leases}")
+    "{\"ok\":true,\"closed_cursors\":$closed_cursors,\"closed_leases\":$closed_leases}"
+}
+
+pub fn tool_cursor_move(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let cid = json_str(args, "cursor_id", "c1")
+    let slot = ensure_cursor_slot(mut c, cid)
+    let x = json_f64(args, "x", 0.0)
+    let y = json_f64(args, "y", 0.0)
+    let owner = json_str_opt(args, "owner")
+    check_lease_access(mut c, slot.cursor_id, owner, .Some(x), .Some(y))?
+    let target = parse_target_override(c, args)
+
+    let mode = "mock"
+    let warn_opt: Option<str> = .None
+    if c.cdp_session.is_some() {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try s.move_xy(x, y)
+                put_cdp_session(mut c, move s)
+                match res {
+                    .Ok(_) => { mode = "cdp" },
+                    .Err(e) => { warn_opt = .Some(e.message) },
+                }
+            },
+            .None => {},
+        }
+    }
+    let mr = c.mock_backend.move_cursor(slot.clone(), target, x, y, mode)
+    update_cursor_pos(mut c, slot.cursor_id, x, y)
+    emit_event(mut c, "cursor_move", .Some(slot.cursor_id.clone()), "{\"x\":$x,\"y\":$y,\"mode\":\"$mode\"}")
+    let w_json = match warn_opt {
+        .Some(w) => "\"${psy_domain.escape_json_str(w)}\"",
+        .None => "null",
+    }
+    "{\"ok\":${mr.ok},\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"x\":$x,\"y\":$y,\"mode\":\"$mode\",\"warning\":$w_json}"
+}
+
+pub fn tool_cursor_click(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let cid = json_str(args, "cursor_id", "c1")
+    let slot = ensure_cursor_slot(mut c, cid)
+    let owner = json_str_opt(args, "owner")
+    let x_opt = json_f64_opt(args, "x")
+    let y_opt = json_f64_opt(args, "y")
+    let ref_opt = json_str_opt(args, "ref")
+    let sel_opt = json_str_opt(args, "selector")
+    let tok_opt = json_str_opt(args, "element_token")
+    let intent_opt = json_str_opt(args, "intent")
+    let button = json_str(args, "button", "left")
+    let raw_clicks = json_u64(args, "clicks", 1)
+    let clicks = if raw_clicks == 0 { 1 } else if raw_clicks > 10 { 10 } else { raw_clicks }
+    let verify_visual = json_bool(args, "verify_visual", false)
+    let allow_destr = json_bool(args, "allow_destructive", false)
+
+    // Policy check on explicit label/selector/ref/intent/element_token
+    if tok_opt is .Some(t) {
+        psy_domain.enforce_destructive_policy(t, c.policy, allow_destr)?
+    }
+    if sel_opt is .Some(s) {
+        psy_domain.enforce_destructive_policy(s, c.policy, allow_destr)?
+    }
+    if ref_opt is .Some(r) {
+        psy_domain.enforce_destructive_policy(r, c.policy, allow_destr)?
+    }
+    if intent_opt is .Some(it) {
+        psy_domain.enforce_destructive_policy(it, c.policy, allow_destr)?
+    }
+    check_lease_access(mut c, slot.cursor_id, owner, x_opt, y_opt)?
+
+    let target = parse_target_override(c, args)
+    let before_snap = if json_field_raw(args, "expect").is_some() {
+        capture_page_state_snapshot(mut c)
+    } else {
+        psy_domain.PageStateSnapshot {}
+    }
+
+    // Optional intent resolution via psy_domain.score_smart_act_candidates
+    let resolved_ref = ref_opt.clone()
+    let resolved_x = x_opt
+    let resolved_y = y_opt
+    let smart_json = "null"
+    if intent_opt is .Some(intent_str) {
+        let dom_raw = c.last_dom_elements_json.clone()
+        if c.cdp_session.is_some() {
+            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+            match move sess_opt {
+                .Some(s_val) => {
+                let s = move s_val
+                    let d_res = try s.snapshot_dom(true, 120)
+                    put_cdp_session(mut c, move s)
+                    if d_res is .Ok(djson) {
+                        dom_raw = djson.clone()
+                        c.last_dom_elements_json = djson
+                    }
+                },
+                .None => {},
+            }
+        }
+        let dom_els = parse_dom_elements_from_json(dom_raw)
+        let cands: Vec<psy_domain.IntentCandidate> = []
+        for i in 0..dom_els.len() {
+            let de = dom_els[i]
+            cands.push(psy_domain.IntentCandidate {
+                ref_id: de.ref_id.clone(),
+                role: de.role.clone(),
+                tag: de.tag.clone(),
+                label: de.label.clone(),
+                testid: de.testid.clone(),
+                css_path: de.css_path.clone(),
+                x: de.x,
+                y: de.y,
+            })
+        }
+        let ranked = psy_domain.score_smart_act_candidates(intent_str, cands.view_of(), 3)
+        if ranked.len() > 0 {
+            let top = ranked[0].clone()
+            if top.destructive {
+                psy_domain.enforce_destructive_policy(top.label, c.policy, allow_destr)?
+            }
+            if resolved_ref.is_none() && !top.ref_id.is_empty() {
+                resolved_ref = .Some(top.ref_id.clone())
+            }
+            if resolved_x.is_none() { resolved_x = .Some(top.x) }
+            if resolved_y.is_none() { resolved_y = .Some(top.y) }
+            smart_json = std.json.encode(top)
+        }
+    }
+
+    // Optional clean pre-click screenshot for SSIM visual critic
+    let before_png: Option<Vec<u8>> = if verify_visual && c.cdp_session.is_some() {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let r = try s.capture_screenshot_png(true)
+                put_cdp_session(mut c, move s)
+                match r { .Ok(b) => .Some(b), .Err(_) => .None }
+            },
+            .None => .None,
+        }
+    } else { .None }
+
+    let click_target: Option<str> = match resolved_ref {
+        .Some(r) => Option.Some(r),
+        .None => sel_opt.clone(),
+    }
+
+    let mode = "mock"
+    if c.cdp_session.is_some() {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let cdp_res = try {
+                    if click_target is .Some(tgt) {
+                        s.click_selector_or_ref(tgt)?
+                        "cdp_ref"
+                    } else if resolved_x is .Some(xv) && resolved_y is .Some(yv) {
+                        s.click_xy(xv, yv, button, clicks)?
+                        "cdp_xy"
+                    } else {
+                        "cdp_skipped"
+                    }
+                }
+                put_cdp_session(mut c, move s)
+                match cdp_res {
+                    .Ok(m) => { mode = m },
+                    .Err(e) => fail e,
+                }
+            },
+            .None => {},
+        }
+    }
+
+    let mr = c.mock_backend.click(slot.clone(), target, resolved_x, resolved_y, button, clicks, tok_opt, mode)
+    let hx = resolved_x ?? slot.x
+    let hy = resolved_y ?? slot.y
+    update_cursor_pos(mut c, slot.cursor_id, hx, hy)
+    c.heatmap.record(hx, hy, 1.0, "click", .Some(slot.cursor_id.clone()))
+
+    let ssim_json = "null"
+    if before_png is .Some(b_bytes) && c.cdp_session.is_some() {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let r = try s.capture_screenshot_png(true)
+                put_cdp_session(mut c, move s)
+                if r is .Ok(a_bytes) {
+                    let ia = try psy_vision.decode_png_to_rgb(b_bytes.view_of())
+                    let ib = try psy_vision.decode_png_to_rgb(a_bytes.view_of())
+                    if ia is .Ok(img_a) && ib is .Ok(img_b) {
+                        let sr = psy_vision.ssim_dhash(img_a, img_b, 12)
+                        ssim_json = "{\"ssim\":${sr.ssim},\"dhash_distance\":${sr.dhash_distance}}"
+                    }
+                }
+            },
+            .None => {},
+        }
+    }
+
+    let expect_json = match evaluate_optional_expect(mut c, args, before_snap)? {
+        .Some(ej) => ej,
+        .None => "null",
+    }
+    emit_event(mut c, "cursor_click", .Some(slot.cursor_id.clone()), "{\"x\":$hx,\"y\":$hy,\"button\":\"${psy_domain.escape_json_str(button)}\",\"clicks\":$clicks,\"mode\":\"$mode\"}")
+    "{\"ok\":${mr.ok},\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"x\":$hx,\"y\":$hy,\"button\":\"${psy_domain.escape_json_str(button)}\",\"clicks\":$clicks,\"mode\":\"$mode\",\"smart_match\":$smart_json,\"visual_diff\":$ssim_json,\"check\":$expect_json}"
+}
+
+pub fn tool_cursor_drag(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let cid = json_str(args, "cursor_id", "c1")
+    let slot = ensure_cursor_slot(mut c, cid)
+    let from_x = json_f64(args, "from_x", 0.0)
+    let from_y = json_f64(args, "from_y", 0.0)
+    let to_x = json_f64(args, "to_x", 0.0)
+    let to_y = json_f64(args, "to_y", 0.0)
+    let steps = json_u64(args, "steps", c.tuning.drag_steps)
+    let duration_ms = json_u64(args, "duration_ms", c.tuning.drag_duration_ms)
+    let button = json_str(args, "button", "left")
+    let owner = json_str_opt(args, "owner")
+    check_lease_access(mut c, slot.cursor_id, owner, .Some(from_x), .Some(from_y))?
+    check_lease_access(mut c, slot.cursor_id, owner, .Some(to_x), .Some(to_y))?
+
+    let target = parse_target_override(c, args)
+    let spec = psy_types.DragSpec { cursor_id: slot.cursor_id.clone(), from_x, from_y, to_x, to_y, steps, duration_ms, button: button.clone() }
+    let mode = "mock"
+    if c.cdp_session.is_some() {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try s.drag_xy(from_x, from_y, to_x, to_y, steps, button)
+                put_cdp_session(mut c, move s)
+                match res { .Ok(_) => { mode = "cdp" }, .Err(e) => fail e }
+            },
+            .None => {},
+        }
+    }
+    let mr = c.mock_backend.drag(slot.clone(), target, spec, mode)
+    update_cursor_pos(mut c, slot.cursor_id, to_x, to_y)
+    emit_event(mut c, "cursor_drag", .Some(slot.cursor_id.clone()), "{\"from_x\":$from_x,\"from_y\":$from_y,\"to_x\":$to_x,\"to_y\":$to_y,\"mode\":\"$mode\"}")
+    "{\"ok\":${mr.ok},\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"mode\":\"$mode\",\"from_x\":$from_x,\"from_y\":$from_y,\"to_x\":$to_x,\"to_y\":$to_y,\"steps\":$steps}"
+}
+
+pub fn tool_cursor_scroll(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let cid = json_str(args, "cursor_id", "c1")
+    let slot = ensure_cursor_slot(mut c, cid)
+    let x = json_f64(args, "x", 0.0)
+    let y = json_f64(args, "y", 0.0)
+    let dx = json_f64(args, "dx", 0.0)
+    let dy = json_f64(args, "dy", 0.0)
+    let owner = json_str_opt(args, "owner")
+    check_lease_access(mut c, slot.cursor_id, owner, .Some(x), .Some(y))?
+    let target = parse_target_override(c, args)
+
+    let mode = "mock"
+    if c.cdp_session.is_some() {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try s.scroll_xy(x, y, dx, dy)
+                put_cdp_session(mut c, move s)
+                match res { .Ok(_) => { mode = "cdp" }, .Err(e) => fail e }
+            },
+            .None => {},
+        }
+    }
+    let mr = c.mock_backend.scroll(slot.clone(), target, x, y, dx, dy, mode)
+    update_cursor_pos(mut c, slot.cursor_id, x, y)
+    emit_event(mut c, "cursor_scroll", .Some(slot.cursor_id.clone()), "{\"x\":$x,\"y\":$y,\"dx\":$dx,\"dy\":$dy,\"mode\":\"$mode\"}")
+    "{\"ok\":${mr.ok},\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"mode\":\"$mode\",\"x\":$x,\"y\":$y,\"dx\":$dx,\"dy\":$dy}"
+}
+
+pub fn tool_cursor_type(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let cid = json_str(args, "cursor_id", "c1")
+    let slot = ensure_cursor_slot(mut c, cid)
+    let text = json_str(args, "text", "")
+    let owner = json_str_opt(args, "owner")
+    let ref_opt = json_str_opt(args, "ref")
+    let tok_opt = json_str_opt(args, "element_token")
+    let x_opt = json_f64_opt(args, "x")
+    let y_opt = json_f64_opt(args, "y")
+    check_lease_access(mut c, slot.cursor_id, owner, x_opt, y_opt)?
+    let target = parse_target_override(c, args)
+    let before_snap = if json_field_raw(args, "expect").is_some() {
+        capture_page_state_snapshot(mut c)
+    } else {
+        psy_domain.PageStateSnapshot {}
+    }
+
+    let mode = "mock"
+    if c.cdp_session.is_some() {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try {
+                    if ref_opt is .Some(r) {
+                        let _ = s.fill_element(r, text)?
+                        "cdp_fill"
+                    } else {
+                        if x_opt is .Some(xv) && y_opt is .Some(yv) {
+                            s.click_xy(xv, yv, "left", 1)?
+                        }
+                        s.type_text(text)?
+                        "cdp_type"
+                    }
+                }
+                put_cdp_session(mut c, move s)
+                match res { .Ok(m) => { mode = m }, .Err(e) => fail e }
+            },
+            .None => {},
+        }
+    }
+    let mr = c.mock_backend.type_text(slot.clone(), target, text, tok_opt, mode)
+    let expect_json = match evaluate_optional_expect(mut c, args, before_snap)? {
+        .Some(ej) => ej,
+        .None => "null",
+    }
+    emit_event(mut c, "cursor_type", .Some(slot.cursor_id.clone()), "{\"typed_chars\":${text.len()},\"redacted\":true,\"mode\":\"$mode\"}")
+    "{\"ok\":${mr.ok},\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"typed_chars\":${text.len()},\"redacted\":true,\"mode\":\"$mode\",\"check\":$expect_json}"
+}
+
+pub fn tool_cursor_batch(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let actions = json_raw_array(args, "actions")
+    let observe = json_bool(args, "observe", false)
+    let results: Vec<str> = []
+    let errors: u64 = 0
+    for i in 0..actions.len() {
+        let item = actions[i]
+        let act = psy_domain.ascii_lower(json_str(item, "action", ""))
+        let r = try {
+            if act == "move" {
+                tool_cursor_move(mut c, item)?
+            } else if act == "click" {
+                tool_cursor_click(mut c, item)?
+            } else if act == "drag" {
+                tool_cursor_drag(mut c, item)?
+            } else if act == "scroll" {
+                tool_cursor_scroll(mut c, item)?
+            } else if act == "type" || act == "type_text" {
+                tool_cursor_type(mut c, item)?
+            } else if act == "webmcp_call" {
+                let tname = json_str(item, "tool_name", "")
+                let targs = match json_field_raw(item, "arguments") {
+                    .Some(a) => a,
+                    .None => "{}",
+                }
+                let allow_destr = json_bool(item, "allow_destructive", false)
+                let wm_tool = psy_domain.WebMcpTool { name: tname.clone() }
+                if c.policy.block_destructive && !allow_destr && psy_domain.is_webmcp_destructive(wm_tool, targs) {
+                    fail psy_types.PsyError.policy("WebMCP tool '$tname' blocked by SecurityPolicy.block_destructive")
+                }
+                if c.cdp_session.is_some() {
+                    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+                    match move sess_opt {
+                        .Some(s_val) => {
+                let s = move s_val
+                            let wr = try s.call_webmcp_tool(tname, targs)
+                            put_cdp_session(mut c, move s)
+                            match wr { .Ok(v) => v, .Err(e) => fail e }
+                        },
+                        .None => "{\"ok\":false,\"error\":\"no_cdp_session\"}",
+                    }
+                } else {
+                    "{\"ok\":true,\"mode\":\"mock_webmcp\",\"tool_name\":\"${psy_domain.escape_json_str(tname)}\"}"
+                }
+            } else {
+                fail psy_types.PsyError.invalid("unknown batch action: '$act'")
+            }
+        }
+        match r {
+            .Ok(ok_json) => results.push(ok_json),
+            .Err(err) => {
+                errors = errors + 1
+                results.push("{\"ok\":false,\"error\":\"${psy_domain.escape_json_str(err.message)}\",\"kind\":\"${err.kind.as_str()}\"}")
+            },
+        }
+    }
+    let obs_json = if observe {
+        "{\"cursor_count\":${c.cursors.len()},\"last_url\":\"${psy_domain.escape_json_str(c.last_dom_url)}\"}"
+    } else {
+        "null"
+    }
+    "{\"ok\":${errors == 0},\"count\":${actions.len()},\"errors\":$errors,\"results\":[${std.text.join(results, ",")}],\"observe\":$obs_json}"
+}
+
+pub fn tool_cursor_parallel_drag(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let raw_drags = json_raw_array(args, "drags")
+    let target = parse_target_override(c, args)
+    let preferred = json_str(args, "preferred_tier", "auto")
+    let slots: Vec<psy_types.CursorSlot> = []
+    let specs: Vec<psy_types.DragSpec> = []
+    for i in 0..raw_drags.len() {
+        let dj = raw_drags[i]
+        let cid = json_str(dj, "cursor_id", "c${i + 1}")
+        let slot = ensure_cursor_slot(mut c, cid)
+        let fx = json_f64(dj, "from_x", 0.0)
+        let fy = json_f64(dj, "from_y", 0.0)
+        let tx = json_f64(dj, "to_x", 0.0)
+        let ty = json_f64(dj, "to_y", 0.0)
+        let steps = json_u64(dj, "steps", c.tuning.drag_steps)
+        let dur = json_u64(dj, "duration_ms", c.tuning.drag_duration_ms)
+        let btn = json_str(dj, "button", "left")
+        specs.push(psy_types.DragSpec { cursor_id: slot.cursor_id.clone(), from_x: fx, from_y: fy, to_x: tx, to_y: ty, steps, duration_ms: dur, button: btn })
+        slots.push(slot)
+    }
+
+    let caps = capabilities_now(c)
+    let chosen_tier = if preferred != "auto" { preferred } else { caps.parallel_drag_mode }
+
+    // Tier 1: live CDP browser drag
+    if c.cdp_session.is_some() && (preferred == "auto" || preferred == "cdp_browser") {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try {
+                    for i in 0..specs.len() {
+                        let sp = specs[i]
+                        s.drag_xy(sp.from_x, sp.from_y, sp.to_x, sp.to_y, sp.steps, sp.button)?
+                    }
+                }
+                put_cdp_session(mut c, move s)
+                if res is .Ok(_) {
+                    for i in 0..specs.len() {
+                        update_cursor_pos(mut c, specs[i].cursor_id, specs[i].to_x, specs[i].to_y)
+                    }
+                    emit_event(mut c, "parallel_drag", .None, "{\"tier\":\"cdp_browser\",\"mode\":\"cdp_${psy_domain.escape_json_str(c.cdp_mode)}\",\"count\":${specs.len()}}")
+                    return "{\"ok\":true,\"tier\":\"cdp_browser\",\"execution_mode\":\"cdp_${psy_domain.escape_json_str(c.cdp_mode)}\",\"count\":${specs.len()},\"warning\":null}"
+                }
+            },
+            .None => {},
+        }
+    }
+
+    // Tier 2/3/4: check honest MPX / uinput availability, otherwise serialized_fallback via MockBackend
+    let mr = c.mock_backend.parallel_drag(slots.view_of(), specs.view_of(), target)
+    for i in 0..specs.len() {
+        update_cursor_pos(mut c, specs[i].cursor_id, specs[i].to_x, specs[i].to_y)
+    }
+    let warn_json = match mr.warning {
+        .Some(w) => "\"${psy_domain.escape_json_str(w)}\"",
+        .None => "null",
+    }
+    let honest_mode = if mr.mode == "x11_mpx" {
+        "x11_mpx"
+    } else if c.mpx_backend.is_available() && (preferred == "auto" || preferred == "linux_mpx") {
+        "x11_mpx"
+    } else if c.touch_backend.is_available() && (preferred == "auto" || preferred == "linux_uinput_touch" || preferred == "os_multitouch") {
+        "os_multitouch"
+    } else {
+        "serialized_fallback"
+    }
+    emit_event(mut c, "parallel_drag", .None, "{\"tier\":\"$chosen_tier\",\"mode\":\"$honest_mode\",\"count\":${specs.len()}}")
+    "{\"ok\":${mr.ok},\"tier\":\"$honest_mode\",\"execution_mode\":\"$honest_mode\",\"requested_tier\":\"${psy_domain.escape_json_str(preferred)}\",\"count\":${specs.len()},\"warning\":$warn_json,\"detail\":${mr.detail_json}}"
+}
+
+pub fn tool_window_state(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let cid = json_str(args, "cursor_id", "c1")
+    let slot = ensure_cursor_slot(mut c, cid)
+    let target = parse_target_override(c, args)
+    let inc_shot = json_bool(args, "include_screenshot", false)
+    let tree_fmt = json_str(args, "tree_format", "elements")
+    let since_opt = json_str_opt(args, "since")
+
+    if c.cdp_session.is_some() {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try s.snapshot_dom(true, 120)
+                put_cdp_session(mut c, move s)
+                if res is .Ok(dom_json) {
+                    c.last_dom_elements_json = dom_json.clone()
+                    return "{\"ok\":true,\"mode\":\"cdp\",\"window_key\":\"${psy_domain.escape_json_str(target.window_key())}\",\"elements\":$dom_json}"
+                }
+            },
+            .None => {},
+        }
+    }
+    let mr = c.mock_backend.get_window_state(slot, target, inc_shot, tree_fmt, since_opt)
+    "{\"ok\":${mr.ok},\"mode\":\"${mr.mode}\",\"state\":${mr.detail_json}}"
+}
+
+pub fn tool_cursor_lease(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+    prune_expired_leases(mut c)
+    let owner = json_str(args, "owner", "").trim()
+    if owner.is_empty() {
+        fail psy_types.PsyError.invalid("cursor_lease requires non-empty 'owner'")
+    }
+    let cid_req = json_str_opt(args, "cursor_id")
+    let chosen_id = ""
+    match cid_req {
+        .Some(id) => {
+            let slot = ensure_cursor_slot(mut c, id)
+            chosen_id = slot.cursor_id.clone()
+        },
+        .None => {
+            // Find first unleased cursor
+            for i in 0..c.cursors.len() {
+                let candidate = c.cursors[i].cursor_id.clone()
+                let taken = false
+                for j in 0..c.leases.len() {
+                    if c.leases[j].cursor_id == candidate {
+                        taken = true
+                        break
+                    }
+                }
+                if !taken {
+                    chosen_id = candidate.clone()
+                    break
+                }
+            }
+            if chosen_id.is_empty() {
+                fail psy_types.PsyError.lease("all cursors in pool are currently leased")
+            }
+        },
+    }
+    // Check if already leased by a different owner
+    for i in 0..c.leases.len() {
+        if c.leases[i].cursor_id == chosen_id && c.leases[i].owner != owner {
+            fail psy_types.PsyError.lease("cursor '$chosen_id' is already leased by '${c.leases[i].owner}'")
+        }
+    }
+    let pane_opt = json_str_opt(args, "pane")
+    let bounds_opt: Option<psy_types.RegionBounds> = match json_field_raw(args, "bounds") {
+        .Some(braw) => parse_region_bounds(braw),
+        .None => .None,
+    }
+    let target = parse_target_override(c, args)
+    let now_ms = psy_storage.wall_timestamp_ms()
+    let expires_opt: Option<i64> = match c.policy.default_lease_ttl_s {
+        .Some(ttl_s) => {
+            let clamped = if ttl_s > c.policy.max_lease_ttl_s { c.policy.max_lease_ttl_s } else { ttl_s }
+            .Some(now_ms + (clamped * 1000.0).to_i64())
+        },
+        .None => .None,
+    }
+    let lease = psy_types.CursorLease {
+        cursor_id: chosen_id.clone(),
+        owner: owner.clone(),
+        window_key: target.window_key(),
+        pane: pane_opt.clone(),
+        bounds: bounds_opt,
+        acquired_at_ms: now_ms,
+        expires_at_ms: expires_opt,
+    }
+    // Replace existing lease by same owner if present
+    let kept: Vec<psy_types.CursorLease> = []
+    for i in 0..c.leases.len() {
+        if c.leases[i].cursor_id != chosen_id {
+            kept.push(c.leases[i].clone())
+        }
+    }
+    kept.push(lease.clone())
+    c.leases = kept
+    if find_cursor_idx(c, chosen_id) is .Some(idx) {
+        let next = c.cursors[idx].clone()
+        next.owner = .Some(owner.clone())
+        if pane_opt is .Some(p) {
+            next.pane = .Some(p)
+        }
+        let _ = std.mem.replace(mut c.cursors[idx], next)
+    }
+    emit_event(mut c, "cursor_lease", .Some(chosen_id.clone()), "{\"owner\":\"${psy_domain.escape_json_str(owner)}\"}")
+    std.json.encode(lease)
+}
+
+pub fn tool_cursor_release(mut c: Coordinator, args: str) -> str needs { std.sys.Clock } {
+    let cid_opt = json_str_opt(args, "cursor_id")
+    let owner_opt = json_str_opt(args, "owner")
+    let kept: Vec<psy_types.CursorLease> = []
+    let released: Vec<str> = []
+    for i in 0..c.leases.len() {
+        let l = c.leases[i]
+        let match_c = match cid_opt {
+            .Some(cid) => l.cursor_id == cid,
+            .None => true,
+        }
+        let match_o = match owner_opt {
+            .Some(o) => l.owner == o,
+            .None => true,
+        }
+        if match_c && match_o && (cid_opt.is_some() || owner_opt.is_some()) {
+            released.push(l.cursor_id.clone())
+        } else {
+            kept.push(l.clone())
+        }
+    }
+    c.leases = kept
+    for i in 0..released.len() {
+        if find_cursor_idx(c, released[i]) is .Some(idx) {
+            let next = c.cursors[idx].clone()
+            next.owner = .None
+            let _ = std.mem.replace(mut c.cursors[idx], next)
+        }
+    }
+    emit_event(mut c, "cursor_release", .None, "{\"released\":${encode_str_array(released.clone())}}")
+    "{\"ok\":true,\"released_count\":${released.len()},\"released\":${encode_str_array(released)}}"
+}
+
+pub fn tool_cursor_trajectory_plan(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let cid = json_str(args, "cursor_id", "c1")
+    let slot = ensure_cursor_slot(mut c, cid)
+    let to_x = json_f64(args, "x", 0.0)
+    let to_y = json_f64(args, "y", 0.0)
+    let steps = json_u64(args, "steps", 16)
+    let duration_ms = json_u64(args, "duration_ms", 180)
+    let avoid = json_bool(args, "avoid_human_bubble", true)
+    let apply = json_bool(args, "apply", false)
+
+    let shield: Option<(f64, f64, f64)> = if avoid && c.human_bubble.active {
+        .Some((c.human_bubble.x, c.human_bubble.y, c.human_bubble.radius))
+    } else {
+        .None
+    }
+    let pts = psy_vision.smooth_trajectory(slot.x, slot.y, to_x, to_y, steps, shield)
+    if apply && pts.len() > 0 {
+        let last = pts[pts.len() - 1]
+        update_cursor_pos(mut c, slot.cursor_id, last.x, last.y)
+        if c.cdp_session.is_some() {
+            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+            match move sess_opt {
+                .Some(s_val) => {
+                let s = move s_val
+                    let res = try s.move_xy(last.x, last.y)
+                    put_cdp_session(mut c, move s)
+                    if res is .Err(e) { fail e }
+                },
+                .None => {},
+            }
+        }
+    }
+    let parts: Vec<str> = []
+    for i in 0..pts.len() {
+        let p = pts[i]
+        parts.push("{\"x\":${p.x},\"y\":${p.y},\"t\":${p.t}}")
+    }
+    "{\"ok\":true,\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"from_x\":${slot.x},\"from_y\":${slot.y},\"to_x\":$to_x,\"to_y\":$to_y,\"duration_ms\":$duration_ms,\"applied\":$apply,\"point_count\":${pts.len()},\"points\":[${std.text.join(parts, ",")}]}"
+}

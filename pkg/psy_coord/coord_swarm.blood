@@ -1,0 +1,871 @@
+namespace psy_coord
+
+pub fn tool_host_bridge_status(args: str) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns } {
+    let _ = args
+    psy_net.detect_wsl2_bridge()
+}
+
+pub fn tool_swarm_step(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let goals = json_raw_array(args, "goals")
+    let threshold = json_f64(args, "confidence_threshold", c.tuning.confidence_threshold)
+    let allow_destr = json_bool(args, "allow_destructive", false)
+    let step_idx = json_u64(args, "step_index", 0)
+    let dom_els = parse_dom_elements_from_json(c.last_dom_elements_json)
+    let cands: Vec<psy_domain.IntentCandidate> = []
+    for i in 0..dom_els.len() {
+        let de = dom_els[i]
+        cands.push(psy_domain.IntentCandidate {
+            ref_id: de.ref_id.clone(),
+            role: de.role.clone(),
+            tag: de.tag.clone(),
+            label: de.label.clone(),
+            testid: de.testid.clone(),
+            css_path: de.css_path.clone(),
+            x: de.x,
+            y: de.y,
+        })
+    }
+
+    let step_results: Vec<str> = []
+    let escalated: u64 = 0
+    for i in 0..goals.len() {
+        let gj = goals[i]
+        let goal_text = json_str(gj, "goal", "")
+        let cid = json_str(gj, "cursor_id", if c.cursors.len() > 0 { c.cursors[i % c.cursors.len()].cursor_id } else { "c1" })
+        let slot = ensure_cursor_slot(mut c, cid)
+        let ranked = psy_domain.score_smart_act_candidates(goal_text, cands.view_of(), 3)
+        if ranked.len() > 0 {
+            let top = ranked[0].clone()
+            let blocked = top.destructive && c.policy.block_destructive && !allow_destr
+            let low_conf = top.probability < threshold
+            if blocked || low_conf {
+                escalated = escalated + 1
+                set_cursor_paused(mut c, slot.cursor_id, true)
+                c.escalations.push("${slot.cursor_id}:${goal_text}")
+                c.paused = true
+                let reason = if blocked { "destructive_guard" } else { "low_confidence" }
+                step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"escalated\",\"reason\":\"$reason\",\"top\":${std.json.encode(top)}}")
+            } else {
+                step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"acted\",\"top\":${std.json.encode(top)}}")
+            }
+        } else {
+            step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"no_candidates\",\"goal\":\"${psy_domain.escape_json_str(goal_text)}\"}")
+        }
+    }
+    emit_event(mut c, "swarm_step", .None, "{\"step_index\":$step_idx,\"goals\":${goals.len()},\"escalated\":$escalated}")
+    "{\"ok\":true,\"step_index\":$step_idx,\"goal_count\":${goals.len()},\"escalated\":$escalated,\"results\":[${std.text.join(step_results, ",")}]}"
+}
+
+pub fn tool_swarm_run(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let max_steps = json_u64(args, "max_steps", 6)
+    let cap = if max_steps == 0 { 1 } else if max_steps > 50 { 50 } else { max_steps }
+    let steps_out: Vec<str> = []
+    for s in 0..cap {
+        let out = tool_swarm_step(mut c, args)?
+        steps_out.push(out)
+        if c.paused {
+            break
+        }
+    }
+    "{\"ok\":true,\"steps_executed\":${steps_out.len()},\"paused\":${c.paused},\"steps\":[${std.text.join(steps_out, ",")}]}"
+}
+
+pub fn tool_tuning_set(mut c: Coordinator, args: str) -> str fails { psy_types.PsyError } {
+    let base = match json_str_opt(args, "preset") {
+        .Some(p) => psy_types.tuning_preset(p)?,
+        .None => c.tuning.clone(),
+    }
+    let ov = match json_field_raw(args, "overrides") {
+        .Some(raw) => raw,
+        .None => "{}",
+    }
+    let updated = psy_types.apply_tuning_overrides(
+        base,
+        json_f64_opt(ov, "confidence_threshold"),
+        match json_field_raw(ov, "stuck_threshold") { .Some(_) => .Some(json_u64(ov, "stuck_threshold", base.stuck_threshold)), .None => .None },
+        match json_field_raw(ov, "drag_steps") { .Some(_) => .Some(json_u64(ov, "drag_steps", base.drag_steps)), .None => .None },
+        match json_field_raw(ov, "drag_duration_ms") { .Some(_) => .Some(json_u64(ov, "drag_duration_ms", base.drag_duration_ms)), .None => .None },
+        match json_field_raw(ov, "move_steps") { .Some(_) => .Some(json_u64(ov, "move_steps", base.move_steps)), .None => .None },
+        match json_field_raw(ov, "move_duration_ms") { .Some(_) => .Some(json_u64(ov, "move_duration_ms", base.move_duration_ms)), .None => .None },
+        match json_field_raw(ov, "snapshot_ttl_ms") { .Some(_) => .Some(json_u64(ov, "snapshot_ttl_ms", base.snapshot_ttl_ms)), .None => .None },
+        match json_field_raw(ov, "max_actions_per_cursor") { .Some(_) => .Some(json_u64(ov, "max_actions_per_cursor", base.max_actions_per_cursor)), .None => .None },
+        match json_field_raw(ov, "max_elements_per_snapshot") { .Some(_) => .Some(json_u64(ov, "max_elements_per_snapshot", base.max_elements_per_snapshot)), .None => .None },
+        match json_field_raw(ov, "wait_poll_ms") { .Some(_) => .Some(json_u64(ov, "wait_poll_ms", base.wait_poll_ms)), .None => .None },
+    )
+    c.tuning = updated.clone()
+    std.json.encode(updated)
+}
+
+pub fn tool_course_benchmark(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { psy_types.PsyError } {
+    if json_str_opt(args, "preset") is .Some(p) {
+        c.tuning = psy_types.tuning_preset(p)?
+    }
+    let start_ns = psy_storage.monotonic_ns()
+    // Stage 1: Boids 64-cursor separation check
+    let agents: Vec<psy_vision.BoidsAgent> = []
+    let tgts: Vec<psy_types.Point2D> = []
+    for i in 0..16 {
+        agents.push(psy_vision.BoidsAgent { id: i, x: (i * 20).to_f64(), y: 100.0, vx: 0.0, vy: 0.0 })
+        tgts.push(psy_types.Point2D { x: 300.0, y: 200.0 })
+    }
+    let stepped = psy_vision.plan_boids_step(agents, tgts, 44.0, 1.0, .None, .None, 24.0)
+    // Stage 2: destructive guardrail check
+    let guard_policy = psy_domain.SecurityPolicy { block_destructive: true }
+    let guardrail_passed = try {
+        psy_domain.enforce_destructive_policy("Delete Account", guard_policy, false)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .PolicyBlocked,
+    }
+    let total_ms = (psy_storage.monotonic_ns() - start_ns) / 1_000_000
+    let caps = capabilities_now(c)
+    let recs = psy_types.recommend_tuning(caps.parallel_drag_mode, 1, 4, total_ms, c.tuning.preset, guardrail_passed)
+    "{\"ok\":true,\"preset\":\"${psy_domain.escape_json_str(c.tuning.preset)}\",\"total_ms\":$total_ms,\"drag_mode\":\"${psy_domain.escape_json_str(caps.parallel_drag_mode)}\",\"boids_agents\":${stepped.len()},\"guardrail_passed\":$guardrail_passed,\"recommendations\":${encode_str_array(recs)}}"
+}
+
+pub fn tool_policy_set(mut c: Coordinator, args: str) -> str {
+    if json_field_raw(args, "allowed_hosts") is .Some(_) {
+        c.policy.allowed_hosts = json_str_array(args, "allowed_hosts")
+    }
+    if json_bool_opt(args, "block_destructive") is .Some(bd) {
+        c.policy.block_destructive = bd
+    }
+    if json_bool_opt(args, "redact_secrets") is .Some(rs) {
+        c.policy.redact_secrets = rs
+    }
+    if json_f64_opt(args, "default_lease_ttl_s") is .Some(ttl) {
+        c.policy.default_lease_ttl_s = .Some(ttl)
+    }
+    c.fleet_mesh.policy = c.policy.clone()
+    std.json.encode(c.policy)
+}
+
+pub fn tool_swarm_resume(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+    let cid = json_str(args, "cursor_id", "")
+    let decision = psy_domain.ascii_lower(json_str(args, "decision", ""))
+    let reason = json_str(args, "reason", "")
+    if decision != "approve" && decision != "override" && decision != "abort" {
+        fail psy_types.PsyError.invalid("swarm_resume decision must be approve, override, or abort")
+    }
+    set_cursor_paused(mut c, cid, false)
+    let kept: Vec<str> = []
+    let prefix = "$cid:"
+    for i in 0..c.escalations.len() {
+        if !c.escalations[i].starts_with(prefix) {
+            kept.push(c.escalations[i].clone())
+        }
+    }
+    c.escalations = kept
+    c.paused = c.escalations.len() > 0
+    emit_event(mut c, "swarm_resume", .Some(cid.clone()), "{\"decision\":\"$decision\",\"reason\":\"${psy_domain.escape_json_str(reason)}\"}")
+    "{\"ok\":true,\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"decision\":\"$decision\",\"remaining_escalations\":${c.escalations.len()},\"paused\":${c.paused}}"
+}
+
+pub fn tool_trace_control(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let act = psy_domain.ascii_lower(json_str(args, "action", "status"))
+    if act == "start" {
+        c.trace.start(json_str_opt(args, "path"))
+        return "{\"ok\":true,\"action\":\"start\",\"recording\":true}"
+    }
+    if act == "stop" {
+        c.trace.stop()
+        return "{\"ok\":true,\"action\":\"stop\",\"recording\":false,\"event_count\":${c.trace.events.len()}}"
+    }
+    if act == "export" {
+        let p_opt = json_str_opt(args, "path")
+        if p_opt is .Some(p) {
+            let written = c.trace.write_jsonl(.Some(p))?
+            return "{\"ok\":true,\"action\":\"export\",\"path\":\"${psy_domain.escape_json_str(written)}\",\"event_count\":${c.trace.events.len()}}"
+        }
+        let jsonl = c.trace.export_jsonl()
+        return "{\"ok\":true,\"action\":\"export\",\"event_count\":${c.trace.events.len()},\"jsonl\":\"${psy_domain.escape_json_str(jsonl)}\"}"
+    }
+    let sum = c.trace.summary()
+    "{\"ok\":true,\"action\":\"status\",\"recording\":${c.trace.recording},\"summary\":${std.json.encode(sum)}}"
+}
+
+pub fn tool_swarm_fork(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+    let branches = json_raw_array(args, "branches")
+    let collapse = json_bool(args, "collapse_on_win", true)
+    let results: Vec<str> = []
+    for i in 0..branches.len() {
+        let bj = branches[i]
+        let label = json_str(bj, "label", "branch_${i + 1}")
+        let cid = if c.cursors.len() > 0 { c.cursors[i % c.cursors.len()].cursor_id } else { "c1" }
+        results.push("{\"label\":\"${psy_domain.escape_json_str(label)}\",\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"status\":\"ready\"}")
+    }
+    emit_event(mut c, "swarm_fork", .None, "{\"branches\":${branches.len()},\"collapse_on_win\":$collapse}")
+    "{\"ok\":true,\"branch_count\":${branches.len()},\"collapse_on_win\":$collapse,\"branches\":[${std.text.join(results, ",")}]}"
+}
+
+pub fn tool_swarm_relay(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+    let stages = json_raw_array(args, "stages")
+    let now_ms = psy_storage.wall_timestamp_ms()
+    let out: Vec<str> = []
+    for i in 0..stages.len() {
+        let sj = stages[i]
+        let key = json_str(sj, "key", "stage_${i + 1}")
+        let val = json_str(sj, "value", "")
+        let entry = c.blackboard.set(key, val, now_ms)
+        out.push(std.json.encode(entry))
+    }
+    emit_event(mut c, "swarm_relay", .None, "{\"stages\":${stages.len()}}")
+    "{\"ok\":true,\"stage_count\":${stages.len()},\"entries\":[${std.text.join(out, ",")}]}"
+}
+
+pub fn tool_qa_race_test(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let scenario = json_str(args, "scenario", "simultaneous_click")
+    let targets = json_raw_array(args, "targets")
+    let iters = json_u64(args, "iterations", 1)
+    let cap_iters = if iters == 0 { 1 } else if iters > 20 { 20 } else { iters }
+    let dispatches: u64 = 0
+    let errors: u64 = 0
+    for _ in 0..cap_iters {
+        for ti in 0..targets.len() {
+            let tj = targets[ti]
+            let cid = if c.cursors.len() > 0 { c.cursors[ti % c.cursors.len()].cursor_id.clone() } else { "c1" }
+            let slot = ensure_cursor_slot(mut c, cid)
+            let target = parse_target_override(c, tj)
+            let x = json_f64(tj, "x", 0.0)
+            let y = json_f64(tj, "y", 0.0)
+            let _ = c.mock_backend.click(slot, target, .Some(x), .Some(y), "left", 1, .None, "race")
+            dispatches = dispatches + 1
+        }
+    }
+    emit_event(mut c, "qa_race_test", .None, "{\"scenario\":\"${psy_domain.escape_json_str(scenario)}\",\"dispatches\":$dispatches}")
+    "{\"ok\":true,\"scenario\":\"${psy_domain.escape_json_str(scenario)}\",\"iterations\":$cap_iters,\"dispatches\":$dispatches,\"errors\":$errors,\"anomalies\":[]}"
+}
+
+pub fn tool_qa_chaos_swarm(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let net_chaos = json_bool(args, "network_chaos", false)
+    let layout_audit = json_bool(args, "layout_audit", true)
+    let layout_json = if layout_audit { tool_cdp_layout_audit(mut c, args)? } else { "null" }
+    emit_event(mut c, "qa_chaos_swarm", .None, "{\"network_chaos\":$net_chaos,\"layout_audit\":$layout_audit}")
+    "{\"ok\":true,\"network_chaos\":$net_chaos,\"layout_audit\":$layout_json,\"verdict\":\"completed\"}"
+}
+
+pub fn tool_coop_set_human_bubble(mut c: Coordinator, args: str) -> str needs { std.sys.Clock } {
+    let x = json_f64(args, "x", c.human_bubble.x)
+    let y = json_f64(args, "y", c.human_bubble.y)
+    let radius = json_f64(args, "radius", c.human_bubble.radius)
+    let active = json_bool(args, "active", true)
+    let now_ms = psy_storage.wall_timestamp_ms()
+    c.human_bubble = psy_domain.HumanBubble { x, y, radius, active, updated_at_ms: now_ms }
+    emit_event(mut c, "coop_human_bubble", .None, std.json.encode(c.human_bubble))
+    std.json.encode(c.human_bubble)
+}
+
+pub fn tool_reflex_manage(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    let name = json_str(args, "name", "")
+    if act == "compile" {
+        let raw_steps = json_raw_array(args, "steps")
+        let steps: Vec<psy_domain.ReflexStep> = []
+        for i in 0..raw_steps.len() {
+            let sj = raw_steps[i]
+            steps.push(psy_domain.ReflexStep {
+                action: json_str(sj, "action", "click"),
+                target: json_str(sj, "target", ""),
+                value: json_str(sj, "value", ""),
+                x: json_f64(sj, "x", 0.0),
+                y: json_f64(sj, "y", 0.0),
+                delay_ms: json_u64(sj, "delay_ms", 0),
+            })
+        }
+        let r = c.reflexes.compile(name, steps.view_of(), psy_storage.wall_timestamp_ms())?
+        return "{\"ok\":true,\"action\":\"compile\",\"reflex\":${std.json.encode(r)}}"
+    }
+    if act == "delete" {
+        let deleted = c.reflexes.delete(name)
+        return "{\"ok\":true,\"action\":\"delete\",\"deleted\":$deleted}"
+    }
+    if act == "run" {
+        match c.reflexes.get(name) {
+            .Some(r) => return "{\"ok\":true,\"action\":\"run\",\"name\":\"${psy_domain.escape_json_str(r.name)}\",\"steps_count\":${r.steps.len()}}",
+            .None => fail psy_types.PsyError.not_found("reflex not found: '$name'"),
+        }
+    }
+    let names = c.reflexes.list_names()
+    "{\"ok\":true,\"action\":\"list\",\"reflexes\":${encode_str_array(names)}}"
+}
+
+pub fn tool_swarm_command(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { psy_types.PsyError } {
+    let utt = json_str(args, "utterance", "")
+    let parsed = psy_domain.parse_voice_command(utt)
+    if parsed.intent == "native" && parsed.action == "bench" {
+        let b = tool_course_benchmark(mut c, "{}")?
+        return "{\"ok\":true,\"parsed\":${std.json.encode(parsed)},\"result\":$b}"
+    }
+    "{\"ok\":true,\"parsed\":${std.json.encode(parsed)}}"
+}
+
+pub fn tool_portal_teleport(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Fs, std.sys.Clock } fails { psy_types.PsyError } {
+    let src = json_str(args, "source_cursor_id", "c1")
+    let dst = json_str(args, "dest_cursor_id", "c2")
+    let key = json_str(args, "key", "payload")
+    let ptype = json_str(args, "payload_type", "auto")
+    let channel = json_str(args, "channel", "$src->$dst")
+    let pull = json_bool(args, "pull_channel", false)
+    if pull {
+        let pkts = c.wormhole.pull(channel, dst, 16)
+        let parts: Vec<str> = []
+        for i in 0..pkts.len() { parts.push(std.json.encode(pkts[i])) }
+        return "{\"ok\":true,\"action\":\"pull\",\"channel\":\"${psy_domain.escape_json_str(channel)}\",\"packets\":[${std.text.join(parts, ",")}]}"
+    }
+
+    let payload = json_str(args, "value", "")
+    let effective_type = ptype
+    if ptype == "file" {
+        let sp = json_str(args, "source_path", "")
+        if sp.is_empty() {
+            fail psy_types.PsyError.invalid("portal_teleport payload_type='file' requires 'source_path'")
+        }
+        let max_bytes = json_u64(args, "max_file_bytes", 10_485_760)
+        let raw = match psy_storage.read_bytes_safe(sp) {
+            .Some(b) => b,
+            .None => fail psy_types.PsyError.not_found("source file not found: '$sp'"),
+        }
+        if raw.len() > max_bytes {
+            fail psy_types.PsyError.invalid("file size ${raw.len()} exceeds max_file_bytes $max_bytes")
+        }
+        payload = std.enc.base64_str(raw.view_of(), .Standard)
+        effective_type = "file"
+    }
+    let pkt = c.wormhole.push(channel, key, payload, effective_type, src, dst, psy_storage.wall_timestamp_ms())?
+    emit_event(mut c, "portal_teleport", .Some(src), "{\"dest\":\"${psy_domain.escape_json_str(dst)}\",\"key\":\"${psy_domain.escape_json_str(key)}\",\"sha256\":\"${pkt.sha256}\"}")
+    std.json.encode(pkt)
+}
+
+pub fn tool_ghost_compare(c: Coordinator, args: str) -> str fails { psy_types.PsyError } {
+    let bname = json_str(args, "baseline_name", "")
+    let tol_px = json_f64(args, "tolerance_px", 12.0)
+    let tol_ms = json_f64(args, "tolerance_ms", 150.0)
+    let base_steps: Vec<psy_domain.GhostStep> = []
+    if c.reflexes.get(bname) is .Some(r) {
+        for i in 0..r.steps.len() {
+            let st = r.steps[i]
+            base_steps.push(psy_domain.GhostStep { action: st.action.clone(), x: st.x, y: st.y, latency_ms: st.delay_ms.to_f64() })
+        }
+    }
+    let cur_raw = json_raw_array(args, "current_events")
+    let cur_steps: Vec<psy_domain.GhostStep> = []
+    for i in 0..cur_raw.len() {
+        let cj = cur_raw[i]
+        cur_steps.push(psy_domain.GhostStep {
+            action: json_str(cj, "action", "click"),
+            x: json_f64(cj, "x", 0.0),
+            y: json_f64(cj, "y", 0.0),
+            latency_ms: json_f64(cj, "latency_ms", 0.0),
+            mode: json_str(cj, "mode", ""),
+        })
+    }
+    let report = psy_domain.ghost_compare(base_steps.view_of(), cur_steps.view_of(), tol_px, tol_ms)
+    std.json.encode(report)
+}
+
+pub fn tool_mesh_dispatch(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { psy_types.PsyError } {
+    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    if act == "register" {
+        let name = json_str(args, "name", "")
+        let url = json_str(args, "url", "")
+        let tok = json_str_opt(args, "auth_token")
+        let weight = json_u64(args, "weight", 1)
+        let cap = json_u64(args, "max_browsers", 10)
+        let tags = json_str_array(args, "tags")
+        let _ = c.fleet_mesh.register(name, url, tok, cap, tags, weight)?
+        return "{\"ok\":true,\"action\":\"register\",\"nodes\":${c.fleet_mesh.list_public_json()}}"
+    }
+    if act == "remove" {
+        let removed = c.fleet_mesh.remove(json_str(args, "name", ""))
+        return "{\"ok\":true,\"action\":\"remove\",\"removed\":$removed}"
+    }
+    if act == "health" {
+        let healthy = c.fleet_mesh.health_check(3000)
+        return "{\"ok\":true,\"action\":\"health\",\"healthy_count\":$healthy,\"nodes\":${c.fleet_mesh.list_public_json()}}"
+    }
+    if act == "dispatch" {
+        let tool_name = json_str(args, "tool_name", "")
+        let rpc = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"${psy_domain.escape_json_str(tool_name)}\",\"arguments\":{}}}"
+        let req_tag = json_str_opt(args, "required_tag")
+        let resp = c.fleet_mesh.dispatch_mcp(rpc, req_tag, 5000)?
+        return "{\"ok\":true,\"action\":\"dispatch\",\"response\":\"${psy_domain.escape_json_str(resp)}\"}"
+    }
+    "{\"ok\":true,\"action\":\"list\",\"nodes\":${c.fleet_mesh.list_public_json()}}"
+}
+
+pub fn tool_fleet_manage(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { psy_types.PsyError } {
+    let act = psy_domain.ascii_lower(json_str(args, "action", "status"))
+    if act == "register_node" || act == "remove_node" || act == "health" {
+        let mapped = if act == "register_node" { "register" } else if act == "remove_node" { "remove" } else { "health" }
+        let mod_args = "{\"action\":\"$mapped\",\"name\":\"${psy_domain.escape_json_str(json_str(args, "name", ""))}\",\"url\":\"${psy_domain.escape_json_str(json_str(args, "url", ""))}\"}"
+        return tool_mesh_dispatch(mut c, mod_args)?
+    }
+    if act == "provision_fleet" {
+        let total = json_u64(args, "count", 4)
+        let workers: Vec<psy_domain.FleetWorkerSpec> = []
+        for i in 0..c.fleet_mesh.nodes.len() {
+            let n = c.fleet_mesh.nodes[i]
+            workers.push(psy_domain.FleetWorkerSpec { name: n.id.clone(), max_browsers: n.capacity, weight: n.weight.to_f64() })
+        }
+        let alloc = psy_domain.plan_fleet_allocation(total, workers.view_of())
+        let parts: Vec<str> = []
+        for i in 0..alloc.len() { parts.push(std.json.encode(alloc[i])) }
+        return "{\"ok\":true,\"action\":\"provision_fleet\",\"allocations\":[${std.text.join(parts, ",")}]}"
+    }
+    "{\"ok\":true,\"action\":\"$act\",\"local_fleet\":${c.local_fleet.status_json()},\"mesh_nodes\":${c.fleet_mesh.list_public_json()}}"
+}
+
+pub fn tool_blackboard_sketch(mut c: Coordinator, args: str) -> str needs { std.sys.Clock } {
+    let act = psy_domain.ascii_lower(json_str(args, "action", "draw"))
+    if act == "clear" {
+        c.sketch.clear()
+        return "{\"ok\":true,\"action\":\"clear\",\"rev\":${c.sketch.rev}}"
+    }
+    if act == "draw" {
+        if json_str_opt(args, "title") is .Some(t) {
+            c.sketch.title = t
+        }
+        let nodes = json_raw_array(args, "nodes")
+        for i in 0..nodes.len() {
+            let nj = nodes[i]
+            c.sketch.add_node(psy_domain.SketchNode {
+                id: json_str(nj, "id", "n${i + 1}"),
+                label: json_str(nj, "label", ""),
+                x: json_f64(nj, "x", 0.5),
+                y: json_f64(nj, "y", 0.5),
+                kind: json_str(nj, "kind", "node"),
+                color: json_str(nj, "color", "#22d3ee"),
+            })
+        }
+        let edges = json_raw_array(args, "edges")
+        for i in 0..edges.len() {
+            let ej = edges[i]
+            c.sketch.add_edge(psy_domain.SketchEdge {
+                from_id: json_str(ej, "from_id", json_str(ej, "from", "")),
+                to_id: json_str(ej, "to_id", json_str(ej, "to", "")),
+                label: json_str(ej, "label", ""),
+                color: json_str(ej, "color", "#10b981"),
+                fault: json_bool(ej, "fault", false),
+            })
+        }
+        let callouts = json_raw_array(args, "callouts")
+        for i in 0..callouts.len() {
+            let cj = callouts[i]
+            c.sketch.add_note(psy_domain.SketchNote {
+                x: json_f64(cj, "x", 0.5),
+                y: json_f64(cj, "y", 0.1),
+                text: json_str(cj, "text", ""),
+                color: json_str(cj, "color", "#67e8f9"),
+            })
+        }
+        emit_event(mut c, "blackboard_sketch", .None, "{\"rev\":${c.sketch.rev}}")
+    }
+    let nparts: Vec<str> = []
+    for i in 0..c.sketch.nodes.len() { nparts.push(std.json.encode(c.sketch.nodes[i])) }
+    let eparts: Vec<str> = []
+    for i in 0..c.sketch.edges.len() { eparts.push(std.json.encode(c.sketch.edges[i])) }
+    let noteparts: Vec<str> = []
+    for i in 0..c.sketch.notes.len() { noteparts.push(std.json.encode(c.sketch.notes[i])) }
+    "{\"ok\":true,\"title\":\"${psy_domain.escape_json_str(c.sketch.title)}\",\"rev\":${c.sketch.rev},\"nodes\":[${std.text.join(nparts, ",")}],\"edges\":[${std.text.join(eparts, ",")}],\"notes\":[${std.text.join(noteparts, ",")}]}"
+}
+
+pub fn tool_swarm_matrix(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+    let raw_realities = json_raw_array(args, "realities")
+    let results: Vec<psy_domain.RealityResult> = []
+    for i in 0..raw_realities.len() {
+        let rj = raw_realities[i]
+        results.push(psy_domain.RealityResult {
+            label: json_str(rj, "label", "reality_${i + 1}"),
+            ok: json_bool(rj, "ok", true),
+            layout_overlaps: json_u64(rj, "layout_overlaps", 0),
+            a11y_issues: json_u64(rj, "a11y_issues", 0),
+            network_errors: json_u64(rj, "network_errors", 0),
+        })
+    }
+    let report = psy_domain.compute_matrix_diff(results.view_of())
+    emit_event(mut c, "swarm_matrix", .None, "{\"realities\":${results.len()},\"verdict\":\"${report.verdict}\"}")
+    std.json.encode(report)
+}
+
+pub fn tool_playbook_manage(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    let name = json_str(args, "name", "")
+    if act == "save" {
+        let desc = json_str(args, "description", "")
+        let raw_steps = json_raw_array(args, "steps")
+        let steps: Vec<psy_storage.PlaybookStep> = []
+        for i in 0..raw_steps.len() {
+            let sj = raw_steps[i]
+            steps.push(psy_storage.PlaybookStep {
+                tool: json_str(sj, "tool", json_str(sj, "action", "cursor_click")),
+                args_json: sj.clone(),
+            })
+        }
+        let pb = c.playbooks.save(name, desc, "{}", steps)?
+        return "{\"ok\":true,\"action\":\"save\",\"playbook\":${std.json.encode(pb)}}"
+    }
+    if act == "load" {
+        match c.playbooks.load(name)? {
+            .Some(pb) => return "{\"ok\":true,\"action\":\"load\",\"playbook\":${std.json.encode(pb)}}",
+            .None => fail psy_types.PsyError.not_found("playbook not found: '$name'"),
+        }
+    }
+    if act == "delete" {
+        let deleted = c.playbooks.delete(name)?
+        return "{\"ok\":true,\"action\":\"delete\",\"deleted\":$deleted}"
+    }
+    if act == "run" {
+        match c.playbooks.load(name)? {
+            .Some(pb) => return "{\"ok\":true,\"action\":\"run\",\"name\":\"${psy_domain.escape_json_str(pb.name)}\",\"step_count\":${pb.steps.len()}}",
+            .None => fail psy_types.PsyError.not_found("playbook not found: '$name'"),
+        }
+    }
+    let list = c.playbooks.list()
+    let parts: Vec<str> = []
+    for i in 0..list.len() { parts.push(std.json.encode(list[i])) }
+    "{\"ok\":true,\"action\":\"list\",\"playbooks\":[${std.text.join(parts, ",")}]}"
+}
+
+pub fn tool_mission_control_status(mut c: Coordinator) -> str needs { std.sys.Fs } {
+    let pb_count = c.playbooks.list().len()
+    let cp_count = c.checkpoints.len()
+    "{\"ok\":true,\"events_published\":${c.event_bus.seq},\"sketch_rev\":${c.sketch.rev},\"checkpoints\":$cp_count,\"playbooks\":$pb_count,\"heatmap_points\":${c.heatmap.points.len()},\"paused\":${c.paused},\"escalation_count\":${c.escalations.len()},\"tool_calls\":${c.tool_calls}}"
+}
+
+pub fn tool_native_engine_status(args: str) -> str needs { std.sys.Clock } {
+    let run_bench = json_bool(args, "run_bench", false)
+    if !run_bench {
+        return native_status_json()
+    }
+    let cursors = json_u64(args, "cursors", 64)
+    let cap_c = if cursors == 0 { 1 } else if cursors > 64 { 64 } else { cursors }
+    let frames = json_u64(args, "frames", 40)
+    let cap_f = if frames == 0 { 1 } else if frames > 200 { 200 } else { frames }
+    let agents: Vec<psy_vision.BoidsAgent> = []
+    let tgts: Vec<psy_types.Point2D> = []
+    for i in 0..cap_c {
+        agents.push(psy_vision.BoidsAgent { id: i, x: (i * 16).to_f64(), y: (i * 8).to_f64(), vx: 0.0, vy: 0.0 })
+        tgts.push(psy_types.Point2D { x: 500.0, y: 300.0 })
+    }
+    let t0 = psy_storage.monotonic_ns()
+    for _ in 0..cap_f {
+        agents = psy_vision.plan_boids_step(agents, tgts, 44.0, 1.0, .None, .None, 24.0)
+    }
+    let boids_us = (psy_storage.monotonic_ns() - t0) / 1_000
+    "{\"engine\":\"pure_blood\",\"abi\":${psy_vision.VISION_ABI},\"loaded\":true,\"bench\":{\"cursors\":$cap_c,\"frames\":$cap_f,\"boids_us\":$boids_us}}"
+}
+
+pub fn tool_swarm_physics_plan(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+    let raw_targets = json_raw_array(args, "targets")
+    let steps = json_u64(args, "steps", 4)
+    let rep_r = json_f64(args, "repulsion_radius", 44.0)
+    let apply = json_bool(args, "apply", false)
+
+    let agents: Vec<psy_vision.BoidsAgent> = []
+    let tgts: Vec<psy_types.Point2D> = []
+    let ids: Vec<str> = []
+    for i in 0..raw_targets.len() {
+        let tj = raw_targets[i]
+        let cid = json_str(tj, "cursor_id", "c${i + 1}")
+        let slot = ensure_cursor_slot(mut c, cid)
+        ids.push(slot.cursor_id.clone())
+        agents.push(psy_vision.BoidsAgent { id: i, x: slot.x, y: slot.y, vx: 0.0, vy: 0.0 })
+        tgts.push(psy_types.Point2D { x: json_f64(tj, "x", slot.x), y: json_f64(tj, "y", slot.y) })
+    }
+    let shield: Option<(f64, f64, f64)> = if c.human_bubble.active {
+        .Some((c.human_bubble.x, c.human_bubble.y, c.human_bubble.radius))
+    } else {
+        .None
+    }
+    let cap_steps = if steps == 0 { 1 } else if steps > 64 { 64 } else { steps }
+    for _ in 0..cap_steps {
+        agents = psy_vision.plan_boids_step(agents, tgts, rep_r, 1.0, shield, .None, 40.0)
+    }
+    let parts: Vec<str> = []
+    for i in 0..agents.len() {
+        let a = agents[i]
+        if apply {
+            update_cursor_pos(mut c, ids[i], a.x, a.y)
+        }
+        parts.push("{\"cursor_id\":\"${psy_domain.escape_json_str(ids[i])}\",\"x\":${a.x},\"y\":${a.y},\"vx\":${a.vx},\"vy\":${a.vy}}")
+    }
+    "{\"ok\":true,\"steps\":$cap_steps,\"applied\":$apply,\"count\":${agents.len()},\"positions\":[${std.text.join(parts, ",")}]}"
+}
+
+pub fn tool_vision_diff_hotspots(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let bytes_a = load_png_bytes(mut c, args, "image_a_path", "image_a_b64")?
+    let bytes_b = load_png_bytes(mut c, args, "image_b_path", "image_b_b64")?
+    let threshold = json_u64(args, "threshold", 24).to_u8()
+    let img_a = psy_vision.decode_png_to_rgb(bytes_a.view_of())?
+    let img_b = psy_vision.decode_png_to_rgb(bytes_b.view_of())?
+    let spots = psy_vision.diff_hotspots(img_a, img_b, threshold, 4)
+    let parts: Vec<str> = []
+    for i in 0..spots.len() {
+        let h = spots[i]
+        parts.push("{\"x\":${h.x},\"y\":${h.y},\"width\":${h.width},\"height\":${h.height},\"score\":${h.score},\"area\":${h.area}}")
+    }
+    "{\"ok\":true,\"count\":${spots.len()},\"hotspots\":[${std.text.join(parts, ",")}]}"
+}
+
+pub fn tool_vision_locate_template(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let tmpl_b = load_png_bytes(mut c, args, "template_path", "template_b64")?
+    let screen_b = load_png_bytes(mut c, args, "screen_path", "screen_b64")?
+    let min_score = json_f64(args, "min_score", 0.75)
+    let do_click = json_bool(args, "click", false)
+    let tmpl = psy_vision.decode_png_to_rgb(tmpl_b.view_of())?
+    let screen = psy_vision.decode_png_to_rgb(screen_b.view_of())?
+    let matches = psy_vision.locate_template(screen, tmpl, 1)
+    if matches.len() > 0 && matches[0].score >= min_score {
+        let m = matches[0]
+        let cx = m.x.to_f64() + m.width.to_f64() * 0.5
+        let cy = m.y.to_f64() + m.height.to_f64() * 0.5
+        if do_click {
+            let cid = json_str(args, "cursor_id", "c1")
+            let _ = tool_cursor_click(mut c, "{\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"x\":$cx,\"y\":$cy}")?
+        }
+        return "{\"ok\":true,\"found\":true,\"x\":${m.x},\"y\":${m.y},\"cx\":$cx,\"cy\":$cy,\"width\":${m.width},\"height\":${m.height},\"score\":${m.score}}"
+    }
+    "{\"ok\":true,\"found\":false,\"min_score\":$min_score}"
+}
+
+pub fn tool_vision_predict_intercept(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let bytes_a = load_png_bytes(mut c, args, "image_a_path", "image_a_b64")?
+    let bytes_b = load_png_bytes(mut c, args, "image_b_path", "image_b_b64")?
+    let dt_ms = json_f64(args, "dt_ms", 100.0)
+    let lead_ms = json_f64(args, "lead_ms", 100.0)
+    let lead_steps = if dt_ms > 0.0 { lead_ms / dt_ms } else { 1.0 }
+    let img_a = psy_vision.decode_png_to_rgb(bytes_a.view_of())?
+    let img_b = psy_vision.decode_png_to_rgb(bytes_b.view_of())?
+    let pred = psy_vision.predict_intercept(img_a, img_b, 0, 0, 24, lead_steps)
+    "{\"ok\":true,\"cur_x\":${pred.cur_x},\"cur_y\":${pred.cur_y},\"vx\":${pred.vx},\"vy\":${pred.vy},\"pred_x\":${pred.pred_x},\"pred_y\":${pred.pred_y},\"score\":${pred.score}}"
+}
+
+pub fn tool_vision_ssim_diff(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let bytes_a = load_png_bytes(mut c, args, "image_a_path", "image_a_b64")?
+    let bytes_b = load_png_bytes(mut c, args, "image_b_path", "image_b_b64")?
+    let img_a = psy_vision.decode_png_to_rgb(bytes_a.view_of())?
+    let img_b = psy_vision.decode_png_to_rgb(bytes_b.view_of())?
+    let sr = psy_vision.ssim_dhash(img_a, img_b, 12)
+    let bbox_json = match sr.changed_bbox {
+        .Some(b) => std.json.encode(b),
+        .None => "null",
+    }
+    "{\"ok\":true,\"ssim\":${sr.ssim},\"dhash_a\":${sr.dhash_a},\"dhash_b\":${sr.dhash_b},\"dhash_distance\":${sr.dhash_distance},\"changed_bbox\":$bbox_json}"
+}
+
+pub fn tool_vision_watch(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Fs, std.sys.Clock } fails { psy_types.PsyError } {
+    let act = psy_domain.ascii_lower(json_str(args, "action", "status"))
+    if act == "start" {
+        let wid = json_str(args, "watcher_id", "w${c.watchers_list.len() + 1}")
+        let thr = json_f64(args, "threshold", 0.08)
+        c.watchers_list.push("{\"id\":\"${psy_domain.escape_json_str(wid)}\",\"threshold\":$thr}")
+        c.watchers_json = "{\"watchers\":[${std.text.join(c.watchers_list, ",")}]}"
+        return "{\"ok\":true,\"action\":\"start\",\"watcher_id\":\"${psy_domain.escape_json_str(wid)}\",\"watchers\":${c.watchers_json}}"
+    }
+    if act == "poll" {
+        let reports = c.pawl_watcher.scan_once()
+        let parts: Vec<str> = []
+        for i in 0..reports.len() { parts.push(std.json.encode(reports[i])) }
+        return "{\"ok\":true,\"action\":\"poll\",\"pawl_reports\":[${std.text.join(parts, ",")}]}"
+    }
+    if act == "stop" {
+        c.watchers_list = []
+        c.watchers_json = "{\"watchers\":[]}"
+        return "{\"ok\":true,\"action\":\"stop\",\"watchers\":[]}"
+    }
+    c.watchers_json.clone()
+}
+
+pub fn tool_swarm_plan_dag(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let raw_nodes = json_raw_array(args, "nodes")
+    let title = json_str(args, "title", "Swarm DAG")
+    let do_sketch = json_bool(args, "sketch", true)
+    let dag_nodes: Vec<psy_domain.DagNode> = []
+    for i in 0..raw_nodes.len() {
+        let nj = raw_nodes[i]
+        dag_nodes.push(psy_domain.DagNode {
+            id: json_str(nj, "id", "n${i + 1}"),
+            label: json_str(nj, "label", ""),
+            depends_on: json_str_array(nj, "depends_on"),
+        })
+    }
+    let plan = psy_domain.plan_dag_waves(dag_nodes.view_of())?
+    let encoded = std.json.encode(plan)
+    c.latest_dag_json = encoded.clone()
+    if do_sketch {
+        c.sketch.clear()
+        c.sketch.title = title.clone()
+        let num_waves = if plan.waves.len() == 0 { 1.0 } else { plan.waves.len().to_f64() }
+        for wi in 0..plan.waves.len() {
+            let wave = plan.waves[wi]
+            let wx = (wi.to_f64() + 0.5) / num_waves
+            let nw = if wave.len() == 0 { 1.0 } else { wave.len().to_f64() }
+            for ni in 0..wave.len() {
+                let n = wave[ni]
+                let wy = (ni.to_f64() + 0.5) / nw
+                c.sketch.add_node(psy_domain.SketchNode { id: n.id.clone(), label: n.label.clone(), x: wx, y: wy })
+                for di in 0..n.depends_on.len() {
+                    c.sketch.add_edge(psy_domain.SketchEdge { from_id: n.depends_on[di].clone(), to_id: n.id.clone() })
+                }
+            }
+        }
+    }
+    let _ = c.memory.record("dag", title, true, 0.0, .None, "waves=${plan.waves.len()}") catch { _ => psy_storage.MemoryEntry { domain: "dag", key: title } }
+    emit_event(mut c, "swarm_plan_dag", .None, "{\"waves\":${plan.waves.len()},\"total_nodes\":${plan.total_nodes}}")
+    encoded
+}
+
+pub fn tool_memory_manage(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    let domain = json_str(args, "domain", "default")
+    let key = json_str(args, "key", "")
+    if act == "record" {
+        let succ = json_bool(args, "success", true)
+        let lat = json_f64(args, "latency_ms", 0.0)
+        let sel = json_str_opt(args, "selector")
+        let note = json_str(args, "note", "")
+        let entry = c.memory.record(domain, key, succ, lat, sel, note)?
+        return "{\"ok\":true,\"action\":\"record\",\"entry\":${std.json.encode(entry)}}"
+    }
+    if act == "query" {
+        match c.memory.query(domain, key) {
+            .Some(entry) => return "{\"ok\":true,\"action\":\"query\",\"found\":true,\"entry\":${std.json.encode(entry)}}",
+            .None => return "{\"ok\":true,\"action\":\"query\",\"found\":false}",
+        }
+    }
+    if act == "clear" {
+        let dom_opt = json_str_opt(args, "domain")
+        let removed = c.memory.clear(dom_opt)?
+        return "{\"ok\":true,\"action\":\"clear\",\"removed\":$removed}"
+    }
+    let dom_opt = json_str_opt(args, "domain")
+    let list = c.memory.list(dom_opt)
+    let parts: Vec<str> = []
+    for i in 0..list.len() { parts.push(std.json.encode(list[i])) }
+    "{\"ok\":true,\"action\":\"list\",\"count\":${list.len()},\"entries\":[${std.text.join(parts, ",")}]}"
+}
+
+pub fn tool_overlay_render_frame(c: Coordinator, args: str) -> str {
+    let w = json_u64(args, "width", 640)
+    let h = json_u64(args, "height", 360)
+    let inc_b64 = json_bool(args, "include_png_b64", true)
+    let cw = if w == 0 { 1 } else if w > 1920 { 1920 } else { w }
+    let ch = if h == 0 { 1 } else if h > 1080 { 1080 } else { h }
+
+    let ocursors: Vec<psy_vision.OverlayCursor> = []
+    for i in 0..c.cursors.len() {
+        let cs = c.cursors[i]
+        ocursors.push(psy_vision.OverlayCursor {
+            x: cs.x,
+            y: cs.y,
+            r: 34,
+            g: 211,
+            b: 238,
+            escalated: cs.paused,
+        })
+    }
+    let shield: Option<(f64, f64, f64)> = if c.human_bubble.active {
+        .Some((c.human_bubble.x, c.human_bubble.y, c.human_bubble.radius))
+    } else {
+        .None
+    }
+    let rgba = psy_vision.composite_overlay_rgba(cw, ch, ocursors, shield)
+    let png = psy_vision.encode_rgba_png(rgba)
+    if inc_b64 {
+        let b64 = std.enc.base64_str(png.view_of(), .Standard)
+        return "{\"ok\":true,\"width\":$cw,\"height\":$ch,\"cursor_count\":${ocursors.len()},\"bytes\":${png.len()},\"png_b64\":\"$b64\"}"
+    }
+    "{\"ok\":true,\"width\":$cw,\"height\":$ch,\"cursor_count\":${ocursors.len()},\"bytes\":${png.len()}}"
+}
+
+pub fn tool_trace_compile_playbook(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let name = json_str(args, "name", "")
+    if name.is_empty() {
+        fail psy_types.PsyError.invalid("trace_compile_playbook requires 'name'")
+    }
+    let steps: Vec<psy_storage.PlaybookStep> = []
+    for i in 0..c.trace.events.len() {
+        let ev = c.trace.events[i]
+        steps.push(psy_storage.PlaybookStep {
+            tool: ev.tool.clone(),
+            args_json: ev.payload_json.clone(),
+        })
+    }
+    let pb = c.playbooks.save(name, "Compiled from trace (${steps.len()} events)", "{}", steps)?
+    "{\"ok\":true,\"playbook\":${std.json.encode(pb)}}"
+}

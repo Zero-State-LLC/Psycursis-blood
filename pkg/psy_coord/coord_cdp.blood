@@ -1,0 +1,1198 @@
+namespace psy_coord
+
+pub fn tool_cdp_list_tabs(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+    let url_opt: Option<str> = match json_str_opt(args, "cdp_url") {
+        .Some(u) => if u.trim().is_empty() { c.cdp_url.clone() } else { Option.Some(u.trim()) },
+        .None => c.cdp_url.clone(),
+    }
+    let .Some(url) = url_opt else {
+        return "{\"ok\":true,\"connected\":false,\"tabs\":[],\"note\":\"no cdp_url configured\"}"
+    }
+    let tabs = psy_net.list_cdp_targets(url)?
+    let parts: Vec<str> = []
+    for i in 0..tabs.len() {
+        parts.push(std.json.encode(tabs[i]))
+    }
+    "{\"ok\":true,\"connected\":true,\"cdp_url\":\"${psy_domain.escape_json_str(url)}\",\"count\":${tabs.len()},\"tabs\":[${std.text.join(parts, ",")}]}"
+}
+
+pub fn tool_cdp_new_tab(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+    let target_url = json_str(args, "url", "about:blank")
+    psy_domain.enforce_url_policy(target_url, c.policy)?
+    let cdp_opt: Option<str> = match json_str_opt(args, "cdp_url") {
+        .Some(u) => if u.trim().is_empty() { c.cdp_url.clone() } else { Option.Some(u.trim()) },
+        .None => c.cdp_url.clone(),
+    }
+    let .Some(cdp_base) = cdp_opt else {
+        return "{\"ok\":false,\"error\":\"no cdp_url configured\",\"url\":\"${psy_domain.escape_json_str(target_url)}\"}"
+    }
+    let tab = psy_net.new_cdp_tab(cdp_base, target_url)?
+    if json_str_opt(args, "cursor_id") is .Some(cid) {
+        if find_cursor_idx(c, cid) is .Some(idx) {
+            let next = c.cursors[idx].clone()
+            next.cdp_target_id = .Some(tab.id.clone())
+            let _ = std.mem.replace(mut c.cursors[idx], next)
+        }
+        if c.cdp_pool is .Some(pool) {
+            let p_owned = pool.clone()
+            p_owned.assign_cursor(cid, tab.id.clone())
+            c.cdp_pool = .Some(p_owned)
+        }
+    }
+    "{\"ok\":true,\"tab\":${std.json.encode(tab)}}"
+}
+
+pub fn tool_cdp_close_tab(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+    let tid = json_str(args, "target_id", "")
+    if tid.is_empty() {
+        fail psy_types.PsyError.invalid("cdp_close_tab requires 'target_id'")
+    }
+    let cdp_opt: Option<str> = match json_str_opt(args, "cdp_url") {
+        .Some(u) => if u.trim().is_empty() { c.cdp_url.clone() } else { Option.Some(u.trim()) },
+        .None => c.cdp_url.clone(),
+    }
+    let .Some(cdp_base) = cdp_opt else {
+        return "{\"ok\":false,\"error\":\"no cdp_url configured\",\"target_id\":\"${psy_domain.escape_json_str(tid)}\"}"
+    }
+    let closed = psy_net.close_cdp_tab(cdp_base, tid)?
+    for i in 0..c.cursors.len() {
+        if c.cursors[i].cdp_target_id == .Some(tid.clone()) {
+            let next = c.cursors[i].clone()
+            next.cdp_target_id = .None
+            let _ = std.mem.replace(mut c.cursors[i], next)
+        }
+    }
+    "{\"ok\":$closed,\"target_id\":\"${psy_domain.escape_json_str(tid)}\"}"
+}
+
+pub fn tool_cdp_attach_tabs(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    if json_str_opt(args, "cdp_url") is .Some(u) {
+        let t = u.trim()
+        if !t.is_empty() {
+            c.cdp_url = .Some(t.clone())
+            c.target.cdp_url = .Some(t.clone())
+            c.cdp_pool = .Some(psy_net.CdpPool.new(t))
+        }
+    }
+    if json_str_opt(args, "mode") is .Some(m) {
+        if !m.trim().is_empty() { c.cdp_mode = m.trim() }
+    }
+    let .Some(base_url) = c.cdp_url.clone() else {
+        return "{\"ok\":false,\"attached\":0,\"error\":\"no cdp_url configured\"}"
+    }
+    let pool = match c.cdp_pool {
+        .Some(p) => p.clone(),
+        .None => psy_net.CdpPool.new(base_url),
+    }
+    let _ = pool.refresh_targets()?
+    let page_ids: Vec<str> = []
+    for i in 0..pool.targets.len() {
+        if pool.targets[i].target_type == "page" {
+            page_ids.push(pool.targets[i].id.clone())
+        }
+    }
+    if page_ids.is_empty() {
+        for i in 0..pool.targets.len() {
+            page_ids.push(pool.targets[i].id.clone())
+        }
+    }
+    let attached: u64 = 0
+    let assign_parts: Vec<str> = []
+    if page_ids.len() > 0 {
+        for i in 0..c.cursors.len() {
+            let tid = page_ids[i % page_ids.len()].clone()
+            pool.assign_cursor(c.cursors[i].cursor_id, tid.clone())
+            let next = c.cursors[i].clone()
+            next.cdp_target_id = .Some(tid.clone())
+            let _ = std.mem.replace(mut c.cursors[i], next)
+            assign_parts.push("\"${psy_domain.escape_json_str(c.cursors[i].cursor_id)}\":\"${psy_domain.escape_json_str(tid)}\"")
+            attached = attached + 1
+        }
+    }
+    c.cdp_pool = .Some(pool)
+    let connected = ensure_cdp_connected(mut c)
+    emit_event(mut c, "cdp_attach_tabs", .None, "{\"attached\":$attached,\"connected\":$connected}")
+    "{\"ok\":true,\"connected\":$connected,\"attached\":$attached,\"mode\":\"${psy_domain.escape_json_str(c.cdp_mode)}\",\"assignments\":{${std.text.join(assign_parts, ",")}}}"
+}
+
+pub fn tool_cdp_navigate(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let url = json_str(args, "url", "")
+    if url.trim().is_empty() {
+        fail psy_types.PsyError.invalid("cdp_navigate requires non-empty 'url'")
+    }
+    psy_domain.enforce_url_policy(url, c.policy)?
+    let before_snap = if json_field_raw(args, "expect").is_some() {
+        capture_page_state_snapshot(mut c)
+    } else {
+        psy_domain.PageStateSnapshot {}
+    }
+
+    let mode = "offline_record"
+    if ensure_cdp_connected(mut c) {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try s.navigate(url)
+                put_cdp_session(mut c, move s)
+                match res {
+                    .Ok(_) => { mode = "cdp" },
+                    .Err(e) => fail e,
+                }
+            },
+            .None => {},
+        }
+    }
+    c.last_dom_url = url.clone()
+    let expect_json = match evaluate_optional_expect(mut c, args, before_snap)? {
+        .Some(ej) => ej,
+        .None => "null",
+    }
+    emit_event(mut c, "cdp_navigate", json_str_opt(args, "cursor_id"), "{\"url\":\"${psy_domain.escape_json_str(url)}\",\"mode\":\"$mode\"}")
+    "{\"ok\":true,\"url\":\"${psy_domain.escape_json_str(url)}\",\"mode\":\"$mode\",\"check\":$expect_json}"
+}
+
+pub fn tool_cdp_snapshot(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let fmt = psy_domain.ascii_lower(json_str(args, "format", "json"))
+    let max_els = json_u64(args, "max_elements", c.tuning.max_elements_per_snapshot)
+    let interactive_only = json_bool(args, "interactive_only", false)
+    let compact = json_bool(args, "compact", false)
+    let sel_filter = json_str(args, "selector", "")
+    let include_webmcp = json_bool(args, "include_webmcp", false)
+    let all_tabs = json_bool(args, "all_tabs", false)
+    let save_base = json_str_opt(args, "save_baseline")
+    let diff_base = json_str_opt(args, "diff_baseline")
+
+    let mode = "offline"
+    let elements_json = c.last_dom_elements_json.clone()
+    let webmcp_json = "[]"
+    let ax_text = ""
+    let page_url = c.last_dom_url.clone()
+
+    if ensure_cdp_connected(mut c) {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try {
+                    let djson = s.snapshot_dom(interactive_only, max_els)?
+                    let u = s.evaluate_js("location.href", false) catch { _ => "" }
+                    let t = s.evaluate_js("document.title", false) catch { _ => "" }
+                    let wm = if include_webmcp || fmt == "webmcp" {
+                        s.snapshot_webmcp() catch { _ => "[]" }
+                    } else {
+                        "[]"
+                    }
+                    let ax = if fmt == "ax_compact" {
+                        s.snapshot_ax_compact(interactive_only, sel_filter) catch { _ => "" }
+                    } else {
+                        ""
+                    }
+                    (djson, u, t, wm, ax)
+                }
+                put_cdp_session(mut c, move s)
+                match res {
+                    .Ok(tup) => {
+                        elements_json = tup.0.clone()
+                        page_url = tup.1.clone()
+                        let _ = tup.2
+                        webmcp_json = tup.3
+                        ax_text = tup.4
+                        c.last_dom_elements_json = tup.0
+                        c.last_dom_url = tup.1
+                        mode = "cdp"
+                    },
+                    .Err(e) => fail e,
+                }
+            },
+            .None => {},
+        }
+    }
+
+    let dom_els = parse_dom_elements_from_json(elements_json)
+    if fmt == "ax_compact" && ax_text.is_empty() {
+        let sel_opt: Option<str> = if sel_filter.trim().is_empty() { .None } else { .Some(sel_filter.trim()) }
+        let ax_res = psy_domain.format_ax_snapshot(dom_els.view_of(), interactive_only, compact, sel_opt, max_els, page_url, "")
+        ax_text = ax_res.ax_text
+    }
+
+    if save_base is .Some(bname) {
+        if !bname.trim().is_empty() {
+            let _ = c.baselines.save_snapshot(bname.trim(), page_url, elements_json)?
+        }
+    }
+
+    let diff_json = "null"
+    if diff_base is .Some(bname) {
+        if !bname.trim().is_empty() {
+            if c.baselines.load_snapshot(bname.trim())? is .Some(prev) {
+                let before_els = parse_dom_elements_from_json(prev.elements_json)
+                let d = psy_domain.diff_snapshots(before_els.view_of(), dom_els.view_of())
+                diff_json = std.json.encode(d)
+            }
+        }
+    }
+
+    if fmt == "webmcp" {
+        return "{\"ok\":true,\"format\":\"webmcp\",\"mode\":\"$mode\",\"all_tabs\":$all_tabs,\"tools\":$webmcp_json}"
+    }
+    if fmt == "ax_compact" {
+        return "{\"ok\":true,\"format\":\"ax_compact\",\"mode\":\"$mode\",\"all_tabs\":$all_tabs,\"element_count\":${dom_els.len()},\"ax_text\":\"${psy_domain.escape_json_str(ax_text)}\",\"webmcp_tools\":$webmcp_json,\"diff\":$diff_json}"
+    }
+    "{\"ok\":true,\"format\":\"json\",\"mode\":\"$mode\",\"all_tabs\":$all_tabs,\"url\":\"${psy_domain.escape_json_str(page_url)}\",\"element_count\":${dom_els.len()},\"elements\":$elements_json,\"webmcp_tools\":$webmcp_json,\"diff\":$diff_json}"
+}
+
+pub fn tool_cdp_press_key(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let key = json_str(args, "key", "")
+    if key.is_empty() {
+        fail psy_types.PsyError.invalid("cdp_press_key requires 'key'")
+    }
+    let before_snap = if json_field_raw(args, "expect").is_some() {
+        capture_page_state_snapshot(mut c)
+    } else {
+        psy_domain.PageStateSnapshot {}
+    }
+    let mode = "offline"
+    if ensure_cdp_connected(mut c) {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try s.press_key(key)
+                put_cdp_session(mut c, move s)
+                match res { .Ok(_) => { mode = "cdp" }, .Err(e) => fail e }
+            },
+            .None => {},
+        }
+    }
+    let expect_json = match evaluate_optional_expect(mut c, args, before_snap)? {
+        .Some(ej) => ej,
+        .None => "null",
+    }
+    "{\"ok\":true,\"key\":\"${psy_domain.escape_json_str(key)}\",\"mode\":\"$mode\",\"check\":$expect_json}"
+}
+
+pub fn tool_cdp_select_option(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let ref_id = json_str(args, "ref", "")
+    let value = json_str(args, "value", "")
+    if ref_id.is_empty() {
+        fail psy_types.PsyError.invalid("cdp_select_option requires 'ref'")
+    }
+    let before_snap = if json_field_raw(args, "expect").is_some() {
+        capture_page_state_snapshot(mut c)
+    } else {
+        psy_domain.PageStateSnapshot {}
+    }
+    let mode = "offline"
+    let matched = true
+    if ensure_cdp_connected(mut c) {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try s.select_option(ref_id, value)
+                put_cdp_session(mut c, move s)
+                match res { .Ok(b) => { matched = b; mode = "cdp" }, .Err(e) => fail e }
+            },
+            .None => {},
+        }
+    }
+    let expect_json = match evaluate_optional_expect(mut c, args, before_snap)? {
+        .Some(ej) => ej,
+        .None => "null",
+    }
+    "{\"ok\":$matched,\"ref\":\"${psy_domain.escape_json_str(ref_id)}\",\"value\":\"${psy_domain.escape_json_str(value)}\",\"mode\":\"$mode\",\"check\":$expect_json}"
+}
+
+pub fn tool_cdp_wait_for(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let sel = json_str(args, "selector", "")
+    let text = json_str(args, "text", "")
+    let timeout_ms = json_u64(args, "timeout_ms", 5000)
+    let poll_ms = json_u64(args, "poll_ms", c.tuning.wait_poll_ms)
+    let safe_poll = if poll_ms < 20 { 20 } else { poll_ms }
+
+    if ensure_cdp_connected(mut c) {
+        let start_ns = psy_storage.monotonic_ns()
+        let deadline_ns = start_ns + timeout_ms * 1_000_000
+        while true {
+            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+            let found = false
+            match move sess_opt {
+                .Some(s_val) => {
+                let s = move s_val
+                    let res = try {
+                        let ok_sel = if sel.is_empty() {
+                            true
+                        } else {
+                            let esc_s = psy_domain.escape_json_str(sel)
+                            s.evaluate_js("Boolean(document.querySelector(\"$esc_s\"))", false)? == "true"
+                        }
+                        let ok_txt = if text.is_empty() {
+                            true
+                        } else {
+                            let body = s.evaluate_js("(document.body ? document.body.innerText : '')", false)?
+                            psy_domain.ascii_lower(body).contains(psy_domain.ascii_lower(text))
+                        }
+                        ok_sel && ok_txt
+                    }
+                    put_cdp_session(mut c, move s)
+                    if res is .Ok(f) { found = f }
+                },
+                .None => {},
+            }
+            if found {
+                let elapsed = (psy_storage.monotonic_ns() - start_ns) / 1_000_000
+                return "{\"ok\":true,\"found\":true,\"elapsed_ms\":$elapsed,\"mode\":\"cdp\"}"
+            }
+            if psy_storage.monotonic_ns() >= deadline_ns {
+                return "{\"ok\":false,\"found\":false,\"timeout_ms\":$timeout_ms,\"mode\":\"cdp\"}"
+            }
+            std.sys.Clock.sleep(std.time.Duration { ns: (safe_poll * 1_000_000).to_i64() })
+        }
+    }
+    "{\"ok\":true,\"found\":false,\"mode\":\"offline\",\"note\":\"no live CDP session connected\"}"
+}
+
+pub fn tool_cdp_extract(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let mode = json_str(args, "mode", "text")
+    let max_chars = json_u64(args, "max_chars", 4000)
+    let raw_content = ""
+    let exec_mode = "offline"
+    if ensure_cdp_connected(mut c) {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try s.extract_content(mode)
+                put_cdp_session(mut c, move s)
+                match res { .Ok(v) => { raw_content = v; exec_mode = "cdp" }, .Err(e) => fail e }
+            },
+            .None => {},
+        }
+    }
+    let clean = if c.policy.redact_secrets {
+        psy_domain.redact_sensitive_text(raw_content)
+    } else {
+        raw_content
+    }
+    let truncated = if clean.len() > max_chars {
+        let end = clean.floor_char_boundary(max_chars)
+        clean[0..end].clone()
+    } else {
+        clean
+    }
+
+    // Optional typed schema validation via psy_domain.extract_with_schema_json
+    let schema_json = "null"
+    if json_field_raw(args, "schema") is .Some(sraw) {
+        let fields: Vec<psy_domain.SchemaField> = []
+        let bytes = std.bytes.of_str(sraw)
+        let cur = std.json.Cursor.new(bytes.view_of())
+        let sk = cur.kind() catch { std.json.Bad { .. } => .Null }
+        if sk == .Object {
+            while true {
+                let nf = cur.next_field() catch { std.json.Bad { .. } => break }
+                let .Some(field) = nf else { break }
+                let fname = field.key_str() catch { std.json.Bad { .. } => "" }
+                let fk = field.value.kind() catch { std.json.Bad { .. } => .Null }
+                let ftype = if fk == .Str {
+                    field.value.as_str() catch { std.json.Bad { .. } => "string" }
+                } else if fk == .Object {
+                    field.value.str_or("type", "string") catch { std.json.Bad { .. } => "string" }
+                } else {
+                    "string"
+                }
+                let req = if fk == .Object {
+                    field.value.bool_or("required", true) catch { std.json.Bad { .. } => true }
+                } else {
+                    true
+                }
+                if !fname.is_empty() {
+                    fields.push(psy_domain.SchemaField { name: fname, field_type: ftype, required: req })
+                }
+            }
+        }
+        if fields.len() > 0 {
+            let candidate_json = if truncated.trim().starts_with("{") { truncated.trim() } else { "{}" }
+            let vr = try psy_domain.extract_with_schema_json(candidate_json, fields.view_of())
+            match vr {
+                .Ok(res) => { schema_json = std.json.encode(res) },
+                .Err(e) => { schema_json = "{\"valid\":false,\"error\":\"${psy_domain.escape_json_str(e.message)}\"}" },
+            }
+        }
+    }
+    "{\"ok\":true,\"mode\":\"$exec_mode\",\"extract_mode\":\"${psy_domain.escape_json_str(mode)}\",\"length\":${truncated.len()},\"content\":\"${psy_domain.escape_json_str(truncated)}\",\"schema_validation\":$schema_json}"
+}
+
+pub fn tool_cdp_screenshot(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let out_path_opt = json_str_opt(args, "out_path")
+    let hide_overlay = json_bool(args, "hide_overlay", true)
+    let annotate = json_bool(args, "annotate", false)
+    let save_base = json_str_opt(args, "save_baseline")
+    let diff_base = json_str_opt(args, "diff_baseline")
+
+    let png_bytes: Vec<u8> = []
+    let mode = "offline"
+    if ensure_cdp_connected(mut c) {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try s.capture_screenshot_png(hide_overlay)
+                put_cdp_session(mut c, move s)
+                match res { .Ok(b) => { png_bytes = b; mode = "cdp" }, .Err(e) => fail e }
+            },
+            .None => {},
+        }
+    } else {
+        // Synthesize honest fallback frame when offline? No, return explicit offline status unless baseline exists.
+        if save_base.is_none() && diff_base.is_none() && out_path_opt.is_none() {
+            return "{\"ok\":false,\"mode\":\"offline\",\"error\":\"no live CDP session connected\"}"
+        }
+        let img = psy_vision.RgbImage.filled(64, 36, 12, 18, 34)
+        png_bytes = psy_vision.encode_rgb_png(img)
+        mode = "synthetic_offline"
+    }
+
+    if annotate && png_bytes.len() > 0 {
+        let boxes: Vec<psy_vision.AnnotationBox> = []
+        let dom_els = parse_dom_elements_from_json(c.last_dom_elements_json)
+        let cap = if dom_els.len() > 12 { 12 } else { dom_els.len() }
+        for i in 0..cap {
+            let el = dom_els[i]
+            boxes.push(psy_vision.AnnotationBox {
+                ref_id: if el.ref_id.is_empty() { "e${i + 1}" } else { el.ref_id.clone() },
+                label: el.label.clone(),
+                reason: el.role.clone(),
+                bounds: psy_types.IntRect {
+                    x: if el.x > el.width * 0.5 { (el.x - el.width * 0.5).to_u64() } else { 0 },
+                    y: if el.y > el.height * 0.5 { (el.y - el.height * 0.5).to_u64() } else { 0 },
+                    width: if el.width > 1.0 { el.width.to_u64() } else { 24 },
+                    height: if el.height > 1.0 { el.height.to_u64() } else { 18 },
+                },
+                color: psy_types.RgbaColor { r: 34, g: 211, b: 238, a: 255 },
+                priority: 0.9,
+                destructive: psy_domain.is_destructive_text(el.label),
+            })
+        }
+        if boxes.len() > 0 {
+            let ann = try psy_vision.render_annotated_png(png_bytes.view_of(), boxes, true)
+            if ann is .Ok(ab) {
+                png_bytes = ab
+            }
+        }
+    }
+
+    if save_base is .Some(bname) {
+        if !bname.trim().is_empty() {
+            let _ = c.baselines.save_screenshot(bname.trim(), png_bytes.view_of())?
+        }
+    }
+
+    let diff_json = "null"
+    if diff_base is .Some(bname) {
+        if !bname.trim().is_empty() {
+            if c.baselines.load_screenshot(bname.trim())? is .Some(prev_b) {
+                let ia = try psy_vision.decode_png_to_rgb(prev_b.view_of())
+                let ib = try psy_vision.decode_png_to_rgb(png_bytes.view_of())
+                if ia is .Ok(img_a) && ib is .Ok(img_b) {
+                    let sr = psy_vision.ssim_dhash(img_a, img_b, 12)
+                    diff_json = "{\"ssim\":${sr.ssim},\"dhash_distance\":${sr.dhash_distance}}"
+                }
+            }
+        }
+    }
+
+    if out_path_opt is .Some(p) {
+        if !p.trim().is_empty() {
+            psy_storage.atomic_write_bytes(p.trim(), png_bytes.view_of())?
+            return "{\"ok\":true,\"mode\":\"$mode\",\"out_path\":\"${psy_domain.escape_json_str(p.trim())}\",\"bytes\":${png_bytes.len()},\"annotated\":$annotate,\"diff\":$diff_json}"
+        }
+    }
+    let b64 = std.enc.base64_str(png_bytes.view_of(), .Standard)
+    "{\"ok\":true,\"mode\":\"$mode\",\"bytes\":${png_bytes.len()},\"annotated\":$annotate,\"data_b64\":\"$b64\",\"diff\":$diff_json}"
+}
+
+pub fn tool_fill_form_parallel(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let fields = json_raw_array(args, "fields")
+    let observe = json_bool(args, "observe", false)
+    let results: Vec<str> = []
+    let filled: u64 = 0
+    for i in 0..fields.len() {
+        let fj = fields[i]
+        let default_cid = if c.cursors.len() > 0 {
+            c.cursors[i % c.cursors.len()].cursor_id
+        } else {
+            "c1"
+        }
+        let cid = json_str(fj, "cursor_id", default_cid)
+        let slot = ensure_cursor_slot(mut c, cid)
+        let owner = json_str_opt(fj, "owner")
+        check_lease_access(mut c, slot.cursor_id, owner, json_f64_opt(fj, "x"), json_f64_opt(fj, "y"))?
+        let val = match json_str_opt(fj, "value") {
+            .Some(v) => v,
+            .None => json_str(fj, "text", ""),
+        }
+        let do_click = json_bool(fj, "click", false)
+        let ref_opt = json_str_opt(fj, "ref")
+        let target = parse_target_override(c, fj)
+        let mode = "mock"
+        if c.cdp_session.is_some() {
+            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+            match move sess_opt {
+                .Some(s_val) => {
+                let s = move s_val
+                    let res = try {
+                        if do_click {
+                            if ref_opt is .Some(r) {
+                                s.click_selector_or_ref(r)?
+                            }
+                            "cdp_click"
+                        } else if ref_opt is .Some(r) {
+                            let _ = s.fill_element(r, val)?
+                            "cdp_fill"
+                        } else {
+                            s.type_text(val)?
+                            "cdp_type"
+                        }
+                    }
+                    put_cdp_session(mut c, move s)
+                    if res is .Ok(m) { mode = m }
+                },
+                .None => {},
+            }
+        }
+        let _ = c.mock_backend.type_text(slot.clone(), target, val, json_str_opt(fj, "element_token"), mode)
+        filled = filled + 1
+        results.push("{\"ok\":true,\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"mode\":\"$mode\",\"redacted\":true,\"chars\":${val.len()}}")
+    }
+    let obs_json = if observe {
+        "{\"filled\":$filled,\"url\":\"${psy_domain.escape_json_str(c.last_dom_url)}\"}"
+    } else {
+        "null"
+    }
+    emit_event(mut c, "fill_form_parallel", .None, "{\"filled\":$filled}")
+    "{\"ok\":true,\"filled\":$filled,\"results\":[${std.text.join(results, ",")}],\"observe\":$obs_json}"
+}
+
+pub fn tool_cdp_context_manage(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    if act == "create" {
+        let label = json_str(args, "label", "ctx")
+        let ctx_id = ""
+        if ensure_cdp_connected(mut c) {
+            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+            match move sess_opt {
+                .Some(s_val) => {
+                let s = move s_val
+                    let res = try s.create_isolated_context()
+                    put_cdp_session(mut c, move s)
+                    match res { .Ok(id) => { ctx_id = id }, .Err(e) => fail e }
+                },
+                .None => {},
+            }
+        }
+        if ctx_id.is_empty() {
+            let nonce = psy_storage.random_hex(4u64) catch { _ => "${c.contexts.len() + 1}" }
+            ctx_id = "ctx_${nonce}"
+        }
+        c.contexts.insert(ctx_id.clone(), label.clone())
+        if json_str_opt(args, "cursor_id") is .Some(cid) {
+            c.contexts.insert("bind:$cid", ctx_id.clone())
+        }
+        return "{\"ok\":true,\"action\":\"create\",\"context_id\":\"${psy_domain.escape_json_str(ctx_id)}\",\"label\":\"${psy_domain.escape_json_str(label)}\"}"
+    }
+    if act == "bind" {
+        let ctx_id = json_str(args, "context_id", "")
+        let cid = json_str(args, "cursor_id", "c1")
+        if ctx_id.is_empty() {
+            fail psy_types.PsyError.invalid("context bind requires 'context_id'")
+        }
+        c.contexts.insert("bind:$cid", ctx_id.clone())
+        return "{\"ok\":true,\"action\":\"bind\",\"context_id\":\"${psy_domain.escape_json_str(ctx_id)}\",\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\"}"
+    }
+    if act == "dispose" {
+        let ctx_id = json_str(args, "context_id", "")
+        if ctx_id.is_empty() {
+            fail psy_types.PsyError.invalid("context dispose requires 'context_id'")
+        }
+        if c.cdp_session.is_some() {
+            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+            match move sess_opt {
+                .Some(s_val) => {
+                let s = move s_val
+                    let _ = try s.dispose_context(ctx_id)
+                    put_cdp_session(mut c, move s)
+                },
+                .None => {},
+            }
+        }
+        let _ = c.contexts.remove(ctx_id)
+        return "{\"ok\":true,\"action\":\"dispose\",\"context_id\":\"${psy_domain.escape_json_str(ctx_id)}\"}"
+    }
+    let keys = c.contexts.keys_view()
+    let parts: Vec<str> = []
+    for i in 0..keys.len() {
+        let k = keys[i]
+        let v = c.contexts.lookup(k) ?? ""
+        parts.push("{\"id\":\"${psy_domain.escape_json_str(k)}\",\"label\":\"${psy_domain.escape_json_str(v)}\"}")
+    }
+    "{\"ok\":true,\"action\":\"list\",\"contexts\":[${std.text.join(parts, ",")}]}"
+}
+
+pub fn tool_cdp_session_vault(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    if act == "save" {
+        let name = json_str(args, "name", "")
+        let redact = json_bool(args, "redact", true)
+        let cookies_raw = json_raw_array(args, "cookies")
+        let cookies: Vec<psy_storage.VaultCookie> = []
+        for i in 0..cookies_raw.len() {
+            let cj = cookies_raw[i]
+            cookies.push(psy_storage.VaultCookie {
+                name: json_str(cj, "name", ""),
+                value: json_str(cj, "value", ""),
+                domain: json_str(cj, "domain", ""),
+                path: json_str(cj, "path", "/"),
+                http_only: json_bool(cj, "http_only", false),
+                secure: json_bool(cj, "secure", false),
+            })
+        }
+        let origins_json = match json_field_raw(args, "origins") {
+            .Some(o) => o,
+            .None => "{}",
+        }
+        let sum = c.vault.save(name, c.last_dom_url, cookies, origins_json, redact)?
+        return "{\"ok\":true,\"action\":\"save\",\"summary\":${std.json.encode(sum)}}"
+    }
+    if act == "load" {
+        let name = json_str(args, "name", "")
+        match c.vault.load(name)? {
+            .Some(sess) => return "{\"ok\":true,\"action\":\"load\",\"session\":${std.json.encode(sess)}}",
+            .None => fail psy_types.PsyError.not_found("vault session not found: '$name'"),
+        }
+    }
+    if act == "delete" {
+        let name = json_str(args, "name", "")
+        let deleted = c.vault.delete(name)?
+        return "{\"ok\":true,\"action\":\"delete\",\"deleted\":$deleted}"
+    }
+    let list = c.vault.list()
+    let parts: Vec<str> = []
+    for i in 0..list.len() { parts.push(std.json.encode(list[i])) }
+    "{\"ok\":true,\"action\":\"list\",\"sessions\":[${std.text.join(parts, ",")}]}"
+}
+
+pub fn tool_cdp_upload_files(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let selector = json_str(args, "selector", "")
+    let files = json_str_array(args, "files")
+    if selector.is_empty() || files.is_empty() {
+        fail psy_types.PsyError.invalid("cdp_upload_files requires 'selector' and non-empty 'files'")
+    }
+    if ensure_cdp_connected(mut c) {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try s.set_file_input_files(selector, files.clone())
+                put_cdp_session(mut c, move s)
+                match res {
+                    .Ok(_) => return "{\"ok\":true,\"mode\":\"cdp\",\"selector\":\"${psy_domain.escape_json_str(selector)}\",\"file_count\":${files.len()}}",
+                    .Err(e) => fail e,
+                }
+            },
+            .None => {},
+        }
+    }
+    "{\"ok\":false,\"mode\":\"offline\",\"error\":\"no live CDP session connected\",\"file_count\":${files.len()}}"
+}
+
+pub fn tool_cdp_wait_download(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Fs, std.sys.Clock } fails { psy_types.PsyError } {
+    let dir = json_str(args, "download_dir", c.state_dir)
+    let timeout_s = json_f64(args, "timeout_s", 10.0)
+    let before = json_str_array(args, "before_files")
+    let start_ns = psy_storage.monotonic_ns()
+    let wait_ns = if timeout_s < 0.05 { 50_000_000u64 } else { (timeout_s * 1_000_000_000.0).to_u64() }
+    let capped_wait = if wait_ns > 500_000_000u64 { 500_000_000u64 } else { wait_ns }
+    let entries = psy_storage.list_dir_safe(dir)
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        let seen = false
+        for j in 0..before.len() {
+            if before[j] == name { seen = true; break }
+        }
+        if !seen && !name.ends_with(".crdownload") && !name.ends_with(".part") {
+            let full = psy_storage.join_path(dir, name)
+            return "{\"ok\":true,\"downloaded\":true,\"file\":\"${psy_domain.escape_json_str(full)}\"}"
+        }
+    }
+    let _ = capped_wait
+    let elapsed_ms = (psy_storage.monotonic_ns() - start_ns) / 1_000_000
+    "{\"ok\":true,\"downloaded\":false,\"download_dir\":\"${psy_domain.escape_json_str(dir)}\",\"elapsed_ms\":$elapsed_ms}"
+}
+
+pub fn tool_cdp_network_capture(mut c: Coordinator, args: str) -> str needs { std.sys.Net, std.sys.Random } {
+    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    if act == "start" {
+        c.network_capturing = true
+        c.network_capture_pattern = json_str(args, "url_pattern", "*")
+        return "{\"ok\":true,\"action\":\"start\",\"capturing\":true,\"url_pattern\":\"${psy_domain.escape_json_str(c.network_capture_pattern)}\"}"
+    }
+    if act == "stop" {
+        c.network_capturing = false
+        return "{\"ok\":true,\"action\":\"stop\",\"capturing\":false}"
+    }
+    if act == "clear" {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                s.network_failures = []
+                put_cdp_session(mut c, move s)
+            },
+            .None => {},
+        }
+        return "{\"ok\":true,\"action\":\"clear\",\"count\":0}"
+    }
+    let items: Vec<str> = []
+    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+    match move sess_opt {
+        .Some(s_val) => {
+                let s = move s_val
+            let limit = json_u64(args, "limit", 50)
+            let cap = if limit < s.network_failures.len() { limit } else { s.network_failures.len() }
+            for i in 0..cap {
+                items.push(psy_domain.redact_sensitive_text(s.network_failures[i]))
+            }
+            put_cdp_session(mut c, move s)
+        },
+        .None => {},
+    }
+    "{\"ok\":true,\"action\":\"list\",\"capturing\":${c.network_capturing},\"count\":${items.len()},\"entries\":${encode_str_array(items)}}"
+}
+
+pub fn tool_cdp_network_mock(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    if act == "add" {
+        let pat = json_str(args, "url_pattern", "*")
+        let status = json_u64(args, "status", 200)
+        let rule = "{\"url_pattern\":\"${psy_domain.escape_json_str(pat)}\",\"status\":$status}"
+        c.network_mocks_json.push(rule.clone())
+        if ensure_cdp_connected(mut c) {
+            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+            match move sess_opt {
+                .Some(s_val) => {
+                let s = move s_val
+                    let _ = try s.set_network_fault(pat, status.to_u16(), 0)
+                    put_cdp_session(mut c, move s)
+                },
+                .None => {},
+            }
+        }
+        return "{\"ok\":true,\"action\":\"add\",\"rule\":$rule,\"count\":${c.network_mocks_json.len()}}"
+    }
+    if act == "clear" {
+        c.network_mocks_json = []
+        if c.cdp_session.is_some() {
+            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+            match move sess_opt {
+                .Some(s_val) => {
+                let s = move s_val
+                    let _ = try s.clear_network_faults()
+                    put_cdp_session(mut c, move s)
+                },
+                .None => {},
+            }
+        }
+        return "{\"ok\":true,\"action\":\"clear\",\"count\":0}"
+    }
+    "{\"ok\":true,\"action\":\"list\",\"rules\":[${std.text.join(c.network_mocks_json, ",")}]}"
+}
+
+pub fn tool_cdp_network_fault(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    if act == "set" {
+        let rules = json_raw_array(args, "rules")
+        let applied: Vec<str> = []
+        for i in 0..rules.len() {
+            let rj = rules[i]
+            let pat = json_str(rj, "url_pattern", "*")
+            let status = json_u64(rj, "status", 503).to_u16()
+            let delay_ms = json_u64(rj, "delay_ms", 0)
+            applied.push("{\"url_pattern\":\"${psy_domain.escape_json_str(pat)}\",\"status\":$status,\"delay_ms\":$delay_ms}")
+            if ensure_cdp_connected(mut c) {
+                let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+                match move sess_opt {
+                    .Some(s_val) => {
+                let s = move s_val
+                        let _ = try s.set_network_fault(pat, status, delay_ms)
+                        put_cdp_session(mut c, move s)
+                    },
+                    .None => {},
+                }
+            }
+        }
+        return "{\"ok\":true,\"action\":\"set\",\"applied\":[${std.text.join(applied, ",")}]}"
+    }
+    if act == "clear" {
+        if c.cdp_session.is_some() {
+            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+            match move sess_opt {
+                .Some(s_val) => {
+                let s = move s_val
+                    let _ = try s.clear_network_faults()
+                    put_cdp_session(mut c, move s)
+                },
+                .None => {},
+            }
+        }
+        return "{\"ok\":true,\"action\":\"clear\"}"
+    }
+    let patterns: Vec<str> = []
+    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+    match move sess_opt {
+        .Some(s_val) => {
+                let s = move s_val
+            patterns = s.fault_patterns.clone()
+            put_cdp_session(mut c, move s)
+        },
+        .None => {},
+    }
+    "{\"ok\":true,\"action\":\"list\",\"patterns\":${encode_str_array(patterns)}}"
+}
+
+pub fn tool_cdp_locate_healed(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let anchors_raw = match json_field_raw(args, "anchors") {
+        .Some(a) => a,
+        .None => "{}",
+    }
+    let domain = json_str(args, "domain", "default")
+    let cache_key = json_str(args, "cache_key", "")
+    let use_cache = json_bool(args, "use_cache", true)
+    let act = psy_domain.ascii_lower(json_str(args, "action", "locate"))
+
+    let fp = psy_domain.ElementFingerprint {
+        ref_id: json_str(anchors_raw, "ref", json_str(anchors_raw, "ref_id", "")),
+        testid: json_str(anchors_raw, "testid", ""),
+        role: json_str(anchors_raw, "role", ""),
+        label: json_str(anchors_raw, "label", json_str(anchors_raw, "name", "")),
+        css_path: json_str(anchors_raw, "css_path", ""),
+        rel_x: json_f64(anchors_raw, "rel_x", -1.0),
+        rel_y: json_f64(anchors_raw, "rel_y", -1.0),
+    }
+    let elements_raw = match json_field_raw(args, "elements") {
+        .Some(er) => er,
+        .None => c.last_dom_elements_json.clone(),
+    }
+    let dom_els = parse_dom_elements_from_json(elements_raw)
+    let mem_sel: Option<str> = if use_cache && !cache_key.is_empty() {
+        match c.action_cache.get(domain, cache_key) {
+            .Some(cs) => if cs.selector.is_empty() { .None } else { .Some(cs.selector) },
+            .None => .None,
+        }
+    } else {
+        .None
+    }
+    let res = psy_domain.heal_score(dom_els.view_of(), fp.clone(), mem_sel)
+    if res.found && use_cache && !cache_key.is_empty() {
+        let _ = c.action_cache.put(domain, cache_key, fp.css_path, fp.testid, fp.label, res.healed)?
+    }
+    if res.found && act == "click" && c.cdp_session.is_some() {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let _ = try s.click_selector_or_ref(res.ref_id)
+                put_cdp_session(mut c, move s)
+            },
+            .None => {},
+        }
+    } else if res.found && act == "type" && c.cdp_session.is_some() {
+        let txt = json_str(args, "text", "")
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let _ = try s.fill_element(res.ref_id, txt)
+                put_cdp_session(mut c, move s)
+            },
+            .None => {},
+        }
+    }
+    std.json.encode(res)
+}
+
+pub fn tool_cdp_state_checkpoint(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    let name = json_str(args, "name", "")
+    let passphrase = json_str(args, "passphrase", "psycursis-default-pass")
+
+    if act == "save_profile" {
+        if name.is_empty() { fail psy_types.PsyError.invalid("save_profile requires 'name'") }
+        let cookies_json = "[]"
+        if c.cdp_session.is_some() {
+            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+            match move sess_opt {
+                .Some(s_val) => {
+                let s = move s_val
+                    let r = try s.get_cookies()
+                    put_cdp_session(mut c, move s)
+                    if r is .Ok(cj) { cookies_json = cj }
+                },
+                .None => {},
+            }
+        }
+        let sum = c.auth_profiles.save_profile(name, c.last_dom_url, 0, [], cookies_json, passphrase)?
+        return "{\"ok\":true,\"action\":\"save_profile\",\"profile\":${std.json.encode(sum)}}"
+    }
+    if act == "load_profile" {
+        if name.is_empty() { fail psy_types.PsyError.invalid("load_profile requires 'name'") }
+        let payload = c.auth_profiles.load_profile(name, passphrase)?
+        return "{\"ok\":true,\"action\":\"load_profile\",\"name\":\"${psy_domain.escape_json_str(name)}\",\"payload_bytes\":${payload.len()}}"
+    }
+    if act == "list_profiles" {
+        let profs = c.auth_profiles.list_profiles()
+        let parts: Vec<str> = []
+        for i in 0..profs.len() { parts.push(std.json.encode(profs[i])) }
+        return "{\"ok\":true,\"action\":\"list_profiles\",\"profiles\":[${std.text.join(parts, ",")}]}"
+    }
+    if act == "delete_profile" {
+        if name.is_empty() { fail psy_types.PsyError.invalid("delete_profile requires 'name'") }
+        let deleted = c.auth_profiles.delete_profile(name)?
+        return "{\"ok\":true,\"action\":\"delete_profile\",\"deleted\":$deleted}"
+    }
+    if act == "save" {
+        if name.is_empty() { fail psy_types.PsyError.invalid("checkpoint save requires 'name'") }
+        let snap = "{\"url\":\"${psy_domain.escape_json_str(c.last_dom_url)}\",\"elements\":${c.last_dom_elements_json}}"
+        c.checkpoints.insert(name.clone(), snap)
+        return "{\"ok\":true,\"action\":\"save\",\"name\":\"${psy_domain.escape_json_str(name)}\"}"
+    }
+    if act == "restore" || act == "clone" {
+        if name.is_empty() { fail psy_types.PsyError.invalid("checkpoint $act requires 'name'") }
+        match c.checkpoints.lookup(name) {
+            .Some(snap) => return "{\"ok\":true,\"action\":\"$act\",\"name\":\"${psy_domain.escape_json_str(name)}\",\"snapshot\":$snap}",
+            .None => fail psy_types.PsyError.not_found("checkpoint not found: '$name'"),
+        }
+    }
+    if act == "delete" {
+        let removed = c.checkpoints.remove(name).is_some()
+        return "{\"ok\":true,\"action\":\"delete\",\"deleted\":$removed}"
+    }
+    let keys = c.checkpoints.keys_view()
+    let names: Vec<str> = []
+    for i in 0..keys.len() { names.push(keys[i].clone()) }
+    "{\"ok\":true,\"action\":\"list\",\"checkpoints\":${encode_str_array(names)}}"
+}
+
+pub fn tool_cdp_hotfix_preview(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let hid = json_str(args, "hotfix_id", "")
+    if hid.is_empty() { fail psy_types.PsyError.invalid("cdp_hotfix_preview requires 'hotfix_id'") }
+    let revert = json_bool(args, "revert", false)
+    let css = json_str(args, "css", "")
+    let verify = json_bool(args, "verify_audit", true)
+    let esc_id = psy_domain.escape_json_str("__psy_hotfix_$hid")
+
+    let mode = "offline"
+    let audit_json = "null"
+    if ensure_cdp_connected(mut c) {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try {
+                    if revert {
+                        let _ = s.evaluate_js("(() => { const el = document.getElementById(\"$esc_id\"); if (el) el.remove(); return true; })()", false)?
+                    } else {
+                        let esc_css = psy_domain.escape_json_str(css)
+                        let _ = s.evaluate_js("(() => { let el = document.getElementById(\"$esc_id\"); if (!el) { el = document.createElement('style'); el.id = \"$esc_id\"; document.head.appendChild(el); } el.textContent = \"$esc_css\"; return true; })()", false)?
+                    }
+                    if verify {
+                        s.layout_audit() catch { _ => "null" }
+                    } else {
+                        "null"
+                    }
+                }
+                put_cdp_session(mut c, move s)
+                match res { .Ok(aj) => { audit_json = aj; mode = "cdp" }, .Err(e) => fail e }
+            },
+            .None => {},
+        }
+    }
+    if revert {
+        let _ = c.hotfixes.remove(hid)
+    } else {
+        c.hotfixes.insert(hid.clone(), css)
+    }
+    "{\"ok\":true,\"hotfix_id\":\"${psy_domain.escape_json_str(hid)}\",\"reverted\":$revert,\"mode\":\"$mode\",\"layout_audit\":$audit_json}"
+}
+
+pub fn tool_cdp_a11y_audit(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let inc_hm = json_bool(args, "include_heatmap", true)
+    let audit_json = "{\"score\":100,\"issue_count\":0,\"issues\":[]}"
+    let mode = "offline"
+    if ensure_cdp_connected(mut c) {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try s.a11y_audit()
+                put_cdp_session(mut c, move s)
+                match res { .Ok(aj) => { audit_json = aj; mode = "cdp" }, .Err(e) => fail e }
+            },
+            .None => {},
+        }
+    }
+    let hm_json = if inc_hm {
+        let buckets = c.heatmap.snapshot(64)
+        let parts: Vec<str> = []
+        for i in 0..buckets.len() { parts.push(std.json.encode(buckets[i])) }
+        "[${std.text.join(parts, ",")}]"
+    } else {
+        "null"
+    }
+    "{\"ok\":true,\"mode\":\"$mode\",\"audit\":$audit_json,\"heatmap\":$hm_json}"
+}
+
+pub fn tool_cdp_layout_audit(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let _ = args
+    if ensure_cdp_connected(mut c) {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try s.layout_audit()
+                put_cdp_session(mut c, move s)
+                match res {
+                    .Ok(aj) => return "{\"ok\":true,\"mode\":\"cdp\",\"layout\":$aj}",
+                    .Err(e) => fail e,
+                }
+            },
+            .None => {},
+        }
+    }
+    // Run real sweep-line detector against last known DOM snapshot
+    let els = parse_dom_elements_from_json(c.last_dom_elements_json)
+    let rects: Vec<psy_types.RegionBounds> = []
+    for i in 0..els.len() {
+        let e = els[i]
+        rects.push(psy_types.RegionBounds.new(e.x - e.width * 0.5, e.y - e.height * 0.5, e.width, e.height))
+    }
+    let overlaps = psy_vision.find_overlaps(rects)
+    "{\"ok\":true,\"mode\":\"cached\",\"layout\":{\"element_count\":${els.len()},\"overlap_count\":${overlaps.len()}}}"
+}
+
+pub fn tool_cdp_perf_audit(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let inc_findings = json_bool(args, "include_findings", false)
+    if ensure_cdp_connected(mut c) {
+        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+        match move sess_opt {
+            .Some(s_val) => {
+                let s = move s_val
+                let res = try s.perf_audit(inc_findings)
+                put_cdp_session(mut c, move s)
+                match res {
+                    .Ok(pj) => return "{\"ok\":true,\"mode\":\"cdp\",\"perf\":$pj}",
+                    .Err(e) => fail e,
+                }
+            },
+            .None => {},
+        }
+    }
+    "{\"ok\":true,\"mode\":\"offline\",\"perf\":{\"navigation\":{\"ttfb_ms\":0,\"dom_nodes\":0},\"console_errors\":0,\"network_failures\":0}}"
+}
+
+pub fn tool_cdp_windows(
+    mut c: Coordinator,
+    args: str,
+) -> str needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    if act == "arrange" {
+        let count = json_u64(args, "count", 2)
+        let layout = json_str(args, "layout", "grid")
+        let sw = json_f64(args, "screen_width", 1920.0)
+        let sh = json_f64(args, "screen_height", 1080.0)
+        let rects = psy_domain.compute_window_layout(layout, count, sw, sh, 8.0)
+        let parts: Vec<str> = []
+        for i in 0..rects.len() { parts.push(std.json.encode(rects[i])) }
+        return "{\"ok\":true,\"action\":\"arrange\",\"layout\":\"${psy_domain.escape_json_str(layout)}\",\"windows\":[${std.text.join(parts, ",")}]}"
+    }
+    if act == "close" {
+        return tool_cdp_close_tab(mut c, args)?
+    }
+    if act == "list" || act == "bounds" || act == "focus" {
+        return tool_cdp_list_tabs(mut c, args)?
+    }
+    "{\"ok\":true,\"action\":\"${psy_domain.escape_json_str(act)}\",\"windows\":[]}"
+}
