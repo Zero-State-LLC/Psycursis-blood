@@ -1,0 +1,323 @@
+namespace psy_net
+
+test "NET_READY is true" {
+    assert NET_READY
+}
+
+test "parse_url covers http, https, ws, wss, IPv4, IPv6, port, path, query, and rejects invalid" {
+    let u1 = parse_url("http://127.0.0.1:9222/json/list?filter=page") catch {
+        e => { assert false; return }
+    }
+    assert u1.scheme == "http"
+    assert u1.host == "127.0.0.1"
+    assert u1.port == 9222
+    assert u1.path == "/json/list"
+    assert u1.query == "filter=page"
+    assert u1.host_header() == "127.0.0.1:9222"
+    assert u1.request_target() == "/json/list?filter=page"
+
+    let u2 = parse_url("https://Example.COM/api") catch {
+        e => { assert false; return }
+    }
+    assert u2.scheme == "https"
+    assert u2.host == "example.com"
+    assert u2.port == 443
+    assert u2.host_header() == "example.com"
+
+    let u3 = parse_url("ws://[::1]:9333/devtools/browser/abc#frag") catch {
+        e => { assert false; return }
+    }
+    assert u3.scheme == "ws"
+    assert u3.host == "::1"
+    assert u3.port == 9333
+    assert u3.path == "/devtools/browser/abc"
+    assert u3.query == ""
+    assert u3.host_header() == "[::1]:9333"
+
+    let u4 = parse_url("wss://host.local/stream") catch {
+        e => { assert false; return }
+    }
+    assert u4.port == 443
+
+    // Invalid URLs must fail.
+    let bad1 = try { let _ = parse_url("")?; false } catch { _ => true }
+    let bad2 = try { let _ = parse_url("ftp://example.com/a")?; false } catch { _ => true }
+    let bad3 = try { let _ = parse_url("http://[::1/bad")?; false } catch { _ => true }
+    let bad4 = try { let _ = parse_url("http://127.0.0.1:99999/")?; false } catch { _ => true }
+    let bad5 = try { let _ = parse_url("http://evil.com/\r\nX-Injected: 1")?; false } catch { _ => true }
+    assert bad1 && bad2 && bad3 && bad4 && bad5
+}
+
+test "parse_http_request handles GET, POST Content-Length, case-insensitive headers, and malformed" {
+    let raw_get = "GET /health?verbose=1 HTTP/1.1\r\nHost: 127.0.0.1\r\naUtHoRiZaTiOn: Bearer s3cr3t\r\n\r\n"
+    let parsed_get = parse_http_request(std.bytes.of_str(raw_get).view_of()) catch {
+        _ => { assert false; return }
+    }
+    let .Some((req, consumed)) = parsed_get else {
+        assert false
+        return
+    }
+    assert consumed == raw_get.len()
+    assert req.method == "GET"
+    assert req.path == "/health"
+    assert req.query == "verbose=1"
+    assert req.query_param("verbose") == .Some("1")
+    assert req.header("HOST") == .Some("127.0.0.1")
+    assert req.bearer_token() == .Some("s3cr3t")
+
+    let body = "{\"ok\":true}"
+    let raw_post = "POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+    let parsed_post = parse_http_request(std.bytes.of_str(raw_post).view_of()) catch {
+        _ => { assert false; return }
+    }
+    let .Some((preq, pcons)) = parsed_post else {
+        assert false
+        return
+    }
+    assert pcons == raw_post.len()
+    assert preq.method == "POST"
+    assert bytes_to_str_lossy(preq.body.view_of()) == body
+
+    // Incomplete request returns None.
+    let partial = parse_http_request(std.bytes.of_str("GET / HTTP/1.1\r\nHost: x").view_of()) catch {
+        _ => { assert false; return }
+    }
+    assert partial.is_none()
+
+    // Malformed request line fails.
+    let bad = try {
+        let _ = parse_http_request(std.bytes.of_str("BADLINE\r\n\r\n").view_of())?
+        false
+    } catch {
+        _ => true,
+    }
+    assert bad
+}
+
+test "decode_chunked_body decodes multi-chunk HTTP/1.1 payload" {
+    let chunked = "5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\n\r\n"
+    let out = decode_chunked_body(std.bytes.of_str(chunked).view_of()) catch {
+        _ => { assert false; return }
+    }
+    assert bytes_to_str_lossy(out.view_of()) == "hello world"
+}
+
+test "check_bearer_auth enforces constant-time header match and rejects query tokens" {
+    let req_hdr = HttpRequest {
+        method: "POST",
+        target: "/mcp",
+        path: "/mcp",
+        query: "",
+        headers: [HttpHeader { name: "Authorization", value: "Bearer topsecret-123" }],
+        body: [],
+    }
+    assert check_bearer_auth(req_hdr, .Some("topsecret-123"))
+    assert !check_bearer_auth(req_hdr, .Some("wrong-token"))
+    assert check_bearer_auth(req_hdr, .None)
+
+    // Query-string token MUST be rejected when Authorization header is absent.
+    let req_qs = HttpRequest {
+        method: "GET",
+        target: "/events?token=topsecret-123",
+        path: "/events",
+        query: "token=topsecret-123",
+        headers: [],
+        body: [],
+    }
+    assert !check_bearer_auth(req_qs, .Some("topsecret-123"))
+    assert constant_time_eq("abc", "abc")
+    assert !constant_time_eq("abc", "abd")
+    assert !constant_time_eq("abc", "abcd")
+}
+
+test "check_origin_allowed allows loopback by default and honors explicit allowlist" {
+    let no_origin = HttpRequest {
+        method: "GET", target: "/", path: "/", query: "", headers: [], body: [],
+    }
+    let local_req = HttpRequest {
+        method: "GET", target: "/", path: "/", query: "",
+        headers: [HttpHeader { name: "Origin", value: "http://127.0.0.1:8790" }], body: [],
+    }
+    let evil_req = HttpRequest {
+        method: "GET", target: "/", path: "/", query: "",
+        headers: [HttpHeader { name: "Origin", value: "https://evil.example" }], body: [],
+    }
+    assert check_origin_allowed(no_origin, [])
+    assert check_origin_allowed(local_req, [])
+    assert !check_origin_allowed(evil_req, [])
+    assert check_origin_allowed(evil_req, ["https://evil.example"])
+}
+
+test "static file path-traversal guard rejects unsafe paths" {
+    assert is_safe_rel_path("index.html")
+    assert is_safe_rel_path("assets/app.js")
+    assert !is_safe_rel_path("../secret")
+    assert !is_safe_rel_path("assets/../../etc/passwd")
+    assert !is_safe_rel_path("%2e%2e/etc/passwd")
+    assert !is_safe_rel_path("/etc/passwd")
+    assert !is_safe_rel_path("a\\b\\c")
+    assert !is_safe_rel_path("C:/Windows/win.ini")
+    assert !is_safe_rel_path("ok\u{0000}.txt")
+
+    provide { std.sys.SystemFs } {
+        let resp = serve_static_file("/tmp", "../etc/passwd")
+        assert resp.status == 403
+    }
+}
+
+test "RFC 6455 compute_ws_accept matches spec known-answer vector" {
+    let accept = compute_ws_accept("dGhlIHNhbXBsZSBub25jZQ==")
+    assert accept == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+}
+
+test "RFC 6455 frame encode/decode round-trip (short, 16-bit extended, masked/unmasked, MSB)" {
+    let mask: [u8; 4] = [0x37u8, 0xFAu8, 0x21u8, 0x3Du8]
+    let msg = std.bytes.of_str("Hello")
+    let wire_masked = encode_ws_frame(WS_OP_TEXT, msg.view_of(), mask, true, true)
+    let hdr_opt = decode_ws_frame_header(wire_masked.view_of(), 1024) catch {
+        _ => { assert false; return }
+    }
+    let .Some(hdr) = hdr_opt else { assert false; return }
+    assert hdr.fin
+    assert hdr.opcode == WS_OP_TEXT
+    assert hdr.masked
+    assert hdr.payload_len == 5
+    assert hdr.header_len == 6
+    let unmasked = Vec.with_capacity_u8(5)
+    for i in 0..5 {
+        unmasked.push(wire_masked[hdr.header_len + i] ^ hdr.mask_key[i & 3])
+    }
+    assert bytes_to_str_lossy(unmasked.view_of()) == "Hello"
+
+    // 16-bit extended length (200 bytes, unmasked).
+    let big = Vec.zeroed_u8(200)
+    big[0] = 65
+    big[199] = 90
+    let wire_big = encode_ws_frame(WS_OP_BIN, big.view_of(), mask, false, true)
+    let bhdr_opt = decode_ws_frame_header(wire_big.view_of(), 1024) catch {
+        _ => { assert false; return }
+    }
+    let .Some(bhdr) = bhdr_opt else { assert false; return }
+    assert !bhdr.masked
+    assert bhdr.payload_len == 200
+    assert bhdr.header_len == 4
+    assert wire_big[bhdr.header_len] == 65
+    assert wire_big[bhdr.header_len + 199] == 90
+
+    // Frame exceeding max_frame_bytes must fail.
+    let too_big = try {
+        let _ = decode_ws_frame_header(wire_big.view_of(), 100)?
+        false
+    } catch {
+        _ => true,
+    }
+    assert too_big
+
+    // 64-bit length with MSB set must be rejected per RFC 6455.
+    let bad_msb: [u8; 10] = [0x82u8, 0x7Fu8, 0x80u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8]
+    let msb_err = try {
+        let _ = decode_ws_frame_header(bad_msb, 1024)?
+        false
+    } catch {
+        _ => true,
+    }
+    assert msb_err
+}
+
+fn serve_one_health(listener: std.os.Fd) -> bool needs { std.sys.Net } {
+    let conn = std.sys.Net.accept(listener) catch { _ => return false }
+    let req_opt = read_http_request(conn, 16384) catch { _ => .None }
+    let resp = match req_opt {
+        .Some(r) => {
+            if r.path == "/health" {
+                HttpResponse.ok_json("{\"ok\":true,\"echo\":\"${r.method}\"}")
+            } else {
+                HttpResponse.not_found("missing")
+            }
+        },
+        .None => HttpResponse.bad_request("no request"),
+    }
+    let _ = try { write_http_response(conn, resp)? } catch { _ => () }
+    std.sys.Net.close_quiet(move conn)
+    true
+}
+
+test "live loopback TCP HTTP/1.1 health round-trip" {
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0),
+            std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 8 },
+        ) catch {
+            _ => { assert false; return }
+        }
+        let port = std.sys.Net.local_port(listener) catch {
+            _ => {
+                std.sys.Net.close_quiet(move listener)
+                assert false
+                return
+            }
+        }
+        assert port > 0
+
+        let body = ""
+        scope {
+            let srv = fork {
+                serve_one_health(listener)
+            }
+            let got = http_get_text("http://127.0.0.1:$port/health", 3000) catch { _ => "" }
+            body = got
+            let _ = srv.join_ok()
+        }
+        std.sys.Net.close_quiet(move listener)
+        assert body == "{\"ok\":true,\"echo\":\"GET\"}"
+    }
+}
+
+test "FleetMesh SSRF guard rejects unsafe URLs and accepts loopback" {
+    let mesh = FleetMesh.new(psy_domain.SecurityPolicy.default())
+    let r_file = try {
+        let _ = mesh.register("bad1", "file:///etc/passwd", .None, 4, [], 1)?
+        false
+    } catch {
+        _ => true,
+    }
+    let r_userinfo = try {
+        let _ = mesh.register("bad2", "http://user:pass@127.0.0.1:8790", .None, 4, [], 1)?
+        false
+    } catch {
+        _ => true,
+    }
+    let r_remote_http_tok = try {
+        let _ = mesh.register("bad3", "http://example.com:8790", .Some("secret"), 4, [], 1)?
+        false
+    } catch {
+        _ => true,
+    }
+    assert r_file && r_userinfo && r_remote_http_tok
+
+    let ok_node = mesh.register("local1", "http://127.0.0.1:8790", .Some("secret"), 8, ["linux"], 2) catch {
+        _ => { assert false; return }
+    }
+    assert ok_node.base_url == "http://127.0.0.1:8790"
+    let listed = mesh.list_public_json()
+    assert listed.contains("local1")
+    assert !listed.contains("secret")
+}
+
+test "LocalBrowserFleet spawn budget pre-check" {
+    let fleet = LocalBrowserFleet.new(16, 2)
+    assert fleet.check_spawn_budget(10, true, 5)
+    assert !fleet.check_spawn_budget(11, true, 5)
+    assert fleet.check_spawn_budget(2, false, 1)
+    assert !fleet.check_spawn_budget(3, false, 1)
+}
+
+test "discover_browser finds Playwright Chromium on host" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let found = discover_browser(.Chromium)
+        assert found.is_some()
+        if found is .Some(path) {
+            assert !path.is_empty()
+        }
+    }
+}

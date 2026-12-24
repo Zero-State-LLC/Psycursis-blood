@@ -1,0 +1,246 @@
+namespace psy_net
+
+fn file_exists_quiet(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { _ => false }
+}
+
+fn read_text_quiet(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) catch { _ => "" }
+}
+
+/// Search `PATH` and well-known system/Playwright locations for a runnable browser binary.
+pub fn discover_browser(
+    engine: psy_types.BrowserEngine,
+) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    match engine {
+        .Remote => return .None,
+        .Lightpanda => {
+            let lp_env = std.sys.Env.var("LIGHTPANDA_PATH")
+            if lp_env is .Some(p) {
+                if !p.trim().is_empty() && file_exists_quiet(p.trim()) {
+                    return .Some(p.trim())
+                }
+            }
+            let fixed = [
+                "/usr/local/bin/lightpanda",
+                "/usr/bin/lightpanda",
+            ]
+            for i in 0..fixed.len() {
+                if file_exists_quiet(fixed[i]) {
+                    return .Some(fixed[i].clone())
+                }
+            }
+            if std.sys.Env.var("HOME") is .Some(h) {
+                let c = "$h/.local/bin/lightpanda"
+                if file_exists_quiet(c) {
+                    return .Some(c)
+                }
+            }
+            return find_in_path("lightpanda")
+        },
+        .Chromium => {
+            let env_chrome = std.sys.Env.var("CHROME_PATH")
+            if env_chrome is .Some(p) {
+                if !p.trim().is_empty() && file_exists_quiet(p.trim()) {
+                    return .Some(p.trim())
+                }
+            }
+            // Prefer native system browsers on PATH, then Playwright Chromium builds.
+            let names = [
+                "google-chrome",
+                "google-chrome-stable",
+                "chromium",
+                "chromium-browser",
+                "microsoft-edge",
+                "brave-browser",
+            ]
+            for i in 0..names.len() {
+                if find_in_path(names[i]) is .Some(found) {
+                    return .Some(found)
+                }
+            }
+            // Check known Playwright Chromium locations.
+            let pw_paths = [
+                "/home/myslef/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome",
+                "/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome",
+            ]
+            for i in 0..pw_paths.len() {
+                if file_exists_quiet(pw_paths[i]) {
+                    return .Some(pw_paths[i].clone())
+                }
+            }
+            // Dynamic home dir fallback for any Playwright chromium-* build.
+            if std.sys.Env.var("HOME") is .Some(h) {
+                let c1 = "$h/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome"
+                if file_exists_quiet(c1) {
+                    return .Some(c1)
+                }
+            }
+            // WSL Windows host fallback paths.
+            let wsl_paths = [
+                "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+                "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+            ]
+            for i in 0..wsl_paths.len() {
+                if file_exists_quiet(wsl_paths[i]) {
+                    return .Some(wsl_paths[i].clone())
+                }
+            }
+            .None
+        },
+    }
+}
+
+fn find_in_path(exe: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path_var = match std.sys.Env.var("PATH") {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let dirs = path_var.split(":")
+    for i in 0..dirs.len() {
+        let d = dirs[i].trim()
+        if d.is_empty() {
+            continue
+        }
+        let cand = "$d/$exe"
+        if file_exists_quiet(cand) {
+            return .Some(cand)
+        }
+    }
+    .None
+}
+
+/// Probe `127.0.0.1:{9222, 9223, 9333}` `/json/version` and return the first live CDP URL.
+pub fn auto_connect_cdp_url() -> Option<str> needs { std.sys.Net, std.sys.Dns } {
+    let ports: [u16; 3] = [9222u16, 9223u16, 9333u16]
+    for i in 0..3 {
+        let url = "http://127.0.0.1:${ports[i]}"
+        let ok = try {
+            let body = http_get_json("$url/json/version", .None, 350)?
+            body.contains("webSocketDebuggerUrl") || body.contains("Browser")
+        } catch {
+            _ => false,
+        }
+        if ok {
+            return .Some(url)
+        }
+    }
+    .None
+}
+
+/// Detect WSL2 networking mode (mirrored vs NAT) from `/proc/version` and `/etc/resolv.conf`
+/// and probe candidate hosts for reachable CDP endpoints. Returns JSON report.
+pub fn detect_wsl2_bridge() -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns } {
+    let proc_ver = psy_domain.ascii_lower(read_text_quiet("/proc/version"))
+    let is_wsl = proc_ver.contains("microsoft") || proc_ver.contains("wsl2")
+    let mode = "non_wsl"
+    let candidates: Vec<str> = ["127.0.0.1"]
+
+    if is_wsl {
+        let resolv = read_text_quiet("/etc/resolv.conf")
+        let nameservers: Vec<str> = []
+        let lines = resolv.lines()
+        for i in 0..lines.len() {
+            let ln = lines[i].trim()
+            if ln.starts_with("nameserver ") {
+                let ip = ln[11..ln.len()].clone().trim()
+                if !ip.is_empty() {
+                    nameservers.push(ip)
+                }
+            }
+        }
+        let mirrored = false
+        for i in 0..nameservers.len() {
+            if nameservers[i] == "10.255.255.254" {
+                mirrored = true
+                break
+            }
+        }
+        if mirrored {
+            mode = "mirrored"
+        } else {
+            mode = "nat"
+            for i in 0..nameservers.len() {
+                if nameservers[i] != "127.0.0.1" {
+                    candidates.push(nameservers[i].clone())
+                }
+            }
+        }
+    }
+
+    let reachable: Vec<str> = []
+    let ports: [u16; 3] = [9222u16, 9223u16, 9333u16]
+    for ci in 0..candidates.len() {
+        let host = candidates[ci]
+        for pi in 0..3 {
+            let ep = "http://${host}:${ports[pi]}"
+            let ok = try {
+                let body = http_get_json("$ep/json/version", .None, 250)?
+                body.contains("webSocketDebuggerUrl") || body.contains("Browser")
+            } catch {
+                _ => false,
+            }
+            if ok {
+                reachable.push("\"${psy_domain.escape_json_str(ep)}\"")
+            }
+        }
+    }
+
+    let cand_json_parts: Vec<str> = []
+    for i in 0..candidates.len() {
+        cand_json_parts.push("\"${psy_domain.escape_json_str(candidates[i])}\"")
+    }
+    let wsl_b = if is_wsl { "true" } else { "false" }
+    "{\"is_wsl2\":$wsl_b,\"networking_mode\":\"$mode\",\"windows_host_candidates\":[${std.text.join(cand_json_parts, ",")}],\"reachable_cdp\":[${std.text.join(reachable, ",")}]}"
+}
+
+/// Spawn a local headless/headed browser configured for remote CDP debugging on `port`.
+/// Returns `(IoChild, cdp_url)` where `cdp_url` is `http://127.0.0.1:<port>`.
+pub fn launch_browser_cdp(
+    engine: psy_types.BrowserEngine,
+    port: u16,
+    headless: bool,
+    user_data_dir: str,
+) -> Option<(std.sys.IoChild, str)> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let bin = match discover_browser(engine) {
+        .Some(b) => b,
+        .None => return .None,
+    }
+    let cmd = std.sys.command(bin)
+    match engine {
+        .Lightpanda => {
+            std.sys.arg(mut cmd, "serve")
+            std.sys.arg(mut cmd, "--host")
+            std.sys.arg(mut cmd, "127.0.0.1")
+            std.sys.arg(mut cmd, "--port")
+            std.sys.arg(mut cmd, "$port")
+        },
+        .Chromium => {
+            std.sys.arg(mut cmd, "--remote-debugging-port=$port")
+            if !user_data_dir.trim().is_empty() {
+                std.sys.arg(mut cmd, "--user-data-dir=${user_data_dir.trim()}")
+            }
+            std.sys.arg(mut cmd, "--no-first-run")
+            std.sys.arg(mut cmd, "--no-default-browser-check")
+            std.sys.arg(mut cmd, "--no-proxy-server")
+            std.sys.arg(mut cmd, "--disable-dev-shm-usage")
+            if headless {
+                std.sys.arg(mut cmd, "--headless=new")
+                std.sys.arg(mut cmd, "--disable-gpu")
+                std.sys.arg(mut cmd, "--no-sandbox")
+            }
+            std.sys.arg(mut cmd, "about:blank")
+        },
+        .Remote => return .None,
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch { _ => return .None }
+    .Some((child, "http://127.0.0.1:$port"))
+}

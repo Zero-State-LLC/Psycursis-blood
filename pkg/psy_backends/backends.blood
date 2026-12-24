@@ -1,3 +1,723 @@
 namespace psy_backends
 
-pub const BACKENDS_READY: bool = false
+/// Indicates that the psy_backends package is fully implemented.
+pub const BACKENDS_READY: bool = true
+
+/// Unified result envelope returned by backend operations.
+@derive(Eq, Show, std.Json)
+pub struct ActionResult {
+    pub ok: bool,
+    pub mode: str,
+    pub warning: Option<str> = .None,
+    pub detail_json: str = "{}",
+}
+
+pub fn ActionResult.ok_mode(mode: str, detail_json: str) -> ActionResult {
+    ActionResult {
+        ok: true,
+        mode: mode.clone(),
+        warning: .None,
+        detail_json: detail_json.clone(),
+    }
+}
+
+pub fn ActionResult.ok_with_warning(mode: str, warning: str, detail_json: str) -> ActionResult {
+    ActionResult {
+        ok: true,
+        mode: mode.clone(),
+        warning: .Some(warning.clone()),
+        detail_json: detail_json.clone(),
+    }
+}
+
+pub fn ActionResult.unavailable(mode: str, reason: str, detail_json: str) -> ActionResult {
+    ActionResult {
+        ok: false,
+        mode: mode.clone(),
+        warning: .Some(reason.clone()),
+        detail_json: detail_json.clone(),
+    }
+}
+
+/// Tracked cursor state held by a backend session (e.g. `MockBackend`).
+@derive(Eq, Show, std.Json)
+pub struct BackendCursorState {
+    pub cursor_id: str,
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+    pub button_down: Option<str> = .None,
+    pub active_drag: bool = false,
+    pub last_text: str = "",
+}
+
+pub fn BackendCursorState.new(cursor_id: str) -> BackendCursorState {
+    BackendCursorState { cursor_id: cursor_id.clone() }
+}
+
+/// Recorded entry in `MockBackend`'s deterministic call log.
+@derive(Eq, Show, std.Json)
+pub struct MockCallRecord {
+    pub seq: u64,
+    pub action: str,
+    pub cursor_id: str,
+    pub window_key: str,
+    pub detail_json: str,
+}
+
+/// Deterministic offline backend for unit tests, dry runs, and local demos.
+///
+/// Tracks per-cursor state, accessibility snapshots, concurrency counters, and
+/// a complete ordered call log without touching any live display server.
+pub struct MockBackend {
+    pub simulate_parallel_drag: bool = false,
+    pub latency_ms: f64 = 0.0,
+    pub cursors: Map<str, BackendCursorState>,
+    pub sessions: Map<str, str>,
+    pub call_log: Vec<MockCallRecord>,
+    pub snapshot_seq: u64 = 0,
+    pub active_pixel_ops: u64 = 0,
+    pub max_concurrent_pixel_ops: u64 = 0,
+    pub active_ax_ops: u64 = 0,
+    pub max_concurrent_ax_ops: u64 = 0,
+}
+
+pub fn MockBackend.new(simulate_parallel_drag: bool) -> MockBackend {
+    MockBackend {
+        simulate_parallel_drag,
+        latency_ms: 0.0,
+        cursors: Map.new(),
+        sessions: Map.new(),
+        call_log: Vec.new(),
+    }
+}
+
+pub fn MockBackend.default() -> MockBackend {
+    MockBackend.new(false)
+}
+
+pub fn MockBackend.name(m: MockBackend) -> str {
+    psy_types.BackendTier.Mock.as_str()
+}
+
+pub fn MockBackend.is_available(m: MockBackend) -> bool {
+    true
+}
+
+pub fn MockBackend.list_tools(m: MockBackend) -> Vec<str> {
+    let tools: Vec<str> = [
+        "move_cursor",
+        "click",
+        "drag",
+        "scroll",
+        "type_text",
+        "get_window_state",
+        "set_agent_cursor_badge",
+    ]
+    if m.simulate_parallel_drag {
+        tools.push("parallel_mouse_drag")
+    }
+    tools
+}
+
+pub fn MockBackend.has_parallel_drag(m: MockBackend) -> bool {
+    m.simulate_parallel_drag
+}
+
+priv fn MockBackend.ensure_cursor_entry(
+    mut m: MockBackend,
+    cursor_id: str,
+) -> BackendCursorState {
+    match try m.cursors.get(cursor_id) {
+        .Ok(existing) => existing.clone(),
+        .Err(_) => {
+            let fresh = BackendCursorState.new(cursor_id)
+            m.cursors.insert(cursor_id.clone(), fresh.clone())
+            fresh
+        },
+    }
+}
+
+priv fn MockBackend.record_call(
+    mut m: MockBackend,
+    action: str,
+    cursor_id: str,
+    window_key: str,
+    detail_json: str,
+) -> u64 {
+    let seq = m.call_log.len() + 1
+    m.call_log.push(MockCallRecord {
+        seq,
+        action: action.clone(),
+        cursor_id: cursor_id.clone(),
+        window_key: window_key.clone(),
+        detail_json: detail_json.clone(),
+    })
+    seq
+}
+
+pub fn MockBackend.ensure_session(
+    mut m: MockBackend,
+    slot: psy_types.CursorSlot,
+) -> ActionResult {
+    let _ = m.ensure_cursor_entry(slot.cursor_id)
+    m.sessions.insert(slot.cursor_id.clone(), slot.session_name.clone())
+    let cid = psy_domain.escape_json_str(slot.cursor_id)
+    let sess = psy_domain.escape_json_str(slot.session_name)
+    let col = psy_domain.escape_json_str(slot.color)
+    let lbl = psy_domain.escape_json_str(slot.label)
+    let detail = "{\"cursor_id\":\"$cid\",\"session\":\"$sess\",\"color\":\"$col\",\"label\":\"$lbl\",\"ready\":true}"
+    let _ = m.record_call("ensure_session", slot.cursor_id, "desktop:primary", detail)
+    ActionResult.ok_mode("mock", detail)
+}
+
+pub fn MockBackend.move_cursor(
+    mut m: MockBackend,
+    slot: psy_types.CursorSlot,
+    target: psy_types.TargetWindow,
+    x: f64,
+    y: f64,
+    delivery_mode: str,
+) -> ActionResult {
+    let st = m.ensure_cursor_entry(slot.cursor_id)
+    st.x = x
+    st.y = y
+    m.cursors.insert(slot.cursor_id.clone(), st)
+    let wkey = target.window_key()
+    let cid = psy_domain.escape_json_str(slot.cursor_id)
+    let wesc = psy_domain.escape_json_str(wkey)
+    let dmode = psy_domain.escape_json_str(delivery_mode)
+    let detail = "{\"action\":\"move\",\"cursor_id\":\"$cid\",\"window_key\":\"$wesc\",\"x\":$x,\"y\":$y,\"delivery_mode\":\"$dmode\"}"
+    let _ = m.record_call("move", slot.cursor_id, wkey, detail)
+    ActionResult.ok_mode("mock", detail)
+}
+
+pub fn MockBackend.click(
+    mut m: MockBackend,
+    slot: psy_types.CursorSlot,
+    target: psy_types.TargetWindow,
+    x: Option<f64>,
+    y: Option<f64>,
+    button: str,
+    clicks: u64,
+    element_token: Option<str>,
+    delivery_mode: str,
+) -> ActionResult {
+    let is_ax = element_token.is_some()
+    if is_ax {
+        m.active_ax_ops = m.active_ax_ops + 1
+        if m.active_ax_ops > m.max_concurrent_ax_ops {
+            m.max_concurrent_ax_ops = m.active_ax_ops
+        }
+    } else {
+        m.active_pixel_ops = m.active_pixel_ops + 1
+        if m.active_pixel_ops > m.max_concurrent_pixel_ops {
+            m.max_concurrent_pixel_ops = m.active_pixel_ops
+        }
+    }
+
+    let st = m.ensure_cursor_entry(slot.cursor_id)
+    if x is .Some(xv) {
+        st.x = xv
+    }
+    if y is .Some(yv) {
+        st.y = yv
+    }
+    m.cursors.insert(slot.cursor_id.clone(), st)
+
+    let wkey = target.window_key()
+    let cid = psy_domain.escape_json_str(slot.cursor_id)
+    let wesc = psy_domain.escape_json_str(wkey)
+    let btn = psy_domain.escape_json_str(button)
+    let dmode = psy_domain.escape_json_str(delivery_mode)
+    let tok_json = match element_token {
+        .Some(t) => "\"${psy_domain.escape_json_str(t)}\"",
+        .None => "null",
+    }
+    let x_json = match x {
+        .Some(xv) => "$xv",
+        .None => "null",
+    }
+    let y_json = match y {
+        .Some(yv) => "$yv",
+        .None => "null",
+    }
+    let detail = "{\"action\":\"click\",\"cursor_id\":\"$cid\",\"window_key\":\"$wesc\",\"x\":$x_json,\"y\":$y_json,\"button\":\"$btn\",\"clicks\":$clicks,\"element_token\":$tok_json,\"delivery_mode\":\"$dmode\"}"
+    let _ = m.record_call("click", slot.cursor_id, wkey, detail)
+
+    if is_ax {
+        m.active_ax_ops = m.active_ax_ops - 1
+    } else {
+        m.active_pixel_ops = m.active_pixel_ops - 1
+    }
+    let mode = if is_ax { "ax_element" } else { "mock" }
+    ActionResult.ok_mode(mode, detail)
+}
+
+pub fn MockBackend.mouse_down(
+    mut m: MockBackend,
+    slot: psy_types.CursorSlot,
+    target: psy_types.TargetWindow,
+    x: f64,
+    y: f64,
+    button: str,
+) -> ActionResult {
+    let st = m.ensure_cursor_entry(slot.cursor_id)
+    st.x = x
+    st.y = y
+    st.button_down = .Some(button.clone())
+    m.cursors.insert(slot.cursor_id.clone(), st)
+    let wkey = target.window_key()
+    let cid = psy_domain.escape_json_str(slot.cursor_id)
+    let wesc = psy_domain.escape_json_str(wkey)
+    let btn = psy_domain.escape_json_str(button)
+    let detail = "{\"action\":\"mouse_down\",\"cursor_id\":\"$cid\",\"window_key\":\"$wesc\",\"x\":$x,\"y\":$y,\"button\":\"$btn\"}"
+    let _ = m.record_call("mouse_down", slot.cursor_id, wkey, detail)
+    ActionResult.ok_mode("mock", detail)
+}
+
+pub fn MockBackend.mouse_up(
+    mut m: MockBackend,
+    slot: psy_types.CursorSlot,
+    target: psy_types.TargetWindow,
+    x: f64,
+    y: f64,
+    button: str,
+) -> ActionResult {
+    let st = m.ensure_cursor_entry(slot.cursor_id)
+    st.x = x
+    st.y = y
+    st.button_down = .None
+    st.active_drag = false
+    m.cursors.insert(slot.cursor_id.clone(), st)
+    let wkey = target.window_key()
+    let cid = psy_domain.escape_json_str(slot.cursor_id)
+    let wesc = psy_domain.escape_json_str(wkey)
+    let btn = psy_domain.escape_json_str(button)
+    let detail = "{\"action\":\"mouse_up\",\"cursor_id\":\"$cid\",\"window_key\":\"$wesc\",\"x\":$x,\"y\":$y,\"button\":\"$btn\"}"
+    let _ = m.record_call("mouse_up", slot.cursor_id, wkey, detail)
+    ActionResult.ok_mode("mock", detail)
+}
+
+pub fn MockBackend.drag(
+    mut m: MockBackend,
+    slot: psy_types.CursorSlot,
+    target: psy_types.TargetWindow,
+    spec: psy_types.DragSpec,
+    delivery_mode: str,
+) -> ActionResult {
+    m.active_pixel_ops = m.active_pixel_ops + 1
+    if m.active_pixel_ops > m.max_concurrent_pixel_ops {
+        m.max_concurrent_pixel_ops = m.active_pixel_ops
+    }
+
+    let st = m.ensure_cursor_entry(slot.cursor_id)
+    st.x = spec.to_x
+    st.y = spec.to_y
+    st.button_down = .None
+    st.active_drag = false
+    m.cursors.insert(slot.cursor_id.clone(), st)
+
+    let wkey = target.window_key()
+    let cid = psy_domain.escape_json_str(slot.cursor_id)
+    let wesc = psy_domain.escape_json_str(wkey)
+    let btn = psy_domain.escape_json_str(spec.button)
+    let dmode = psy_domain.escape_json_str(delivery_mode)
+    let detail = "{\"action\":\"drag\",\"cursor_id\":\"$cid\",\"window_key\":\"$wesc\",\"from_x\":${spec.from_x},\"from_y\":${spec.from_y},\"to_x\":${spec.to_x},\"to_y\":${spec.to_y},\"steps\":${spec.steps},\"duration_ms\":${spec.duration_ms},\"button\":\"$btn\",\"delivery_mode\":\"$dmode\"}"
+    let _ = m.record_call("drag", slot.cursor_id, wkey, detail)
+
+    m.active_pixel_ops = m.active_pixel_ops - 1
+    ActionResult.ok_mode("mock", detail)
+}
+
+/// Execute multiple drag gestures on the mock backend.
+///
+/// When `simulate_parallel_drag` is false, honestly falls back to serialized
+/// execution and attaches a `serialized_fallback` warning.
+pub fn MockBackend.parallel_drag(
+    mut m: MockBackend,
+    slots: [psy_types.CursorSlot],
+    drags: [psy_types.DragSpec],
+    target: psy_types.TargetWindow,
+) -> ActionResult {
+    let count = if slots.len() < drags.len() { slots.len() } else { drags.len() }
+    let wkey = target.window_key()
+    let wesc = psy_domain.escape_json_str(wkey)
+    let cursor_ids_json = "["
+    for i in 0..count {
+        let slot = slots[i].clone()
+        let spec = drags[i].clone()
+        let st = m.ensure_cursor_entry(slot.cursor_id)
+        st.x = spec.to_x
+        st.y = spec.to_y
+        st.button_down = .None
+        st.active_drag = false
+        m.cursors.insert(slot.cursor_id.clone(), st)
+        if i > 0 {
+            std.text.push(mut cursor_ids_json, ",")
+        }
+        std.text.push(mut cursor_ids_json, "\"")
+        std.text.push(mut cursor_ids_json, psy_domain.escape_json_str(slot.cursor_id))
+        std.text.push(mut cursor_ids_json, "\"")
+    }
+    std.text.push(mut cursor_ids_json, "]")
+
+    if m.simulate_parallel_drag {
+        let detail = "{\"action\":\"parallel_mouse_drag\",\"tier\":\"linux_mpx\",\"execution_mode\":\"x11_mpx\",\"window_key\":\"$wesc\",\"cursors\":$cursor_ids_json,\"count\":$count}"
+        let _ = m.record_call("parallel_mouse_drag", "pool", wkey, detail)
+        ActionResult.ok_mode("x11_mpx", detail)
+    } else {
+        let detail = "{\"action\":\"parallel_mouse_drag\",\"tier\":\"mock\",\"execution_mode\":\"serialized_fallback\",\"window_key\":\"$wesc\",\"cursors\":$cursor_ids_json,\"count\":$count}"
+        let _ = m.record_call("parallel_drag_serialized", "pool", wkey, detail)
+        ActionResult.ok_with_warning(
+            "serialized_fallback",
+            "MockBackend does not have simulate_parallel_drag enabled; executed drags under serialized_fallback.",
+            detail,
+        )
+    }
+}
+
+pub fn MockBackend.scroll(
+    mut m: MockBackend,
+    slot: psy_types.CursorSlot,
+    target: psy_types.TargetWindow,
+    x: f64,
+    y: f64,
+    dx: f64,
+    dy: f64,
+    delivery_mode: str,
+) -> ActionResult {
+    m.active_pixel_ops = m.active_pixel_ops + 1
+    if m.active_pixel_ops > m.max_concurrent_pixel_ops {
+        m.max_concurrent_pixel_ops = m.active_pixel_ops
+    }
+
+    let st = m.ensure_cursor_entry(slot.cursor_id)
+    st.x = x
+    st.y = y
+    m.cursors.insert(slot.cursor_id.clone(), st)
+
+    let wkey = target.window_key()
+    let cid = psy_domain.escape_json_str(slot.cursor_id)
+    let wesc = psy_domain.escape_json_str(wkey)
+    let dmode = psy_domain.escape_json_str(delivery_mode)
+    let detail = "{\"action\":\"scroll\",\"cursor_id\":\"$cid\",\"window_key\":\"$wesc\",\"x\":$x,\"y\":$y,\"dx\":$dx,\"dy\":$dy,\"delivery_mode\":\"$dmode\"}"
+    let _ = m.record_call("scroll", slot.cursor_id, wkey, detail)
+
+    m.active_pixel_ops = m.active_pixel_ops - 1
+    ActionResult.ok_mode("mock", detail)
+}
+
+pub fn MockBackend.type_text(
+    mut m: MockBackend,
+    slot: psy_types.CursorSlot,
+    target: psy_types.TargetWindow,
+    text: str,
+    element_token: Option<str>,
+    delivery_mode: str,
+) -> ActionResult {
+    let st = m.ensure_cursor_entry(slot.cursor_id)
+    st.last_text = text.clone()
+    m.cursors.insert(slot.cursor_id.clone(), st)
+
+    let wkey = target.window_key()
+    let cid = psy_domain.escape_json_str(slot.cursor_id)
+    let wesc = psy_domain.escape_json_str(wkey)
+    let dmode = psy_domain.escape_json_str(delivery_mode)
+    let tok_json = match element_token {
+        .Some(t) => "\"${psy_domain.escape_json_str(t)}\"",
+        .None => "null",
+    }
+    let detail = "{\"action\":\"type_text\",\"cursor_id\":\"$cid\",\"window_key\":\"$wesc\",\"typed_chars\":${text.len()},\"redacted\":true,\"element_token\":$tok_json,\"delivery_mode\":\"$dmode\"}"
+    let _ = m.record_call("type_text", slot.cursor_id, wkey, detail)
+    ActionResult.ok_mode("mock", detail)
+}
+
+pub fn MockBackend.set_value(
+    mut m: MockBackend,
+    slot: psy_types.CursorSlot,
+    target: psy_types.TargetWindow,
+    element_token: str,
+    value: str,
+    delivery_mode: str,
+) -> ActionResult {
+    let st = m.ensure_cursor_entry(slot.cursor_id)
+    st.last_text = value.clone()
+    m.cursors.insert(slot.cursor_id.clone(), st)
+
+    let wkey = target.window_key()
+    let cid = psy_domain.escape_json_str(slot.cursor_id)
+    let wesc = psy_domain.escape_json_str(wkey)
+    let tok = psy_domain.escape_json_str(element_token)
+    let dmode = psy_domain.escape_json_str(delivery_mode)
+    let detail = "{\"action\":\"set_value\",\"cursor_id\":\"$cid\",\"window_key\":\"$wesc\",\"element_token\":\"$tok\",\"value_chars\":${value.len()},\"redacted\":true,\"delivery_mode\":\"$dmode\"}"
+    let _ = m.record_call("set_value", slot.cursor_id, wkey, detail)
+    ActionResult.ok_mode("ax_element", detail)
+}
+
+pub fn MockBackend.get_window_state(
+    mut m: MockBackend,
+    slot: psy_types.CursorSlot,
+    target: psy_types.TargetWindow,
+    include_screenshot: bool,
+    tree_format: str,
+    since: Option<str>,
+) -> ActionResult {
+    m.snapshot_seq = m.snapshot_seq + 1
+    let snap_id = match since {
+        .Some(_) => "s00000002",
+        .None => "s00000001",
+    }
+    let wkey = target.window_key()
+    let sess = psy_domain.escape_json_str(slot.session_name)
+    let wesc = psy_domain.escape_json_str(wkey)
+    let tfmt = psy_domain.escape_json_str(tree_format)
+    let since_json = match since {
+        .Some(s) => "\"${psy_domain.escape_json_str(s)}\"",
+        .None => "null",
+    }
+    let detail = "{\"window_key\":\"$wesc\",\"session\":\"$sess\",\"snapshot_id\":\"$snap_id\",\"since\":$since_json,\"tree_format\":\"$tfmt\",\"include_screenshot\":$include_screenshot,\"elements\":[{\"token\":\"el_1\",\"role\":\"button\",\"label\":\"Submit\"},{\"token\":\"el_2\",\"role\":\"button\",\"label\":\"Cancel\"}]}"
+    let _ = m.record_call("get_window_state", slot.cursor_id, wkey, detail)
+    ActionResult.ok_mode("mock", detail)
+}
+
+pub fn MockBackend.cursor_state(
+    m: MockBackend,
+    cursor_id: str,
+) -> Option<BackendCursorState> {
+    match try m.cursors.get(cursor_id) {
+        .Ok(st) => .Some(st.clone()),
+        .Err(_) => .None,
+    }
+}
+
+pub fn MockBackend.call_log_len(m: MockBackend) -> u64 {
+    m.call_log.len()
+}
+
+pub fn MockBackend.reset(mut m: MockBackend) {
+    m.cursors.clear()
+    m.sessions.clear()
+    m.call_log.clear()
+    m.snapshot_seq = 0
+    m.active_pixel_ops = 0
+    m.max_concurrent_pixel_ops = 0
+    m.active_ax_ops = 0
+    m.max_concurrent_ax_ops = 0
+}
+
+// ---------------------------------------------------------------------------
+// Host display server and honest 4-tier capability detection
+// ---------------------------------------------------------------------------
+
+/// Pure helper mapping `(os_name, WAYLAND_DISPLAY, DISPLAY)` to a display server id.
+pub fn detect_display_server_from(
+    os_name: str,
+    wayland_display: Option<str>,
+    display: Option<str>,
+) -> str {
+    let os_low = psy_domain.ascii_lower(os_name.trim())
+    if os_low == "win32" || os_low == "windows" {
+        return "win32"
+    }
+    if os_low == "darwin" || os_low == "macos" || os_low == "quartz" {
+        return "quartz"
+    }
+    if os_low.starts_with("linux") {
+        if wayland_display is .Some(w) {
+            if !w.trim().is_empty() {
+                return "wayland"
+            }
+        }
+        if display is .Some(d) {
+            if !d.trim().is_empty() {
+                return "x11"
+            }
+        }
+        return "headless"
+    }
+    "unknown"
+}
+
+/// Detect the active Linux display server from `WAYLAND_DISPLAY` / `DISPLAY`.
+///
+/// Returns `"wayland"`, `"x11"`, or `"headless"`.
+pub fn detect_display_server() -> str needs { std.sys.Env } {
+    let wayland = std.sys.Env.var("WAYLAND_DISPLAY")
+    let display = std.sys.Env.var("DISPLAY")
+    detect_display_server_from("linux", wayland, display)
+}
+
+/// Input parameters for honest 4-tier capability evaluation.
+@derive(Eq, Show, std.Json)
+pub struct CapabilityProbe {
+    pub os_name: str = "linux",
+    pub display_server: str = "headless",
+    pub primary_name: str = "mock",
+    pub primary_available: bool = true,
+    pub primary_has_parallel_drag: bool = false,
+    pub mpx_available: bool = false,
+    pub touch_available: bool = false,
+    pub touch_name: str = "linux_uinput_touch",
+    pub cdp_available: bool = false,
+    pub cdp_mode: str = "pointer",
+    pub target_cdp_url: Option<str> = .None,
+    pub conflict_policy: psy_types.ConflictPolicy = .Switched,
+    pub max_cursors: u64 = 64,
+}
+
+priv fn vec_contains_str(items: [str], needle: str) -> bool {
+    for i in 0..items.len() {
+        if items[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+/// Compute honest multi-cursor capabilities for the host + target.
+///
+/// Parallel drag escalation order (strict):
+/// 1. `cdp_<mode>` (Chromium/Electron CDP multi-pointer)
+/// 2. `x11_mpx` (upstream `parallel_mouse_drag` over X11 MPX)
+/// 3. `os_multitouch` (Windows synthetic touch or Linux uinput MT Protocol B)
+/// 4. `serialized_fallback` (window-locked sequential execution)
+pub fn detect_capabilities(probe: CapabilityProbe) -> psy_types.Capabilities {
+    let available_tiers: Vec<str> = Vec.new()
+    let notes: Vec<str> = Vec.new()
+
+    if probe.primary_available && !probe.primary_name.trim().is_empty() {
+        available_tiers.push(probe.primary_name.clone())
+    }
+
+    let mpx_tier = psy_types.BackendTier.LinuxMpx.as_str()
+    if probe.primary_has_parallel_drag || probe.mpx_available {
+        if !vec_contains_str(available_tiers.view_of(), mpx_tier) {
+            available_tiers.push(mpx_tier)
+        }
+    }
+
+    if probe.touch_available {
+        let tname = if probe.touch_name.trim().is_empty() {
+            psy_types.BackendTier.LinuxUinputTouch.as_str()
+        } else {
+            probe.touch_name.clone()
+        }
+        if !vec_contains_str(available_tiers.view_of(), tname) {
+            available_tiers.push(tname)
+        }
+    }
+
+    let cdp_tier = psy_types.BackendTier.CdpBrowser.as_str()
+    if probe.cdp_available {
+        if !vec_contains_str(available_tiers.view_of(), cdp_tier) {
+            available_tiers.push(cdp_tier)
+        }
+    }
+
+    // Strict escalation order for parallel_drag_mode.
+    let parallel_drag_mode = if probe.cdp_available {
+        let cmode = if probe.cdp_mode.trim().is_empty() {
+            "pointer"
+        } else {
+            probe.cdp_mode.trim()
+        }
+        "cdp_$cmode"
+    } else if probe.primary_has_parallel_drag {
+        "x11_mpx"
+    } else if probe.touch_available {
+        "os_multitouch"
+    } else {
+        "serialized_fallback"
+    }
+
+    // Honest parallel_clicks characterization.
+    let parallel_clicks = if probe.cdp_available {
+        "true_parallel_cdp"
+    } else if probe.primary_has_parallel_drag {
+        "parallel_x11_mpx"
+    } else if probe.conflict_policy == .Parallel {
+        "parallel_unserialized"
+    } else {
+        "switched_atomic_mutex"
+    }
+
+    // Honest OS/compositor notes matching Psycursis reference semantics.
+    let ds = probe.display_server.trim()
+    if ds == "quartz" {
+        notes.push("macOS WindowServer/SkyLight enforces a single global cursor and single AppKit drag/tracking state per window. Native simultaneous drags serialize unless the target is a Chromium/Electron window connected via CDP.")
+        notes.push("macOS TCC: ensure Terminal/IDE has Accessibility and Screen Recording permissions in System Settings -> Privacy & Security for native cua-driver control.")
+    } else if ds == "win32" {
+        notes.push("Windows Win32 enforces a single mouse capture queue per thread; standard mouse clicks use Switched-mode atomic locking. True simultaneous drags require WindowsSyntheticTouchBackend (PT_TOUCH, up to 256 contacts) on touch-aware apps or CDP for Chromium/Electron.")
+    } else if ds == "wayland" {
+        notes.push("Wayland core protocol exposes one wl_pointer per wl_seat (no MPX equivalent). Multi-pointer injection depends on compositor support (e.g., libei/Sway/KDE). Simultaneous same-window drags work natively via wl_touch / uinput MT Protocol B on touch-aware apps, or via CDP for Chromium/Electron.")
+    } else if ds == "x11" {
+        notes.push("Linux X11 supports Multi-Pointer X (MPX / XInput2) for multiple virtual master pointers. Individual toolkits/widgets may still assume one drag/grab per window.")
+    } else if ds == "headless" {
+        notes.push("No X11 or Wayland display detected in environment. Use --backend mock for dry-run testing or attach a CDP endpoint for browser/Electron automation.")
+    }
+
+    if parallel_drag_mode == "serialized_fallback" {
+        notes.push("No true parallel drag backend is currently active for this target; cursor_parallel_drag will fall back to serialized execution under a window lock.")
+    }
+
+    if probe.target_cdp_url is .Some(url) {
+        if !url.trim().is_empty() && !probe.cdp_available {
+            notes.push("Target specifies cdp_url=$url, but CDP backend is not yet connected.")
+        }
+    }
+
+    if probe.primary_name == psy_types.BackendTier.NocaLite.as_str() {
+        notes.push("NOCA Lite backend active: audited desktop control via `noca task view` / `noca task send`, 20-action batching per POST /actions call, and 30s state_id auto-refresh (cached 25s). Pair with --auto-connect or --cdp-url to layer 64-cursor parallel CDP swarms alongside the NOCA desktop.")
+    }
+
+    if available_tiers.is_empty() {
+        notes.push("Primary cua-driver backend is unavailable on PATH/Python env. Install cua-driver or run with --backend mock.")
+    }
+
+    psy_types.Capabilities {
+        os: probe.os_name.clone(),
+        display_server: ds,
+        max_cursors: probe.max_cursors,
+        available_tiers,
+        visual_multi_cursor: probe.primary_available,
+        parallel_ax_actions: probe.primary_available,
+        parallel_clicks,
+        parallel_drag_mode,
+        notes,
+    }
+}
+
+/// Detect host display server from the live environment and compute capabilities.
+pub fn detect_host_capabilities(
+    primary_name: str,
+    primary_available: bool,
+    primary_has_parallel_drag: bool,
+    mpx_available: bool,
+    touch_available: bool,
+    cdp_available: bool,
+    cdp_mode: str,
+    target_cdp_url: Option<str>,
+    conflict_policy: psy_types.ConflictPolicy,
+    max_cursors: u64,
+) -> psy_types.Capabilities needs { std.sys.Env } {
+    let ds = detect_display_server()
+    let cdp_url_copy: Option<str> = match target_cdp_url {
+        .Some(u) => .Some(u.clone()),
+        .None => .None,
+    }
+    detect_capabilities(CapabilityProbe {
+        os_name: "linux",
+        display_server: ds,
+        primary_name: primary_name.clone(),
+        primary_available,
+        primary_has_parallel_drag,
+        mpx_available,
+        touch_available,
+        touch_name: psy_types.BackendTier.LinuxUinputTouch.as_str(),
+        cdp_available,
+        cdp_mode: cdp_mode.clone(),
+        target_cdp_url: cdp_url_copy,
+        conflict_policy,
+        max_cursors,
+    })
+}

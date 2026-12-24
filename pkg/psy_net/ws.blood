@@ -1,0 +1,411 @@
+namespace psy_net
+
+pub const WS_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+pub const DEFAULT_WS_MAX_FRAME_BYTES: u64 = 32 * 1024 * 1024
+
+pub const WS_OP_CONT: u8 = 0x0
+pub const WS_OP_TEXT: u8 = 0x1
+pub const WS_OP_BIN: u8 = 0x2
+pub const WS_OP_CLOSE: u8 = 0x8
+pub const WS_OP_PING: u8 = 0x9
+pub const WS_OP_PONG: u8 = 0xA
+
+/// Compute RFC 6455 `Sec-WebSocket-Accept` value from a client's `Sec-WebSocket-Key`.
+pub fn compute_ws_accept(client_key: str) -> str {
+    let combined = "${client_key.trim()}$WS_GUID"
+    let bytes = std.bytes.of_str(combined)
+    let digest = std.crypto.sha1(bytes.view_of())
+    let dvec = Vec.with_capacity_u8(20)
+    for i in 0..20 {
+        dvec.push(digest[i])
+    }
+    std.enc.base64_str(dvec.view_of(), .Standard)
+}
+
+/// Decoded RFC 6455 WebSocket frame header.
+@derive(Copy, Eq, Show)
+pub struct WsFrameHeader {
+    pub fin: bool,
+    pub opcode: u8,
+    pub masked: bool,
+    pub payload_len: u64,
+    pub header_len: u64,
+    pub mask_key: [u8; 4],
+}
+
+/// Encode a single RFC 6455 frame into wire bytes.
+pub fn encode_ws_frame(
+    opcode: u8,
+    payload: [u8],
+    mask_key: [u8; 4],
+    masked: bool,
+    fin: bool,
+) -> Vec<u8> {
+    let length = payload.len()
+    let out = std.bytes.Bytes.with_capacity(14 + length)
+    let b0: u8 = (if fin { 0x80u8 } else { 0x00u8 }) | (opcode & 0x0Fu8)
+    let mask_bit: u8 = if masked { 0x80u8 } else { 0x00u8 }
+    out.push_byte(b0)
+    if length < 126 {
+        out.push_byte(mask_bit | length.to_u8())
+    } else if length < 65536 {
+        out.push_byte(mask_bit | 126u8)
+        out.push_u16_be(length.to_u16())
+    } else {
+        out.push_byte(mask_bit | 127u8)
+        out.push_u64_be(length)
+    }
+    if masked {
+        out.push_byte(mask_key[0])
+        out.push_byte(mask_key[1])
+        out.push_byte(mask_key[2])
+        out.push_byte(mask_key[3])
+        for i in 0..length {
+            out.push_byte(payload[i] ^ mask_key[i & 3])
+        }
+    } else {
+        out.push_bytes(payload)
+    }
+    out.into_vec()
+}
+
+/// Decode an RFC 6455 frame header from `buf`.
+/// Returns `.None` if more header bytes are needed, or fails on invalid MSB / oversized frames.
+pub fn decode_ws_frame_header(
+    buf: [u8],
+    max_frame_bytes: u64,
+) -> Option<WsFrameHeader> fails { psy_types.PsyError } {
+    if buf.len() < 2 {
+        return .None
+    }
+    let b0 = buf[0]
+    let b1 = buf[1]
+    let fin = (b0 & 0x80u8) != 0
+    let opcode = b0 & 0x0Fu8
+    let masked = (b1 & 0x80u8) != 0
+    let short_len = (b1 & 0x7Fu8).to_u64()
+    let payload_len = short_len
+    let off: u64 = 2
+
+    if short_len == 126 {
+        if buf.len() < 4 {
+            return .None
+        }
+        payload_len = (buf[2].to_u64() << 8) | buf[3].to_u64()
+        off = 4
+    } else if short_len == 127 {
+        if buf.len() < 10 {
+            return .None
+        }
+        // RFC 6455: the most significant bit MUST be 0.
+        if (buf[2] & 0x80u8) != 0 {
+            fail psy_types.PsyError.protocol("invalid 64-bit WebSocket payload length (MSB set)")
+        }
+        let acc: u64 = 0
+        for i in 0..8 {
+            acc = (acc << 8) | buf[2 + i].to_u64()
+        }
+        payload_len = acc
+        off = 10
+    }
+
+    if max_frame_bytes > 0 && payload_len > max_frame_bytes {
+        fail psy_types.PsyError.protocol(
+            "WebSocket frame payload $payload_len exceeds max_frame_bytes ($max_frame_bytes)"
+        )
+    }
+
+    let mask_key: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    if masked {
+        if buf.len() < off + 4 {
+            return .None
+        }
+        mask_key[0] = buf[off]
+        mask_key[1] = buf[off + 1]
+        mask_key[2] = buf[off + 2]
+        mask_key[3] = buf[off + 3]
+        off = off + 4
+    }
+
+    .Some(WsFrameHeader {
+        fin,
+        opcode,
+        masked,
+        payload_len,
+        header_len: off,
+        mask_key,
+    })
+}
+
+/// Hardened zero-dependency RFC 6455 WebSocket client.
+pub linear struct WsClient {
+    fd: std.os.Fd,
+    pub url: str,
+    pub max_frame_bytes: u64,
+    pub last_pong_ns: u64,
+    rx_buf: Vec<u8>,
+}
+
+fn random_mask_key() -> [u8; 4] needs { std.sys.Random } fails { psy_types.PsyError } {
+    let rb = std.sys.Random.bytes(4) catch {
+        err => fail psy_types.PsyError.internal("RNG failure generating WebSocket mask key")
+    }
+    [rb[0], rb[1], rb[2], rb[3]]
+}
+
+fn generate_ws_key() -> str needs { std.sys.Random } fails { psy_types.PsyError } {
+    let rb = std.sys.Random.bytes(16) catch {
+        err => fail psy_types.PsyError.internal("RNG failure generating WebSocket key")
+    }
+    std.enc.base64_str(rb.view_of(), .Standard)
+}
+
+/// Establish an RFC 6455 WebSocket connection over TCP (`ws://`).
+pub fn WsClient.connect(
+    url: str,
+    max_frame_bytes: u64,
+) -> WsClient needs { std.sys.Net, std.sys.Dns, std.sys.Random } fails { psy_types.PsyError } {
+    let parsed = parse_url(url)?
+    if parsed.scheme == "wss" {
+        fail psy_types.PsyError.unsupported("TLS/WSS not supported by zero-dep TCP WebSocket client yet: $url")
+    }
+    if parsed.scheme != "ws" {
+        fail psy_types.PsyError.invalid("unsupported WebSocket scheme '${parsed.scheme}' in: $url")
+    }
+    let limit = if max_frame_bytes == 0 { DEFAULT_WS_MAX_FRAME_BYTES } else { max_frame_bytes }
+    let fd = tcp_connect(parsed.host, parsed.port, 10_000)?
+
+    let key = generate_ws_key() catch {
+        err => {
+            std.sys.Net.close_quiet(move fd)
+            fail err
+        }
+    }
+    let expected_accept = compute_ws_accept(key)
+
+    let req = std.bytes.Bytes.with_capacity(256)
+    req.push_str("GET ${parsed.request_target()} HTTP/1.1\r\n")
+    req.push_str("Host: ${parsed.host_header()}\r\n")
+    req.push_str("Upgrade: websocket\r\n")
+    req.push_str("Connection: Upgrade\r\n")
+    req.push_str("Sec-WebSocket-Key: $key\r\n")
+    req.push_str("Sec-WebSocket-Version: 13\r\n\r\n")
+
+    let send_res: Result<(), psy_types.PsyError> = try {
+        send_all_bytes(fd, req.view_of())?
+        .Ok(())
+    } catch {
+        e => .Err(e),
+    }
+    if send_res is .Err(e) {
+        std.sys.Net.close_quiet(move fd)
+        fail e
+    }
+
+    let rx = std.bytes.Bytes.with_capacity(4096)
+    let hdr_end: u64 = 0
+    let status: u16 = 0
+    let headers: Vec<HttpHeader> = []
+    let got_head = false
+    while !got_head {
+        let n = std.sys.Net.recv_upto(fd, mut rx, 8192) catch {
+            err => {
+                std.sys.Net.close_quiet(move fd)
+                fail psy_types.PsyError.net("WebSocket handshake read failed (${err.kind.message()})")
+            }
+        }
+        if n == 0 {
+            std.sys.Net.close_quiet(move fd)
+            fail psy_types.PsyError.protocol("peer closed during WebSocket handshake")
+        }
+        let parsed_head = parse_http_response_head(rx.view_of()) catch {
+            err => {
+                std.sys.Net.close_quiet(move fd)
+                fail err
+            }
+        }
+        if parsed_head is .Some(h) {
+            status = h.0
+            headers = h.2
+            hdr_end = h.3
+            got_head = true
+        }
+    }
+
+    if status != 101 {
+        std.sys.Net.close_quiet(move fd)
+        fail psy_types.PsyError.protocol("WebSocket handshake failed with HTTP status $status")
+    }
+    let got_accept = ""
+    for i in 0..headers.len() {
+        if psy_domain.ascii_lower(headers[i].name) == "sec-websocket-accept" {
+            got_accept = headers[i].value.trim()
+            break
+        }
+    }
+    if got_accept != expected_accept {
+        std.sys.Net.close_quiet(move fd)
+        fail psy_types.PsyError.protocol("WebSocket Sec-WebSocket-Accept mismatch")
+    }
+
+    // Preserve any frame bytes that arrived immediately after the 101 headers.
+    let leftover = slice_to_vec(rx.view_range(hdr_end, rx.len()))
+    WsClient {
+        fd,
+        url: url.clone(),
+        max_frame_bytes: limit,
+        last_pong_ns: 0,
+        rx_buf: leftover,
+    }
+}
+
+fn ensure_rx_bytes(
+    mut ws: WsClient,
+    need: u64,
+) needs { std.sys.Net } fails { psy_types.PsyError } {
+    while ws.rx_buf.len() < need {
+        let missing = need - ws.rx_buf.len()
+        let chunk_max = if missing < 16384 { 16384 } else if missing > 65536 { 65536 } else { missing }
+        let tmp = std.bytes.Bytes.with_capacity(chunk_max)
+        let n = std.sys.Net.recv_upto(ws.fd, mut tmp, chunk_max) catch {
+            err => fail psy_types.PsyError.net("WebSocket recv failed (${err.kind.message()})")
+        }
+        if n == 0 {
+            fail psy_types.PsyError.net("WebSocket connection closed by peer")
+        }
+        ws.rx_buf.push_bytes(tmp.view_of())
+    }
+}
+
+fn consume_rx_prefix(mut ws: WsClient, count: u64) {
+    if count == 0 {
+        return
+    }
+    if count >= ws.rx_buf.len() {
+        ws.rx_buf = Vec.new<u8>()
+        return
+    }
+    let rem = slice_to_vec(ws.rx_buf.view_of()[count..ws.rx_buf.len()])
+    ws.rx_buf = rem
+}
+
+/// Send a client-masked RFC 6455 frame.
+pub fn WsClient.send_frame(
+    mut ws: WsClient,
+    opcode: u8,
+    payload: [u8],
+) needs { std.sys.Net, std.sys.Random } fails { psy_types.PsyError } {
+    let mask = random_mask_key()?
+    let wire = encode_ws_frame(opcode, payload, mask, true, true)
+    send_all_bytes(ws.fd, wire.view_of())?
+}
+
+/// Send a UTF-8 text frame.
+pub fn WsClient.send_text(
+    mut ws: WsClient,
+    text: str,
+) needs { std.sys.Net, std.sys.Random } fails { psy_types.PsyError } {
+    let data = std.bytes.of_str(text)
+    ws.send_frame(WS_OP_TEXT, data.view_of())?
+}
+
+/// Send a Ping control frame.
+pub fn WsClient.send_ping(
+    mut ws: WsClient,
+    payload: [u8],
+) needs { std.sys.Net, std.sys.Random } fails { psy_types.PsyError } {
+    ws.send_frame(WS_OP_PING, payload)?
+}
+
+/// Receive one complete UTF-8 text message, reassembling fragmented frames
+/// and transparently handling interleaved Ping (auto-Pong), Pong, and Close frames.
+pub fn WsClient.recv_text(
+    mut ws: WsClient,
+) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let fragments = Vec.new<u8>()
+    let assembling = false
+    while true {
+        ensure_rx_bytes(mut ws, 2)?
+        let hdr_opt = decode_ws_frame_header(ws.rx_buf.view_of(), ws.max_frame_bytes)?
+        while hdr_opt is .None {
+            let cur_len = ws.rx_buf.len()
+            ensure_rx_bytes(mut ws, cur_len + 1)?
+            hdr_opt = decode_ws_frame_header(ws.rx_buf.view_of(), ws.max_frame_bytes)?
+        }
+        let .Some(hdr) = hdr_opt else { continue }
+        let frame_total = hdr.header_len + hdr.payload_len
+        ensure_rx_bytes(mut ws, frame_total)?
+
+        let payload = slice_to_vec(ws.rx_buf.view_of()[hdr.header_len..frame_total])
+        if hdr.masked {
+            for i in 0..payload.len() {
+                payload[i] = payload[i] ^ hdr.mask_key[i & 3]
+            }
+        }
+        consume_rx_prefix(mut ws, frame_total)
+
+        // Control frames may arrive interleaved inside fragmented data messages.
+        if hdr.opcode == WS_OP_CLOSE {
+            fail psy_types.PsyError.net("WebSocket closed by server")
+        }
+        if hdr.opcode == WS_OP_PING {
+            ws.send_frame(WS_OP_PONG, payload.view_of())?
+            continue
+        }
+        if hdr.opcode == WS_OP_PONG {
+            ws.last_pong_ns = std.sys.Clock.now()
+            continue
+        }
+
+        if hdr.opcode == WS_OP_TEXT {
+            if hdr.fin && !assembling {
+                return std.text.from_utf8(payload) catch {
+                    std.Malformed { .. } => fail psy_types.PsyError.protocol("invalid UTF-8 in WebSocket text frame")
+                }
+            }
+            assembling = true
+            fragments = payload
+            if hdr.fin {
+                return std.text.from_utf8(fragments) catch {
+                    std.Malformed { .. } => fail psy_types.PsyError.protocol("invalid UTF-8 in WebSocket text frame")
+                }
+            }
+            continue
+        }
+
+        if hdr.opcode == WS_OP_CONT && assembling {
+            if fragments.len() + payload.len() > ws.max_frame_bytes {
+                fail psy_types.PsyError.protocol(
+                    "WebSocket reassembled message exceeds max_frame_bytes (${ws.max_frame_bytes})"
+                )
+            }
+            fragments.push_bytes(payload.view_of())
+            if hdr.fin {
+                return std.text.from_utf8(fragments) catch {
+                    std.Malformed { .. } => fail psy_types.PsyError.protocol("invalid UTF-8 in reassembled WebSocket message")
+                }
+            }
+            continue
+        }
+    }
+    ""
+}
+
+/// Send a Close frame (best-effort) and close the underlying TCP socket.
+pub fn WsClient.close(move ws: WsClient) needs { std.sys.Net, std.sys.Random } {
+    let mask_res: Option<[u8; 4]> = try {
+        .Some(random_mask_key()?)
+    } catch {
+        _ => .None,
+    }
+    if mask_res is .Some(mask) {
+        let frame = encode_ws_frame(WS_OP_CLOSE, [], mask, true, true)
+        let _ = try {
+            send_all_bytes(ws.fd, frame.view_of())?
+        } catch {
+            _ => (),
+        }
+    }
+    let WsClient { fd, .. } = move ws
+    std.sys.Net.close_quiet(move fd)
+}

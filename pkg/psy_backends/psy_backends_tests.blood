@@ -1,0 +1,423 @@
+namespace psy_backends
+
+priv fn read_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1].to_u16() << 8)
+}
+
+priv fn read_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1].to_u32() << 8)
+        | (buf[off + 2].to_u32() << 16)
+        | (buf[off + 3].to_u32() << 24)
+}
+
+priv fn read_i32_le(buf: [u8], off: u64) -> i32 {
+    read_u32_le(buf, off).to_i32()
+}
+
+test "BACKENDS_READY is true" {
+    assert BACKENDS_READY
+}
+
+test "MockBackend full lifecycle and honest parallel drag fallback" {
+    let mock = MockBackend.new(false)
+    assert mock.is_available()
+    assert mock.name() == "mock"
+    assert mock.list_tools().len() == 7
+
+    let s1 = psy_types.CursorSlot.new(0, "test", "AI-")
+    let s2 = psy_types.CursorSlot.new(1, "test", "AI-")
+    let target = psy_types.TargetWindow { pid: .Some(42), window_id: .Some(7) }
+
+    let sess = mock.ensure_session(s1)
+    assert sess.ok
+    assert sess.mode == "mock"
+
+    let mv = mock.move_cursor(s1, target, 120.0, 240.0, "background")
+    assert mv.ok
+    let st_after_mv = mock.cursor_state("c1")
+    match st_after_mv {
+        .Some(st) => {
+            assert st.x == 120.0
+            assert st.y == 240.0
+        },
+        .None => assert false,
+    }
+
+    let click_px = mock.click(s1, target, .Some(150.0), .Some(260.0), "left", 1, .None, "background")
+    assert click_px.ok && click_px.mode == "mock"
+
+    let click_ax = mock.click(s1, target, .None, .None, "left", 1, .Some("el_1"), "background")
+    assert click_ax.ok && click_ax.mode == "ax_element"
+
+    let drag_spec = psy_types.DragSpec {
+        cursor_id: "c1",
+        from_x: 10.0,
+        from_y: 20.0,
+        to_x: 300.0,
+        to_y: 400.0,
+        steps: 8,
+        duration_ms: 150,
+        button: "left",
+    }
+    let single_drag = mock.drag(s1, target, drag_spec, "background")
+    assert single_drag.ok
+    match mock.cursor_state("c1") {
+        .Some(st) => {
+            assert st.x == 300.0
+            assert st.y == 400.0
+        },
+        .None => assert false,
+    }
+
+    // Parallel drag with simulate_parallel_drag == false must honestly warn and report serialized_fallback.
+    let d1 = psy_types.DragSpec { cursor_id: "c1", from_x: 0.0, from_y: 0.0, to_x: 50.0, to_y: 60.0 }
+    let d2 = psy_types.DragSpec { cursor_id: "c2", from_x: 10.0, from_y: 10.0, to_x: 90.0, to_y: 100.0 }
+    let pdrag = mock.parallel_drag([s1.clone(), s2.clone()], [d1.clone(), d2.clone()], target)
+    assert pdrag.ok
+    assert pdrag.mode == "serialized_fallback"
+    assert pdrag.warning.is_some()
+    match pdrag.warning {
+        .Some(w) => assert w.contains("serialized_fallback"),
+        .None => assert false,
+    }
+
+    let scr = mock.scroll(s1, target, 50.0, 60.0, 0.0, 120.0, "background")
+    assert scr.ok
+
+    let typed = mock.type_text(s1, target, "super-secret-value", .None, "background")
+    assert typed.ok
+    assert !typed.detail_json.contains("super-secret-value")
+    assert typed.detail_json.contains("\"redacted\":true")
+    match mock.cursor_state("c1") {
+        .Some(st) => assert st.last_text == "super-secret-value",
+        .None => assert false,
+    }
+
+    let snap = mock.get_window_state(s1, target, false, "elements", .None)
+    assert snap.ok
+    assert snap.detail_json.contains("s00000001")
+    let snap2 = mock.get_window_state(s1, target, false, "elements", .Some("s00000001"))
+    assert snap2.ok
+    assert snap2.detail_json.contains("s00000002")
+
+    assert mock.call_log_len() == 10
+
+    mock.reset()
+    assert mock.call_log_len() == 0
+    assert mock.cursor_state("c1").is_none()
+    assert mock.snapshot_seq == 0
+
+    // When simulate_parallel_drag == true, reports x11_mpx with no warning.
+    let mpx_mock = MockBackend.new(true)
+    assert mpx_mock.list_tools().len() == 8
+    let pdrag_mpx = mpx_mock.parallel_drag([s1, s2], [d1, d2], target)
+    assert pdrag_mpx.ok
+    assert pdrag_mpx.mode == "x11_mpx"
+    assert pdrag_mpx.warning.is_none()
+}
+
+test "detect_capabilities escalation order and honest OS notes" {
+    assert detect_display_server_from("linux", .Some("wayland-0"), .Some(":0")) == "wayland"
+    assert detect_display_server_from("linux", .None, .Some(":0")) == "x11"
+    assert detect_display_server_from("linux", .None, .None) == "headless"
+    assert detect_display_server_from("darwin", .None, .None) == "quartz"
+    assert detect_display_server_from("win32", .None, .None) == "win32"
+
+    // 1. All tiers available -> cdp_pointer wins.
+    let cap_cdp = detect_capabilities(CapabilityProbe {
+        os_name: "linux",
+        display_server: "x11",
+        primary_name: "cua_driver",
+        primary_available: true,
+        primary_has_parallel_drag: true,
+        mpx_available: true,
+        touch_available: true,
+        cdp_available: true,
+        cdp_mode: "pointer",
+    })
+    assert cap_cdp.parallel_drag_mode == "cdp_pointer"
+    assert cap_cdp.parallel_clicks == "true_parallel_cdp"
+    assert cap_cdp.available_tiers.len() == 4
+
+    // 2. No CDP, has upstream parallel_mouse_drag -> x11_mpx wins over os_multitouch.
+    let cap_mpx = detect_capabilities(CapabilityProbe {
+        os_name: "linux",
+        display_server: "x11",
+        primary_name: "cua_driver",
+        primary_available: true,
+        primary_has_parallel_drag: true,
+        mpx_available: true,
+        touch_available: true,
+        cdp_available: false,
+        target_cdp_url: .Some("http://127.0.0.1:9222"),
+    })
+    assert cap_mpx.parallel_drag_mode == "x11_mpx"
+    assert cap_mpx.parallel_clicks == "parallel_x11_mpx"
+
+    let saw_cdp_note = false
+    for i in 0..cap_mpx.notes.len() {
+        if cap_mpx.notes[i].contains("cdp_url=http://127.0.0.1:9222") {
+            saw_cdp_note = true
+        }
+    }
+    assert saw_cdp_note
+
+    // 3. No CDP, no upstream parallel_mouse_drag, touch available -> os_multitouch wins.
+    let cap_touch = detect_capabilities(CapabilityProbe {
+        os_name: "linux",
+        display_server: "wayland",
+        primary_name: "mock",
+        primary_available: true,
+        primary_has_parallel_drag: false,
+        touch_available: true,
+        cdp_available: false,
+        conflict_policy: .Parallel,
+    })
+    assert cap_touch.parallel_drag_mode == "os_multitouch"
+    assert cap_touch.parallel_clicks == "parallel_unserialized"
+
+    let saw_wayland = false
+    for i in 0..cap_touch.notes.len() {
+        if cap_touch.notes[i].contains("wl_pointer") {
+            saw_wayland = true
+        }
+    }
+    assert saw_wayland
+
+    // 4. Nothing parallel available -> serialized_fallback with honest note.
+    let cap_fb = detect_capabilities(CapabilityProbe {
+        os_name: "darwin",
+        display_server: "quartz",
+        primary_name: "cua_driver",
+        primary_available: false,
+        primary_has_parallel_drag: false,
+        mpx_available: false,
+        touch_available: false,
+        cdp_available: false,
+        conflict_policy: .Switched,
+    })
+    assert cap_fb.parallel_drag_mode == "serialized_fallback"
+    assert cap_fb.parallel_clicks == "switched_atomic_mutex"
+    assert !cap_fb.visual_multi_cursor
+    assert !cap_fb.parallel_ax_actions
+
+    let saw_quartz = false
+    let saw_fb = false
+    let saw_unavail = false
+    for i in 0..cap_fb.notes.len() {
+        let n = cap_fb.notes[i]
+        if n.contains("WindowServer/SkyLight") {
+            saw_quartz = true
+        }
+        if n.contains("serialized execution") {
+            saw_fb = true
+        }
+        if n.contains("unavailable on PATH") {
+            saw_unavail = true
+        }
+    }
+    assert saw_quartz && saw_fb && saw_unavail
+}
+
+test "LinuxMpxBackend command generation and parser" {
+    let mpx = LinuxMpxBackend.new("psy-test-")
+    assert mpx.name() == "linux_mpx"
+
+    let alloc = mpx.build_allocate_commands(2)
+    assert alloc.len() == 2
+    assert alloc[0].len() == 3
+    assert alloc[0][0] == "xinput"
+    assert alloc[0][1] == "create-master"
+    assert alloc[0][2] == "psy-test-0"
+    assert alloc[1][2] == "psy-test-1"
+
+    let cleanup = mpx.build_cleanup_commands()
+    assert cleanup.len() == 2
+    assert cleanup[0][0] == "xinput"
+    assert cleanup[0][1] == "remove-master"
+    assert cleanup[0][2] == "psy-test-0 pointer"
+    assert cleanup[1][2] == "psy-test-1 pointer"
+    assert mpx.created_masters.len() == 0
+
+    let already_ptr = LinuxMpxBackend.remove_master_cmd("custom pointer")
+    assert already_ptr[2] == "custom pointer"
+
+    let sample = "Virtual core pointer id=2 [master pointer (3)]\nVirtual core XTEST pointer id=4 [slave pointer (2)]\npsy-test-0 pointer id=15 [master pointer (16)]\n"
+    let masters = LinuxMpxBackend.parse_masters_output(sample)
+    assert masters.len() == 2
+    assert masters[0].id == 2
+    assert masters[1].name == "psy-test-0 pointer"
+    assert masters[1].id == 15
+}
+
+test "MultiTouchBackend MT Protocol B 24-byte input_event layout" {
+    assert LINUX_INPUT_EVENT_SIZE == 24
+
+    // Active contact: 6 events * 24 bytes = 144 bytes.
+    let frame_down = encode_mt_contact_frame(2u32, 7i32, 640i32, 480i32)
+    assert frame_down.len() == 144
+    assert frame_down.len() % 24 == 0
+
+    let fv = frame_down.view_of()
+    // Event 0: ABS_MT_SLOT = 2
+    assert read_u16_le(fv, 16) == EV_ABS
+    assert read_u16_le(fv, 18) == ABS_MT_SLOT
+    assert read_i32_le(fv, 20) == 2i32
+    // Event 1: ABS_MT_TRACKING_ID = 7
+    assert read_u16_le(fv, 24 + 16) == EV_ABS
+    assert read_u16_le(fv, 24 + 18) == ABS_MT_TRACKING_ID
+    assert read_i32_le(fv, 24 + 20) == 7i32
+    // Event 2: ABS_MT_POSITION_X = 640
+    assert read_u16_le(fv, 48 + 16) == EV_ABS
+    assert read_u16_le(fv, 48 + 18) == ABS_MT_POSITION_X
+    assert read_i32_le(fv, 48 + 20) == 640i32
+    // Event 3: ABS_MT_POSITION_Y = 480
+    assert read_u16_le(fv, 72 + 16) == EV_ABS
+    assert read_u16_le(fv, 72 + 18) == ABS_MT_POSITION_Y
+    assert read_i32_le(fv, 72 + 20) == 480i32
+    // Event 4: BTN_TOUCH = 1
+    assert read_u16_le(fv, 96 + 16) == EV_KEY
+    assert read_u16_le(fv, 96 + 18) == BTN_TOUCH
+    assert read_i32_le(fv, 96 + 20) == 1i32
+    // Event 5: SYN_REPORT = 0
+    assert read_u16_le(fv, 120 + 16) == EV_SYN
+    assert read_u16_le(fv, 120 + 18) == SYN_REPORT
+    assert read_i32_le(fv, 120 + 20) == 0i32
+
+    // Release contact (tracking_id < 0): 4 events * 24 bytes = 96 bytes.
+    let frame_up = encode_mt_contact_frame(2u32, -1i32, 0i32, 0i32)
+    assert frame_up.len() == 96
+    let uv = frame_up.view_of()
+    assert read_u16_le(uv, 24 + 18) == ABS_MT_TRACKING_ID
+    assert read_i32_le(uv, 24 + 20) == -1i32
+    assert read_u16_le(uv, 48 + 18) == BTN_TOUCH
+    assert read_i32_le(uv, 48 + 20) == 0i32
+    assert read_u16_le(uv, 72 + 16) == EV_SYN
+    assert read_u16_le(uv, 72 + 18) == SYN_REPORT
+}
+
+test "CuaDriverBackend RPC and CLI invocation builders" {
+    let bad = try {
+        let _ = CuaDriverBackend.new("bogus", "cua-driver")?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .InvalidInput
+    }
+    assert bad
+
+    let cua = CuaDriverBackend.new("stdio", "cua-driver")?
+    assert cua.name() == "cua_driver"
+    let mcp_cmd = cua.build_mcp_cmd()
+    assert mcp_cmd.len() == 2 && mcp_cmd[0] == "cua-driver" && mcp_cmd[1] == "mcp"
+
+    let cli_cmd = cua.build_cli_call_cmd("click", "{\"x\":10}")
+    assert cli_cmd.len() == 5 && cli_cmd[1] == "call" && cli_cmd[2] == "click"
+
+    let init_rpc = cua.build_initialize_rpc()
+    assert init_rpc.contains("\"id\":1")
+    assert init_rpc.contains("\"method\":\"initialize\"")
+    assert init_rpc.contains("2024-11-05")
+
+    let call_rpc = cua.build_tool_call_rpc("move_cursor", "{\"x\":1,\"y\":2}")
+    assert call_rpc.contains("\"id\":2")
+    assert call_rpc.contains("\"method\":\"tools/call\"")
+    assert call_rpc.contains("\"name\":\"move_cursor\"")
+}
+
+test "NocaLiteBackend 20-action chunking, 25s state_id cache, and redaction" {
+    assert NOCA_MAX_BATCH_ACTIONS == 20
+    assert NOCA_DEFAULT_STATE_TTL_MS == 25000i64
+
+    let empty: Vec<str> = Vec.new()
+    assert chunk_noca_actions(empty).len() == 0
+
+    let actions: Vec<str> = Vec.new()
+    for i in 0..45 {
+        actions.push("act_$i")
+    }
+    let chunks = chunk_noca_actions(actions)
+    assert chunks.len() == 3
+    assert chunks[0].len() == 20
+    assert chunks[1].len() == 20
+    assert chunks[2].len() == 5
+    assert chunks[0][0] == "act_0"
+    assert chunks[0][19] == "act_19"
+    assert chunks[2][0] == "act_40"
+    assert chunks[2][4] == "act_44"
+
+    let noca = NocaLiteBackend.new("sandbox-a")
+    assert noca.name() == "noca_lite"
+    assert noca.visual_state_needs_refresh(1000i64)
+    assert noca.ax_state_needs_refresh(1000i64)
+
+    noca.cache_visual_state("vs_1", 1000i64)
+    assert !noca.visual_state_needs_refresh(1000i64)
+    assert !noca.visual_state_needs_refresh(25999i64)
+    assert noca.cached_visual_state_id(25999i64) == .Some("vs_1")
+    // At exactly +25,000 ms (26,000 ms), cache must expire and require refresh.
+    assert noca.visual_state_needs_refresh(26000i64)
+    assert noca.cached_visual_state_id(26000i64).is_none()
+
+    noca.cache_ax_state("ax_1", 5000i64)
+    assert noca.cached_ax_state_id(29999i64) == .Some("ax_1")
+    assert noca.ax_state_needs_refresh(30000i64)
+
+    noca.invalidate_states()
+    assert noca.visual_state_needs_refresh(1000i64)
+    assert noca.ax_state_needs_refresh(5000i64)
+
+    let target = psy_types.TargetWindow { app: .Some("Terminal") }
+    let summary = noca.redacted_type_summary("c1", target, "sk-topsecretpassword1234", .Some("ref_9"), "ax_2")
+    assert summary.ok
+    assert summary.mode == "noca_lite"
+    assert !summary.detail_json.contains("sk-topsecretpassword1234")
+    assert summary.detail_json.contains("\"typed_chars\":24")
+    assert summary.detail_json.contains("\"redacted\":true")
+
+    let view_cmd = noca.build_view_cmd()
+    assert view_cmd.len() == 4 && view_cmd[1] == "task" && view_cmd[2] == "view"
+    let send_cmd = noca.build_send_cmd("computer", "POST", "/mouse/click", .Some("{\"x\":1}"))
+    assert send_cmd.len() == 14 && send_cmd[1] == "task" && send_cmd[2] == "send"
+    let redacted_err = NocaLiteBackend.sanitize_error("Authorization: Bearer topsecret123456")
+    assert !redacted_err.contains("topsecret123456")
+    assert redacted_err.contains("[REDACTED]")
+}
+
+test "adapter honest availability and clean fallbacks" {
+    provide { std.sys.Host } {
+        let ds = detect_display_server()
+        assert ds == "wayland" || ds == "x11" || ds == "headless"
+
+        let mpx = LinuxMpxBackend.default()
+        let mpx_st = mpx.status_result()
+        assert mpx_st.mode == "x11_mpx" || mpx_st.mode == "serialized_fallback"
+
+        // Opt-in disabled -> must report unavailable and serialized_fallback.
+        let mt_off = MultiTouchBackend.with_device("/dev/null", false)
+        assert !mt_off.is_available()
+        let mt_off_st = mt_off.status_result()
+        assert !mt_off_st.ok && mt_off_st.mode == "serialized_fallback"
+        assert mt_off_st.warning.is_some()
+
+        // Enabled but missing device -> must report unavailable and serialized_fallback.
+        let mt_missing = MultiTouchBackend.with_device("/nonexistent/psycursis-uinput-test", true)
+        assert !mt_missing.is_available()
+        let mt_miss_st = mt_missing.status_result()
+        assert !mt_miss_st.ok && mt_miss_st.mode == "serialized_fallback"
+
+        // Missing cua-driver binary -> honest unavailable fallback.
+        let cua_missing = CuaDriverBackend.new("stdio", "nonexistent-psycursis-cua-bin")?
+        assert !cua_missing.is_available()
+        let cua_st = cua_missing.status_result()
+        assert !cua_st.ok && cua_st.mode == "serialized_fallback"
+        assert cua_st.warning.is_some()
+
+        // Host capabilities wrapper runs cleanly.
+        let host_cap = detect_host_capabilities(
+            "mock", true, false, false, false, false, "pointer", .None, .Switched, 64
+        )
+        assert host_cap.display_server == ds
+        assert host_cap.parallel_drag_mode == "serialized_fallback"
+    }
+}

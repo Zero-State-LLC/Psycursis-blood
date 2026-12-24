@@ -1,0 +1,785 @@
+namespace psy_backends
+
+// ---------------------------------------------------------------------------
+// Shared executable discovery helper
+// ---------------------------------------------------------------------------
+
+priv fn fs_exists_quiet(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { _ => false }
+}
+
+/// Search `PATH` for `exe` using `std.sys.Env` and `std.sys.Fs`.
+pub fn find_executable_in_path(exe: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let trimmed = exe.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    if trimmed.contains("/") {
+        if fs_exists_quiet(trimmed) {
+            return .Some(trimmed)
+        }
+        return .None
+    }
+    let path_var = match std.sys.Env.var("PATH") {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let dirs = path_var.split(":")
+    for i in 0..dirs.len() {
+        let d = dirs[i].trim()
+        if d.is_empty() {
+            continue
+        }
+        let cand = std.path.join(d, trimmed)
+        if fs_exists_quiet(cand) {
+            return .Some(cand)
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Tier 2: Linux X11 Multi-Pointer X (MPX / XInput2) adapter
+// ---------------------------------------------------------------------------
+
+/// Parsed entry from `xinput list --short`.
+@derive(Eq, Show, std.Json)
+pub struct MpxMaster {
+    pub name: str,
+    pub id: u64,
+}
+
+/// Manages X11 XI2 virtual master pointer command construction and lifecycle.
+pub struct LinuxMpxBackend {
+    pub prefix: str = "psycursis-mpx-",
+    pub created_masters: Vec<str>,
+}
+
+pub fn LinuxMpxBackend.new(prefix: str) -> LinuxMpxBackend {
+    let p = if prefix.trim().is_empty() {
+        "psycursis-mpx-"
+    } else {
+        prefix.clone()
+    }
+    LinuxMpxBackend {
+        prefix: p,
+        created_masters: Vec.new(),
+    }
+}
+
+pub fn LinuxMpxBackend.default() -> LinuxMpxBackend {
+    LinuxMpxBackend.new("psycursis-mpx-")
+}
+
+pub fn LinuxMpxBackend.name(mpx: LinuxMpxBackend) -> str {
+    psy_types.BackendTier.LinuxMpx.as_str()
+}
+
+/// Honest availability check: requires a non-empty `DISPLAY` and `xinput` on `PATH`.
+pub fn LinuxMpxBackend.is_available(mpx: LinuxMpxBackend) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let has_display = match std.sys.Env.var("DISPLAY") {
+        .Some(d) => !d.trim().is_empty(),
+        .None => false,
+    }
+    if !has_display {
+        return false
+    }
+    find_executable_in_path("xinput").is_some()
+}
+
+pub fn LinuxMpxBackend.create_master_cmd(name: str) -> Vec<str> {
+    ["xinput", "create-master", name.clone()]
+}
+
+pub fn LinuxMpxBackend.remove_master_cmd(name: str) -> Vec<str> {
+    let master_name = if name.ends_with(" pointer") {
+        name.clone()
+    } else {
+        "$name pointer"
+    }
+    ["xinput", "remove-master", master_name]
+}
+
+pub fn LinuxMpxBackend.list_masters_cmd() -> Vec<str> {
+    ["xinput", "list", "--short"]
+}
+
+/// Build `count` exact `xinput create-master` commands and record their names.
+pub fn LinuxMpxBackend.build_allocate_commands(
+    mut mpx: LinuxMpxBackend,
+    count: u64,
+) -> Vec<Vec<str>> {
+    let cmds: Vec<Vec<str>> = Vec.new()
+    for idx in 0..count {
+        let name = "${mpx.prefix}$idx"
+        mpx.created_masters.push(name.clone())
+        cmds.push(LinuxMpxBackend.create_master_cmd(name))
+    }
+    cmds
+}
+
+/// Build exact `xinput remove-master <name> pointer` commands for all tracked masters.
+pub fn LinuxMpxBackend.build_cleanup_commands(
+    mut mpx: LinuxMpxBackend,
+) -> Vec<Vec<str>> {
+    let cmds: Vec<Vec<str>> = Vec.new()
+    for i in 0..mpx.created_masters.len() {
+        cmds.push(LinuxMpxBackend.remove_master_cmd(mpx.created_masters[i]))
+    }
+    mpx.created_masters.clear()
+    cmds
+}
+
+priv fn trim_mpx_prefix(s: str) -> str {
+    let out = s.trim()
+    out
+}
+
+/// Parse `xinput list --short` output and extract master pointer entries.
+pub fn LinuxMpxBackend.parse_masters_output(output: str) -> Vec<MpxMaster> {
+    let masters: Vec<MpxMaster> = Vec.new()
+    let lines = output.split("\n")
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if !line.contains("master") || !line.contains("pointer") {
+            continue
+        }
+        let id_idx = line.find("id=") catch { NotFound => continue }
+        let after_id = line[(id_idx + 3)..line.len()].clone()
+        let digits: str = ""
+        for j in 0..after_id.len() {
+            let b = after_id.byte(j)
+            if b >= 48u8 && b <= 57u8 {
+                std.text.push_byte(mut digits, b)
+            } else {
+                break
+            }
+        }
+        if digits.is_empty() {
+            continue
+        }
+        let parsed_id = std.text.parse_u64(digits) catch {
+            std.Malformed { .. } => continue,
+            std.Overflow { .. } => continue,
+        }
+        let raw_name = trim_mpx_prefix(line[0..id_idx].clone())
+        // Strip leading tree-drawing bytes if present (UTF-8 box chars are >= 0x80).
+        let start: u64 = 0
+        while start < raw_name.len() {
+            let b = raw_name.byte(start)
+            if b >= 0x80u8 || b == 32u8 || b == 9u8 {
+                start = start + 1
+            } else {
+                break
+            }
+        }
+        let clean_name = raw_name[start..raw_name.len()].trim()
+        if !clean_name.is_empty() {
+            masters.push(MpxMaster { name: clean_name, id: parsed_id })
+        }
+    }
+    masters
+}
+
+/// Return an honest status result describing whether MPX can run on this host.
+pub fn LinuxMpxBackend.status_result(
+    mpx: LinuxMpxBackend,
+) -> ActionResult needs { std.sys.Env, std.sys.Fs } {
+    if mpx.is_available() {
+        ActionResult.ok_mode(
+            "x11_mpx",
+            "{\"backend\":\"linux_mpx\",\"available\":true,\"tracked_masters\":${mpx.created_masters.len()}}",
+        )
+    } else {
+        ActionResult.unavailable(
+            "serialized_fallback",
+            "Linux X11 MPX is unavailable (requires DISPLAY and xinput on PATH).",
+            "{\"backend\":\"linux_mpx\",\"available\":false}",
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tier 3: Linux /dev/uinput Multi-Touch Protocol B adapter
+// ---------------------------------------------------------------------------
+
+pub const EV_SYN: u16 = 0x00u16
+pub const EV_KEY: u16 = 0x01u16
+pub const EV_ABS: u16 = 0x03u16
+
+pub const SYN_REPORT: u16 = 0x00u16
+pub const BTN_TOUCH: u16 = 0x14Au16
+
+pub const ABS_X: u16 = 0x00u16
+pub const ABS_Y: u16 = 0x01u16
+pub const ABS_MT_SLOT: u16 = 0x2Fu16
+pub const ABS_MT_POSITION_X: u16 = 0x35u16
+pub const ABS_MT_POSITION_Y: u16 = 0x36u16
+pub const ABS_MT_TRACKING_ID: u16 = 0x39u16
+
+// Standard Linux x86_64/arm64 uinput ioctl numbers.
+pub const UI_SET_EVBIT: u64 = 0x40045564
+pub const UI_SET_KEYBIT: u64 = 0x40045565
+pub const UI_SET_ABSBIT: u64 = 0x40045567
+pub const UI_DEV_SETUP: u64 = 0x405C5503
+pub const UI_ABS_SETUP: u64 = 0x401C5504
+pub const UI_DEV_CREATE: u64 = 0x5501
+pub const UI_DEV_DESTROY: u64 = 0x5502
+
+/// Exact byte size of 64-bit Linux `struct input_event` (`qqHHi`).
+pub const LINUX_INPUT_EVENT_SIZE: u64 = 24
+
+priv fn push_u16_le(mut buf: Vec<u8>, v: u16) {
+    buf.push((v & 0xFFu16).to_u8())
+    buf.push(((v >> 8) & 0xFFu16).to_u8())
+}
+
+priv fn push_u32_le(mut buf: Vec<u8>, v: u32) {
+    buf.push((v & 0xFFu32).to_u8())
+    buf.push(((v >> 8) & 0xFFu32).to_u8())
+    buf.push(((v >> 16) & 0xFFu32).to_u8())
+    buf.push(((v >> 24) & 0xFFu32).to_u8())
+}
+
+priv fn push_u64_le(mut buf: Vec<u8>, v: u64) {
+    buf.push((v & 0xFFu64).to_u8())
+    buf.push(((v >> 8) & 0xFFu64).to_u8())
+    buf.push(((v >> 16) & 0xFFu64).to_u8())
+    buf.push(((v >> 24) & 0xFFu64).to_u8())
+    buf.push(((v >> 32) & 0xFFu64).to_u8())
+    buf.push(((v >> 40) & 0xFFu64).to_u8())
+    buf.push(((v >> 48) & 0xFFu64).to_u8())
+    buf.push(((v >> 56) & 0xFFu64).to_u8())
+}
+
+priv fn push_i32_le(mut buf: Vec<u8>, v: i32) {
+    push_u32_le(mut buf, v.to_u32())
+}
+
+priv fn push_i64_le(mut buf: Vec<u8>, v: i64) {
+    push_u64_le(mut buf, v.to_u64())
+}
+
+/// Encode one 24-byte 64-bit Linux `struct input_event` (little-endian `qqHHi`).
+///
+/// Layout:
+/// - `[0..8]`   `tv_sec`  (`i64` LE)
+/// - `[8..16]`  `tv_usec` (`i64` LE)
+/// - `[16..18]` `type`    (`u16` LE)
+/// - `[18..20]` `code`    (`u16` LE)
+/// - `[20..24]` `value`   (`i32` LE)
+pub fn encode_input_event_at(
+    tv_sec: i64,
+    tv_usec: i64,
+    ev_type: u16,
+    code: u16,
+    value: i32,
+) -> Vec<u8> {
+    let out = Vec.with_capacity_u8(LINUX_INPUT_EVENT_SIZE)
+    push_i64_le(mut out, tv_sec)
+    push_i64_le(mut out, tv_usec)
+    push_u16_le(mut out, ev_type)
+    push_u16_le(mut out, code)
+    push_i32_le(mut out, value)
+    out
+}
+
+priv fn append_input_event(
+    mut buf: Vec<u8>,
+    tv_sec: i64,
+    tv_usec: i64,
+    ev_type: u16,
+    code: u16,
+    value: i32,
+) {
+    push_i64_le(mut buf, tv_sec)
+    push_i64_le(mut buf, tv_usec)
+    push_u16_le(mut buf, ev_type)
+    push_u16_le(mut buf, code)
+    push_i32_le(mut buf, value)
+}
+
+/// Encode one Linux Multi-Touch Protocol B frame with explicit timestamp.
+///
+/// - When `tracking_id >= 0` (contact active): emits `ABS_MT_SLOT`,
+///   `ABS_MT_TRACKING_ID`, `ABS_MT_POSITION_X`, `ABS_MT_POSITION_Y`,
+///   `BTN_TOUCH=1`, `SYN_REPORT=0` (6 events = 144 bytes).
+/// - When `tracking_id < 0` (contact release): emits `ABS_MT_SLOT`,
+///   `ABS_MT_TRACKING_ID=-1`, `BTN_TOUCH=0`, `SYN_REPORT=0` (4 events = 96 bytes).
+pub fn encode_mt_contact_frame_at(
+    slot: u32,
+    tracking_id: i32,
+    x: i32,
+    y: i32,
+    tv_sec: i64,
+    tv_usec: i64,
+) -> Vec<u8> {
+    let cap = if tracking_id < 0 { 4 * LINUX_INPUT_EVENT_SIZE } else { 6 * LINUX_INPUT_EVENT_SIZE }
+    let out = Vec.with_capacity_u8(cap)
+    append_input_event(mut out, tv_sec, tv_usec, EV_ABS, ABS_MT_SLOT, slot.to_i32())
+    if tracking_id < 0 {
+        append_input_event(mut out, tv_sec, tv_usec, EV_ABS, ABS_MT_TRACKING_ID, -1)
+        append_input_event(mut out, tv_sec, tv_usec, EV_KEY, BTN_TOUCH, 0)
+    } else {
+        append_input_event(mut out, tv_sec, tv_usec, EV_ABS, ABS_MT_TRACKING_ID, tracking_id)
+        append_input_event(mut out, tv_sec, tv_usec, EV_ABS, ABS_MT_POSITION_X, x)
+        append_input_event(mut out, tv_sec, tv_usec, EV_ABS, ABS_MT_POSITION_Y, y)
+        append_input_event(mut out, tv_sec, tv_usec, EV_KEY, BTN_TOUCH, 1)
+    }
+    append_input_event(mut out, tv_sec, tv_usec, EV_SYN, SYN_REPORT, 0)
+    out
+}
+
+/// Pure Linux Multi-Touch Protocol B contact frame encoder (24-byte `input_event` structs).
+pub fn encode_mt_contact_frame(
+    slot: u32,
+    tracking_id: i32,
+    x: i32,
+    y: i32,
+) -> Vec<u8> {
+    encode_mt_contact_frame_at(slot, tracking_id, x, y, 0i64, 0i64)
+}
+
+/// Opt-in Linux `/dev/uinput` Multi-Touch Protocol B backend.
+pub struct MultiTouchBackend {
+    pub device_path: str = "/dev/uinput",
+    pub screen_width: u32 = 1920,
+    pub screen_height: u32 = 1080,
+    pub max_slots: u32 = 10,
+    pub enabled: bool = false,
+}
+
+pub fn MultiTouchBackend.new(enabled: bool) -> MultiTouchBackend {
+    MultiTouchBackend { enabled }
+}
+
+pub fn MultiTouchBackend.with_device(device_path: str, enabled: bool) -> MultiTouchBackend {
+    MultiTouchBackend {
+        device_path: device_path.clone(),
+        enabled,
+    }
+}
+
+pub fn MultiTouchBackend.default() -> MultiTouchBackend {
+    MultiTouchBackend {}
+}
+
+pub fn MultiTouchBackend.name(mt: MultiTouchBackend) -> str {
+    psy_types.BackendTier.LinuxUinputTouch.as_str()
+}
+
+/// Check whether the configured uinput device node exists via `std.sys.Fs`.
+pub fn MultiTouchBackend.device_exists(mt: MultiTouchBackend) -> bool needs { std.sys.Fs } {
+    fs_exists_quiet(mt.device_path)
+}
+
+/// Check whether the configured uinput device node is readable via `std.sys.Fs.stat`.
+///
+/// Never opens `/dev/uinput` for writing during capability probing.
+pub fn MultiTouchBackend.device_accessible(mt: MultiTouchBackend) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(mt.device_path) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+/// Honest availability check: requires explicit opt-in (`enabled == true`) and
+/// an accessible device node at `device_path`.
+pub fn MultiTouchBackend.is_available(mt: MultiTouchBackend) -> bool needs { std.sys.Fs } {
+    mt.enabled && mt.device_exists() && mt.device_accessible()
+}
+
+pub fn MultiTouchBackend.status_result(
+    mt: MultiTouchBackend,
+) -> ActionResult needs { std.sys.Fs } {
+    let exists = mt.device_exists()
+    let accessible = exists && mt.device_accessible()
+    let path_esc = psy_domain.escape_json_str(mt.device_path)
+    if mt.enabled && accessible {
+        ActionResult.ok_mode(
+            "os_multitouch",
+            "{\"backend\":\"linux_uinput_touch\",\"device\":\"$path_esc\",\"enabled\":true,\"available\":true,\"max_slots\":${mt.max_slots}}",
+        )
+    } else if !mt.enabled {
+        ActionResult.unavailable(
+            "serialized_fallback",
+            "MultiTouchBackend is disabled (opt-in required via enabled=true).",
+            "{\"backend\":\"linux_uinput_touch\",\"device\":\"$path_esc\",\"enabled\":false,\"device_exists\":$exists}",
+        )
+    } else {
+        ActionResult.unavailable(
+            "serialized_fallback",
+            "uinput device is missing or inaccessible: ${mt.device_path}",
+            "{\"backend\":\"linux_uinput_touch\",\"device\":\"$path_esc\",\"enabled\":true,\"device_exists\":$exists,\"accessible\":$accessible}",
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tier 1: universal cross-platform `cua-driver` adapter
+// ---------------------------------------------------------------------------
+
+/// Adapter for `cua-driver` over stdio MCP JSON-RPC or CLI invocations.
+pub struct CuaDriverBackend {
+    pub transport: str = "auto",
+    pub binary: str = "cua-driver",
+    pub next_rpc_id: u64 = 1,
+    pub tools: Vec<str>,
+}
+
+pub fn CuaDriverBackend.new(
+    transport: str,
+    binary: str,
+) -> CuaDriverBackend fails { psy_types.PsyError } {
+    let t = transport.trim()
+    if t != "auto" && t != "stdio" && t != "sdk" && t != "cli" {
+        fail psy_types.PsyError.invalid("unsupported cua-driver transport: '$t'")
+    }
+    let bin = if binary.trim().is_empty() {
+        "cua-driver"
+    } else {
+        binary.trim()
+    }
+    CuaDriverBackend {
+        transport: t,
+        binary: bin,
+        next_rpc_id: 1,
+        tools: Vec.new(),
+    }
+}
+
+pub fn CuaDriverBackend.default() -> CuaDriverBackend {
+    CuaDriverBackend {
+        transport: "auto",
+        binary: "cua-driver",
+        next_rpc_id: 1,
+        tools: Vec.new(),
+    }
+}
+
+pub fn CuaDriverBackend.name(cua: CuaDriverBackend) -> str {
+    psy_types.BackendTier.CuaDriver.as_str()
+}
+
+pub fn CuaDriverBackend.resolve_binary(cua: CuaDriverBackend) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    find_executable_in_path(cua.binary)
+}
+
+/// Honest availability check: returns true only if the `cua-driver` binary is present.
+pub fn CuaDriverBackend.is_available(cua: CuaDriverBackend) -> bool needs { std.sys.Env, std.sys.Fs } {
+    cua.resolve_binary().is_some()
+}
+
+pub fn CuaDriverBackend.has_parallel_drag(cua: CuaDriverBackend) -> bool {
+    vec_contains_str(cua.tools.view_of(), "parallel_mouse_drag")
+}
+
+pub fn CuaDriverBackend.build_mcp_cmd(cua: CuaDriverBackend) -> Vec<str> {
+    [cua.binary.clone(), "mcp"]
+}
+
+pub fn CuaDriverBackend.build_cli_call_cmd(
+    cua: CuaDriverBackend,
+    tool: str,
+    args_json: str,
+) -> Vec<str> {
+    [cua.binary.clone(), "call", tool.clone(), "--json", args_json.clone()]
+}
+
+pub fn CuaDriverBackend.build_rpc_request(
+    mut cua: CuaDriverBackend,
+    method: str,
+    params_json: str,
+) -> str {
+    let id = cua.next_rpc_id
+    cua.next_rpc_id = id + 1
+    let m = psy_domain.escape_json_str(method)
+    let p = if params_json.trim().is_empty() { "{}" } else { params_json.clone() }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$m\",\"params\":$p}"
+}
+
+pub fn CuaDriverBackend.build_rpc_notification(method: str, params_json: str) -> str {
+    let m = psy_domain.escape_json_str(method)
+    let p = if params_json.trim().is_empty() { "{}" } else { params_json.clone() }
+    "{\"jsonrpc\":\"2.0\",\"method\":\"$m\",\"params\":$p}"
+}
+
+pub fn CuaDriverBackend.build_initialize_rpc(mut cua: CuaDriverBackend) -> str {
+    let ver = psy_domain.escape_json_str(psy_types.VERSION)
+    let params = "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"psycursis\",\"version\":\"$ver\"}}"
+    cua.build_rpc_request("initialize", params)
+}
+
+pub fn CuaDriverBackend.build_tool_call_rpc(
+    mut cua: CuaDriverBackend,
+    tool: str,
+    args_json: str,
+) -> str {
+    let t = psy_domain.escape_json_str(tool)
+    let a = if args_json.trim().is_empty() { "{}" } else { args_json.clone() }
+    let params = "{\"name\":\"$t\",\"arguments\":$a}"
+    cua.build_rpc_request("tools/call", params)
+}
+
+pub fn CuaDriverBackend.status_result(
+    cua: CuaDriverBackend,
+) -> ActionResult needs { std.sys.Env, std.sys.Fs } {
+    let bin_esc = psy_domain.escape_json_str(cua.binary)
+    let tr_esc = psy_domain.escape_json_str(cua.transport)
+    match cua.resolve_binary() {
+        .Some(path) => {
+            let p_esc = psy_domain.escape_json_str(path)
+            ActionResult.ok_mode(
+                "cua_driver",
+                "{\"backend\":\"cua_driver\",\"available\":true,\"binary\":\"$p_esc\",\"transport\":\"$tr_esc\"}",
+            )
+        },
+        .None => ActionResult.unavailable(
+            "serialized_fallback",
+            "cua-driver binary '${cua.binary}' not found on PATH.",
+            "{\"backend\":\"cua_driver\",\"available\":false,\"binary\":\"$bin_esc\",\"transport\":\"$tr_esc\"}",
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// NOCA Lite desktop automation adapter
+// ---------------------------------------------------------------------------
+
+pub const NOCA_MAX_BATCH_ACTIONS: u64 = 20
+pub const NOCA_DEFAULT_STATE_TTL_MS: i64 = 25000i64
+
+/// Split an action list into homogeneous chunks of at most 20 items (`POST /actions` cap).
+///
+/// Example: 45 actions -> chunk lengths `[20, 20, 5]`.
+pub fn chunk_noca_actions(actions: Vec<str>) -> Vec<Vec<str>> {
+    let chunks: Vec<Vec<str>> = Vec.new()
+    let total = actions.len()
+    let start: u64 = 0
+    while start < total {
+        let end = start + NOCA_MAX_BATCH_ACTIONS
+        if end > total {
+            end = total
+        }
+        let chunk: Vec<str> = Vec.new()
+        for i in start..end {
+            chunk.push(actions[i].clone())
+        }
+        chunks.push(chunk)
+        start = end
+    }
+    chunks
+}
+
+/// Adapter for `noca` CLI Lite mode with 20-action batching, 25s state caching,
+/// and redacted typing summaries.
+pub struct NocaLiteBackend {
+    pub sandbox: str = "my-lite",
+    pub binary_override: Option<str> = .None,
+    pub auto_start_session: bool = true,
+    pub terminate_on_close: bool = false,
+    pub state_ttl_ms: i64 = 25000i64,
+    pub timeout_s: u64 = 30,
+    pub visual_state_id: Option<str> = .None,
+    pub visual_state_ts_ms: i64 = 0i64,
+    pub ax_state_id: Option<str> = .None,
+    pub ax_state_ts_ms: i64 = 0i64,
+}
+
+pub fn NocaLiteBackend.new(sandbox: str) -> NocaLiteBackend {
+    let sb = if sandbox.trim().is_empty() {
+        "my-lite"
+    } else {
+        sandbox.trim()
+    }
+    NocaLiteBackend { sandbox: sb }
+}
+
+pub fn NocaLiteBackend.default() -> NocaLiteBackend {
+    NocaLiteBackend.new("my-lite")
+}
+
+pub fn NocaLiteBackend.name(noca: NocaLiteBackend) -> str {
+    psy_types.BackendTier.NocaLite.as_str()
+}
+
+/// Discover the `noca` CLI binary from explicit override, `PSYCURSIS_NOCA_BIN`,
+/// `PATH`, or `$HOME/.local/bin/noca`.
+pub fn NocaLiteBackend.discover_binary(
+    noca: NocaLiteBackend,
+) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if noca.binary_override is .Some(b) {
+        if !b.trim().is_empty() && fs_exists_quiet(b.trim()) {
+            return .Some(b.trim())
+        }
+    }
+    if std.sys.Env.var("PSYCURSIS_NOCA_BIN") is .Some(eb) {
+        if !eb.trim().is_empty() && fs_exists_quiet(eb.trim()) {
+            return .Some(eb.trim())
+        }
+    }
+    if find_executable_in_path("noca") is .Some(found) {
+        return .Some(found)
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        let local_noca = std.path.join(home, ".local/bin/noca")
+        if fs_exists_quiet(local_noca) {
+            return .Some(local_noca)
+        }
+    }
+    .None
+}
+
+pub fn NocaLiteBackend.is_available(
+    noca: NocaLiteBackend,
+) -> bool needs { std.sys.Env, std.sys.Fs } {
+    noca.discover_binary().is_some()
+}
+
+priv fn state_is_fresh(
+    state_id: Option<str>,
+    cached_at_ms: i64,
+    now_ms: i64,
+    ttl_ms: i64,
+) -> bool {
+    if state_id.is_none() {
+        return false
+    }
+    if ttl_ms <= 0i64 || now_ms < cached_at_ms {
+        return false
+    }
+    (now_ms - cached_at_ms) < ttl_ms
+}
+
+/// True when the cached visual `state_id` is missing or older than `state_ttl_ms` (default 25s).
+pub fn NocaLiteBackend.visual_state_needs_refresh(
+    noca: NocaLiteBackend,
+    now_ms: i64,
+) -> bool {
+    !state_is_fresh(noca.visual_state_id, noca.visual_state_ts_ms, now_ms, noca.state_ttl_ms)
+}
+
+/// True when the cached accessibility `state_id` is missing or older than `state_ttl_ms`.
+pub fn NocaLiteBackend.ax_state_needs_refresh(
+    noca: NocaLiteBackend,
+    now_ms: i64,
+) -> bool {
+    !state_is_fresh(noca.ax_state_id, noca.ax_state_ts_ms, now_ms, noca.state_ttl_ms)
+}
+
+pub fn NocaLiteBackend.cache_visual_state(
+    mut noca: NocaLiteBackend,
+    state_id: str,
+    now_ms: i64,
+) {
+    noca.visual_state_id = .Some(state_id.clone())
+    noca.visual_state_ts_ms = now_ms
+}
+
+pub fn NocaLiteBackend.cache_ax_state(
+    mut noca: NocaLiteBackend,
+    state_id: str,
+    now_ms: i64,
+) {
+    noca.ax_state_id = .Some(state_id.clone())
+    noca.ax_state_ts_ms = now_ms
+}
+
+pub fn NocaLiteBackend.cached_visual_state_id(
+    noca: NocaLiteBackend,
+    now_ms: i64,
+) -> Option<str> {
+    if noca.visual_state_needs_refresh(now_ms) {
+        .None
+    } else {
+        match noca.visual_state_id {
+            .Some(s) => .Some(s.clone()),
+            .None => .None,
+        }
+    }
+}
+
+pub fn NocaLiteBackend.cached_ax_state_id(
+    noca: NocaLiteBackend,
+    now_ms: i64,
+) -> Option<str> {
+    if noca.ax_state_needs_refresh(now_ms) {
+        .None
+    } else {
+        match noca.ax_state_id {
+            .Some(s) => .Some(s.clone()),
+            .None => .None,
+        }
+    }
+}
+
+pub fn NocaLiteBackend.invalidate_states(mut noca: NocaLiteBackend) {
+    noca.visual_state_id = .None
+    noca.visual_state_ts_ms = 0i64
+    noca.ax_state_id = .None
+    noca.ax_state_ts_ms = 0i64
+}
+
+pub fn NocaLiteBackend.build_view_cmd(noca: NocaLiteBackend) -> Vec<str> {
+    ["noca", "task", "view", noca.sandbox.clone()]
+}
+
+pub fn NocaLiteBackend.build_send_cmd(
+    noca: NocaLiteBackend,
+    service: str,
+    method: str,
+    path: str,
+    payload_json: Option<str>,
+) -> Vec<str> {
+    let args: Vec<str> = [
+        "noca",
+        "task",
+        "send",
+        noca.sandbox.clone(),
+        "--service",
+        service.clone(),
+        "--method",
+        method.clone(),
+        "--path",
+        path.clone(),
+    ]
+    if payload_json is .Some(payload) {
+        args.push("--json")
+        args.push(payload.clone())
+    }
+    let clamped = if noca.timeout_s < 1 {
+        1
+    } else if noca.timeout_s > 600 {
+        600
+    } else {
+        noca.timeout_s
+    }
+    args.push("--timeout")
+    args.push("$clamped")
+    args
+}
+
+/// Build a redacted typing summary that NEVER echoes raw typed text.
+pub fn NocaLiteBackend.redacted_type_summary(
+    noca: NocaLiteBackend,
+    cursor_id: str,
+    target: psy_types.TargetWindow,
+    text: str,
+    element_token: Option<str>,
+    state_id: str,
+) -> ActionResult {
+    let mode = if element_token.is_some() { "ax" } else { "visual" }
+    let cid = psy_domain.escape_json_str(cursor_id)
+    let wkey = psy_domain.escape_json_str(target.window_key())
+    let sid = psy_domain.escape_json_str(state_id)
+    let tok_json = match element_token {
+        .Some(t) => "\"${psy_domain.escape_json_str(t)}\"",
+        .None => "null",
+    }
+    let detail = "{\"backend\":\"noca_lite\",\"action\":\"type_text\",\"cursor_id\":\"$cid\",\"window_key\":\"$wkey\",\"mode\":\"$mode\",\"element_token\":$tok_json,\"typed_chars\":${text.len()},\"redacted\":true,\"state_id\":\"$sid\"}"
+    ActionResult.ok_mode("noca_lite", detail)
+}
+
+pub fn NocaLiteBackend.sanitize_error(err: str) -> str {
+    psy_domain.redact_sensitive_text(err)
+}

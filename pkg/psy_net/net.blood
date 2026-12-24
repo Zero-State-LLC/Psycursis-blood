@@ -1,3 +1,386 @@
 namespace psy_net
 
-pub const NET_READY: bool = false
+/// Indicates the real zero-dependency Blood networking stack is compiled and active.
+pub const NET_READY: bool = true
+
+/// Parsed URL components for HTTP/1.1 and WebSocket connections.
+@derive(Eq, Show)
+pub struct ParsedUrl {
+    pub scheme: str,
+    pub host: str,
+    pub port: u16,
+    pub path: str,
+    pub query: str,
+    pub raw: str,
+}
+
+/// Default TCP port for known URL schemes.
+pub fn default_port_for_scheme(scheme: str) -> u16 {
+    let s = psy_domain.ascii_lower(scheme)
+    if s == "https" || s == "wss" {
+        443
+    } else if s == "http" || s == "ws" {
+        80
+    } else {
+        0
+    }
+}
+
+/// Return true if `scheme` is supported by our TCP URL parser.
+pub fn is_supported_scheme(scheme: str) -> bool {
+    let s = psy_domain.ascii_lower(scheme)
+    s == "http" || s == "https" || s == "ws" || s == "wss"
+}
+
+/// Format the HTTP `Host` header value (omitting default port when standard).
+pub fn ParsedUrl.host_header(u: ParsedUrl) -> str {
+    let host_fmt = if u.host.contains(":") && !u.host.starts_with("[") {
+        "[${u.host}]"
+    } else {
+        u.host.clone()
+    }
+    let def_port = default_port_for_scheme(u.scheme)
+    if u.port == def_port && def_port != 0 {
+        host_fmt
+    } else {
+        "${host_fmt}:${u.port}"
+    }
+}
+
+/// Format the HTTP/1.1 request-target (`path` or `path?query`).
+pub fn ParsedUrl.request_target(u: ParsedUrl) -> str {
+    let p = if u.path.is_empty() { "/" } else { u.path.clone() }
+    if u.query.is_empty() {
+        p
+    } else {
+        "${p}?${u.query}"
+    }
+}
+
+/// Parse an `http://`, `https://`, `ws://`, or `wss://` URL into structured parts.
+pub fn parse_url(url: str) -> ParsedUrl fails { psy_types.PsyError } {
+    let raw = url.trim()
+    if raw.is_empty() {
+        fail psy_types.PsyError.invalid("URL must not be empty")
+    }
+    // Reject CR/LF or NUL bytes to prevent HTTP request smuggling / header injection.
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == 0 || b == 13 || b == 10 {
+            fail psy_types.PsyError.invalid("URL contains control byte")
+        }
+    }
+    let sep_idx = raw.find("://") catch {
+        NotFound => fail psy_types.PsyError.invalid("URL missing '://' scheme separator: $raw")
+    }
+    let scheme = psy_domain.ascii_lower(raw[0..sep_idx].clone())
+    if !is_supported_scheme(scheme) {
+        fail psy_types.PsyError.invalid("unsupported URL scheme '$scheme' in: $raw")
+    }
+    let rest = raw[(sep_idx + 3)..raw.len()].clone()
+
+    // Split authority from path/query/fragment.
+    let auth_end = rest.len()
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == 47 || b == 63 || b == 35 {
+            auth_end = i
+            break
+        }
+    }
+    let authority = rest[0..auth_end].clone()
+    let tail = rest[auth_end..rest.len()].clone()
+    if authority.is_empty() {
+        fail psy_types.PsyError.invalid("URL missing host: $raw")
+    }
+
+    // Strip optional userinfo (`user:pass@`) before parsing host:port.
+    let hostport = authority.clone()
+    let at_pos: Option<u64> = .None
+    for i in 0..authority.len() {
+        if authority.byte(i) == 64 {
+            at_pos = .Some(i)
+        }
+    }
+    if at_pos is .Some(ap) {
+        hostport = authority[(ap + 1)..authority.len()].clone()
+    }
+    if hostport.is_empty() {
+        fail psy_types.PsyError.invalid("URL missing host after '@': $raw")
+    }
+
+    let host = ""
+    let port_str = ""
+    if hostport.byte(0) == 91 {
+        // Bracketed IPv6 literal: [::1] or [::1]:9222
+        let close = hostport.find("]") catch {
+            NotFound => fail psy_types.PsyError.invalid("unclosed IPv6 bracket in URL: $raw")
+        }
+        host = hostport[1..close].clone()
+        if close + 1 < hostport.len() {
+            if hostport.byte(close + 1) != 58 {
+                fail psy_types.PsyError.invalid("invalid character after IPv6 literal in URL: $raw")
+            }
+            port_str = hostport[(close + 2)..hostport.len()].clone()
+        }
+    } else {
+        let colon = hostport.find(":") catch { NotFound => hostport.len() }
+        if colon < hostport.len() {
+            host = hostport[0..colon].clone()
+            port_str = hostport[(colon + 1)..hostport.len()].clone()
+        } else {
+            host = hostport
+        }
+    }
+    if host.is_empty() {
+        fail psy_types.PsyError.invalid("URL has empty host: $raw")
+    }
+
+    let port: u16 = if port_str.is_empty() {
+        default_port_for_scheme(scheme)
+    } else {
+        let pv = std.text.parse_u64(port_str) catch {
+            std.Malformed { .. } => fail psy_types.PsyError.invalid("invalid port '$port_str' in URL: $raw"),
+            std.Overflow { .. } => fail psy_types.PsyError.invalid("port out of range '$port_str' in URL: $raw"),
+        }
+        if pv == 0 || pv > 65535 {
+            fail psy_types.PsyError.invalid("port out of range (1..65535): $pv")
+        }
+        pv.to_u16()
+    }
+
+    // Strip fragment (#...) before splitting path and query.
+    let no_frag = match tail.find("#") catch { NotFound => tail.len() } {
+        idx => if idx < tail.len() { tail[0..idx].clone() } else { tail },
+    }
+    let path = "/"
+    let query = ""
+    if !no_frag.is_empty() {
+        let qidx = no_frag.find("?") catch { NotFound => no_frag.len() }
+        if qidx < no_frag.len() {
+            let p = no_frag[0..qidx].clone()
+            path = if p.is_empty() { "/" } else { p }
+            query = no_frag[(qidx + 1)..no_frag.len()].clone()
+        } else {
+            path = no_frag
+        }
+    }
+
+    ParsedUrl {
+        scheme,
+        host: psy_domain.ascii_lower(host),
+        port,
+        path,
+        query,
+        raw,
+    }
+}
+
+/// Resolve a hostname or IP literal (IPv4, `localhost`, `127.0.0.1`, `::1`, `[::1]`) to `SocketAddr`.
+pub fn resolve_socket_addr(host: str, port: u16) -> std.sys.SocketAddr needs { std.sys.Dns } fails { psy_types.PsyError } {
+    let trimmed = host.trim()
+    if trimmed.is_empty() {
+        fail psy_types.PsyError.invalid("host must not be empty")
+    }
+    let clean = if trimmed.starts_with("[") && trimmed.ends_with("]") && trimmed.len() >= 2 {
+        trimmed[1..(trimmed.len() - 1)].clone()
+    } else {
+        trimmed
+    }
+    let lower = psy_domain.ascii_lower(clean)
+    if lower == "localhost" || lower == "127.0.0.1" {
+        return std.sys.SocketAddr.localhost(port)
+    }
+    if lower == "::1" {
+        return std.sys.SocketAddr.localhost_v6(port)
+    }
+    // Try direct IP literal parsing first (avoids DNS call for numeric addresses).
+    let parsed_ip: Option<std.sys.IpAddr> = try {
+        .Some(std.sys.IpAddr.parse(clean)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    if parsed_ip is .Some(ip) {
+        return std.sys.SocketAddr.from_ip(ip, port)
+    }
+    // Fall back to system DNS resolver.
+    let addrs = std.sys.Dns.resolve(clean) catch {
+        err => fail psy_types.PsyError.net("DNS resolution failed for '$clean'")
+    }
+    if addrs.is_empty() {
+        fail psy_types.PsyError.net("DNS returned no addresses for '$clean'")
+    }
+    let first = addrs[0]
+    let resolved = std.sys.SocketAddr.parse_ip(first, port) catch {
+        std.Malformed { .. } => fail psy_types.PsyError.net("invalid IP '$first' resolved for '$clean'"),
+    }
+    resolved
+}
+
+/// Convert milliseconds to an optional `std.os.Timespec` timeout.
+pub fn timeout_spec_ms(timeout_ms: u64) -> Option<std.os.Timespec> {
+    if timeout_ms == 0 {
+        .None
+    } else {
+        let sec = (timeout_ms / 1000).to_i64()
+        let nsec = ((timeout_ms % 1000) * 1_000_000).to_i64()
+        .Some(std.os.Timespec { sec, nsec })
+    }
+}
+
+/// Open a connected TCP socket to `host:port` with optional connect timeout (0 = default/none).
+pub fn tcp_connect(
+    host: str,
+    port: u16,
+    timeout_ms: u64,
+) -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+    let addr = resolve_socket_addr(host, port)?
+    let ts = timeout_spec_ms(timeout_ms)
+    let fd = std.sys.Net.connect(addr, ts) catch {
+        err => fail psy_types.PsyError.net("TCP connect failed to ${host}:${port} (${err.kind.message()})")
+    }
+    fd
+}
+
+/// Send all bytes on a TCP socket using `send_from`, handling partial writes.
+pub fn send_all_bytes(fd: std.os.Fd, data: [u8]) needs { std.sys.Net } fails { psy_types.PsyError } {
+    if data.len() == 0 {
+        return
+    }
+    let tx = std.bytes.Bytes.with_capacity(data.len())
+    tx.push_bytes(data)
+    let sent: u64 = 0
+    while sent < tx.len() {
+        let n = std.sys.Net.send_from(fd, tx, sent) catch {
+            err => fail psy_types.PsyError.net("socket send failed (${err.kind.message()})")
+        }
+        if n == 0 {
+            fail psy_types.PsyError.net("socket send returned 0 bytes")
+        }
+        sent = sent + n
+    }
+}
+
+/// Format a byte buffer as a UTF-8 string (lossy).
+pub fn bytes_to_str_lossy(data: [u8]) -> str {
+    std.text.from_utf8_lossy(data)
+}
+
+/// Copy a slice into an owned `Vec<u8>`.
+pub fn slice_to_vec(data: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity_u8(data.len())
+    out.push_bytes(data)
+    out
+}
+
+/// Find the first index of byte sequence `needle` in `haystack` starting at `from`.
+pub fn find_bytes(haystack: [u8], needle: [u8], from: u64) -> Option<u64> {
+    let nlen = needle.len()
+    if nlen == 0 {
+        return .Some(from)
+    }
+    if haystack.len() < nlen || from > haystack.len() - nlen {
+        return .None
+    }
+    let limit = haystack.len() - nlen + 1
+    for i in from..limit {
+        let ok = true
+        for j in 0..nlen {
+            if haystack[i + j] != needle[j] {
+                ok = false
+                break
+            }
+        }
+        if ok {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Parse a hexadecimal string (e.g. HTTP chunk size) into `u64`.
+pub fn parse_hex_u64(s: str) -> u64 fails { psy_types.PsyError } {
+    let t = s.trim()
+    if t.is_empty() {
+        fail psy_types.PsyError.malformed("empty hex integer")
+    }
+    let acc: u64 = 0
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        let digit: u64 = if b >= 48 && b <= 57 {
+            (b - 48).to_u64()
+        } else if b >= 65 && b <= 70 {
+            (b - 55).to_u64()
+        } else if b >= 97 && b <= 102 {
+            (b - 87).to_u64()
+        } else {
+            fail psy_types.PsyError.malformed("invalid hex digit in '$t'")
+        }
+        if acc > (std.u64.MAX >> 4) {
+            fail psy_types.PsyError.new(.Overflow, "hex integer overflow: '$t'")
+        }
+        acc = (acc << 4) | digit
+    }
+    acc
+}
+
+/// Minimal URL percent-decoding for query parameters and static file paths.
+pub fn url_decode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 43 {
+            // '+' -> ' '
+            out.push_byte(32)
+            i = i + 1
+        } else if b == 37 && i + 2 < s.len() {
+            let hi = hex_nibble(s.byte(i + 1))
+            let lo = hex_nibble(s.byte(i + 2))
+            if hi >= 0 && lo >= 0 {
+                out.push_byte(((hi << 4) | lo).to_u8())
+                i = i + 3
+            } else {
+                out.push_byte(b)
+                i = i + 1
+            }
+        } else {
+            out.push_byte(b)
+            i = i + 1
+        }
+    }
+    out.into_str_lossy()
+}
+
+fn hex_nibble(b: u8) -> i32 {
+    if b >= 48 && b <= 57 {
+        (b - 48).to_i32()
+    } else if b >= 65 && b <= 70 {
+        (b - 55).to_i32()
+    } else if b >= 97 && b <= 102 {
+        (b - 87).to_i32()
+    } else {
+        -1
+    }
+}
+
+/// Minimal URL percent-encoding for CDP `/json/new?<url>` targets.
+pub fn url_encode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    let hex = "0123456789ABCDEF"
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let unreserved = (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || (b >= 48 && b <= 57)
+            || b == 45 || b == 95 || b == 46 || b == 126
+        if unreserved {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37)
+            out.push_byte(hex.byte((b >> 4).to_u64()))
+            out.push_byte(hex.byte((b & 0x0F).to_u64()))
+        }
+    }
+    out.into_str_lossy()
+}

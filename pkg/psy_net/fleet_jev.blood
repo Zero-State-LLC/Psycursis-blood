@@ -1,0 +1,406 @@
+namespace psy_net
+
+/// Authenticated remote worker descriptor in a `FleetMesh`.
+@derive(std.Json)
+pub struct FleetNode {
+    pub id: str,
+    pub base_url: str,
+    pub token: Option<str> = .None,
+    pub capacity: u64 = 10,
+    pub tags: Vec<str> = [],
+    pub healthy: bool = true,
+    pub weight: u64 = 1,
+    pub latency_ms: u64 = 0,
+}
+
+/// Distributed authenticated fleet mesh with SSRF guard, health probes, and failover dispatch.
+pub struct FleetMesh {
+    pub nodes: Vec<FleetNode>,
+    pub policy: psy_domain.SecurityPolicy,
+    pub rr_index: u64,
+}
+
+pub fn FleetMesh.new(policy: psy_domain.SecurityPolicy) -> FleetMesh {
+    FleetMesh {
+        nodes: [],
+        policy: policy.clone(),
+        rr_index: 0,
+    }
+}
+
+/// Register a remote node after enforcing `psy_domain.validate_fleet_url` SSRF checks.
+pub fn FleetMesh.register(
+    mut m: FleetMesh,
+    id: str,
+    base_url: str,
+    token: Option<str>,
+    capacity: u64,
+    tags: Vec<str>,
+    weight: u64,
+) -> FleetNode fails { psy_types.PsyError } {
+    let has_tok = match token {
+        .Some(t) => !t.trim().is_empty(),
+        .None => false,
+    }
+    let clean_url = psy_domain.validate_fleet_url(base_url, m.policy, has_tok)?
+    let cap = if capacity == 0 { 1 } else { capacity }
+    let w = if weight == 0 { 1 } else { weight }
+    let node = FleetNode {
+        id: id.clone(),
+        base_url: clean_url,
+        token: if has_tok { token } else { .None },
+        capacity: cap,
+        tags: tags.clone(),
+        healthy: true,
+        weight: w,
+        latency_ms: 0,
+    }
+    // Replace existing node with same id if present.
+    for i in 0..m.nodes.len() {
+        if m.nodes[i].id == id {
+            m.nodes[i] = FleetNode {
+                id: node.id.clone(),
+                base_url: node.base_url.clone(),
+                token: node.token.clone(),
+                capacity: node.capacity,
+                tags: node.tags.clone(),
+                healthy: node.healthy,
+                weight: node.weight,
+                latency_ms: node.latency_ms,
+            }
+            return node
+        }
+    }
+    m.nodes.push(FleetNode {
+        id: node.id.clone(),
+        base_url: node.base_url.clone(),
+        token: node.token.clone(),
+        capacity: node.capacity,
+        tags: node.tags.clone(),
+        healthy: node.healthy,
+        weight: node.weight,
+        latency_ms: node.latency_ms,
+    })
+    node
+}
+
+/// Remove a node by ID. Returns true if found and removed.
+pub fn FleetMesh.remove(mut m: FleetMesh, id: str) -> bool {
+    let kept: Vec<FleetNode> = []
+    let removed = false
+    for i in 0..m.nodes.len() {
+        if m.nodes[i].id == id {
+            removed = true
+        } else {
+            kept.push(m.nodes[i].clone())
+        }
+    }
+    m.nodes = kept
+    removed
+}
+
+/// Return public JSON list of registered nodes (secret bearer tokens stripped).
+pub fn FleetMesh.list_public_json(m: FleetMesh) -> str {
+    let parts: Vec<str> = []
+    for i in 0..m.nodes.len() {
+        let n = m.nodes[i]
+        let has_auth = if n.token.is_some() { "true" } else { "false" }
+        let healthy = if n.healthy { "true" } else { "false" }
+        let esc_id = psy_domain.escape_json_str(n.id)
+        let esc_url = psy_domain.escape_json_str(n.base_url)
+        parts.push("{\"id\":\"$esc_id\",\"base_url\":\"$esc_url\",\"capacity\":${n.capacity},\"weight\":${n.weight},\"healthy\":$healthy,\"has_auth\":$has_auth,\"latency_ms\":${n.latency_ms}}")
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+fn has_tag(tags: [str], req: str) -> bool {
+    for i in 0..tags.len() {
+        if tags[i] == req {
+            return true
+        }
+    }
+    false
+}
+
+/// Select an eligible node using weighted round-robin, preferring healthy nodes.
+pub fn FleetMesh.pick_node(
+    mut m: FleetMesh,
+    required_tag: Option<str>,
+) -> Option<FleetNode> {
+    let pool: Vec<FleetNode> = []
+    for i in 0..m.nodes.len() {
+        let n = m.nodes[i]
+        if required_tag is .Some(tag) {
+            if !has_tag(n.tags.view_of(), tag) {
+                continue
+            }
+        }
+        if n.healthy {
+            pool.push(n.clone())
+        }
+    }
+    if pool.is_empty() {
+        for i in 0..m.nodes.len() {
+            let n = m.nodes[i]
+            if required_tag is .Some(tag) {
+                if !has_tag(n.tags.view_of(), tag) {
+                    continue
+                }
+            }
+            pool.push(n.clone())
+        }
+    }
+    if pool.is_empty() {
+        return .None
+    }
+    let total_weight: u64 = 0
+    for i in 0..pool.len() {
+        total_weight = total_weight + (if pool[i].weight == 0 { 1 } else { pool[i].weight })
+    }
+    let slot = m.rr_index % total_weight
+    m.rr_index = m.rr_index + 1
+    let acc: u64 = 0
+    for i in 0..pool.len() {
+        acc = acc + (if pool[i].weight == 0 { 1 } else { pool[i].weight })
+        if slot < acc {
+            return .Some(pool[i].clone())
+        }
+    }
+    .Some(pool[0].clone())
+}
+
+/// Probe `GET /health` on all registered nodes and update `healthy` and `latency_ms`.
+pub fn FleetMesh.health_check(
+    mut m: FleetMesh,
+    timeout_ms: u64,
+) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Clock } {
+    let healthy_count: u64 = 0
+    for i in 0..m.nodes.len() {
+        let url = "${m.nodes[i].base_url}/health"
+        let start = std.sys.Clock.now()
+        let ok = try {
+            let _ = http_get_json(url, m.nodes[i].token, timeout_ms)?
+            true
+        } catch {
+            _ => false,
+        }
+        let elapsed_ns = std.sys.Clock.now() - start
+        m.nodes[i].healthy = ok
+        m.nodes[i].latency_ms = elapsed_ns / 1_000_000
+        if ok {
+            healthy_count = healthy_count + 1
+        }
+    }
+    healthy_count
+}
+
+/// Dispatch a JSON-RPC payload to `POST /mcp` across eligible nodes with failover.
+pub fn FleetMesh.dispatch_mcp(
+    mut m: FleetMesh,
+    rpc_json: str,
+    required_tag: Option<str>,
+    timeout_ms: u64,
+) -> str needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+    if m.nodes.is_empty() {
+        fail psy_types.PsyError.not_found("fleet mesh has no registered nodes")
+    }
+    let last_err = "no eligible fleet nodes"
+    let attempts = m.nodes.len()
+    for _ in 0..attempts {
+        let node = match m.pick_node(required_tag) {
+            .Some(n) => n,
+            .None => fail psy_types.PsyError.not_found("no fleet node matches required tag"),
+        }
+        let resp = http_post_json("${node.base_url}/mcp", rpc_json, node.token, timeout_ms) catch {
+            err => {
+                last_err = err.message
+                for j in 0..m.nodes.len() {
+                    if m.nodes[j].id == node.id {
+                        m.nodes[j].healthy = false
+                    }
+                }
+                continue
+            }
+        }
+        if resp.status >= 200 && resp.status < 300 {
+            return resp.body_text()
+        }
+        last_err = "node ${node.id} returned HTTP ${resp.status}"
+    }
+    fail psy_types.PsyError.net("all fleet nodes failed: $last_err")
+}
+
+/// Relay a serialized wormhole packet to a named target node via `POST /mcp`.
+pub fn FleetMesh.relay_wormhole(
+    m: FleetMesh,
+    node_id: str,
+    packet_json: str,
+    timeout_ms: u64,
+) -> str needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+    for i in 0..m.nodes.len() {
+        if m.nodes[i].id == node_id {
+            let resp = http_post_json("${m.nodes[i].base_url}/mcp", packet_json, m.nodes[i].token, timeout_ms)?
+            if resp.status < 200 || resp.status >= 300 {
+                fail psy_types.PsyError.net("wormhole relay to $node_id failed with status ${resp.status}")
+            }
+            return resp.body_text()
+        }
+    }
+    fail psy_types.PsyError.not_found("wormhole target node not found: $node_id")
+}
+
+/// Tracked local browser process descriptor inside `LocalBrowserFleet`.
+@derive(std.Json)
+pub struct LocalBrowserSpec {
+    pub pid: u32,
+    pub cdp_url: str,
+    pub active_contexts: u64 = 0,
+    pub healthy: bool = true,
+}
+
+/// Local browser fleet manager enforcing `max_processes` and `max_browsers` budgets.
+pub struct LocalBrowserFleet {
+    pub max_browsers: u64,
+    pub max_processes: u64,
+    pub processes: Vec<LocalBrowserSpec>,
+}
+
+pub fn LocalBrowserFleet.new(max_browsers: u64, max_processes: u64) -> LocalBrowserFleet {
+    LocalBrowserFleet {
+        max_browsers: if max_browsers == 0 { 1 } else { max_browsers },
+        max_processes: if max_processes == 0 { 1 } else { max_processes },
+        processes: [],
+    }
+}
+
+/// Pre-check whether spawning `needed` browsers fits within `max_processes` under `isolation`.
+pub fn LocalBrowserFleet.check_spawn_budget(
+    f: LocalBrowserFleet,
+    needed: u64,
+    context_packed: bool,
+    contexts_per_browser: u64,
+) -> bool {
+    let cpb = if contexts_per_browser == 0 { 1 } else { contexts_per_browser }
+    let alive: u64 = 0
+    let free_slots: u64 = 0
+    for i in 0..f.processes.len() {
+        if f.processes[i].healthy {
+            alive = alive + 1
+            if f.processes[i].active_contexts < cpb {
+                free_slots = free_slots + (cpb - f.processes[i].active_contexts)
+            }
+        }
+    }
+    let extra_procs: u64 = if !context_packed {
+        needed
+    } else if needed <= free_slots {
+        0
+    } else {
+        let deficit = needed - free_slots
+        (deficit + cpb - 1) / cpb
+    }
+    (alive + extra_procs) <= f.max_processes
+}
+
+pub fn LocalBrowserFleet.register_process(mut f: LocalBrowserFleet, spec: LocalBrowserSpec) {
+    f.processes.push(spec.clone())
+}
+
+pub fn LocalBrowserFleet.status_json(f: LocalBrowserFleet) -> str {
+    let healthy: u64 = 0
+    for i in 0..f.processes.len() {
+        if f.processes[i].healthy {
+            healthy = healthy + 1
+        }
+    }
+    "{\"max_browsers\":${f.max_browsers},\"max_processes\":${f.max_processes},\"process_count\":${f.processes.len()},\"healthy_processes\":$healthy}"
+}
+
+/// Zero-dependency client for a TypeSafe Jev System-1 decision endpoint.
+pub struct JevClient {
+    pub endpoint_url: str,
+    pub api_key: Option<str>,
+    pub timeout_ms: u64,
+}
+
+pub fn JevClient.new(endpoint_url: str, api_key: Option<str>, timeout_ms: u64) -> JevClient {
+    JevClient {
+        endpoint_url: endpoint_url.trim(),
+        api_key: api_key.clone(),
+        timeout_ms: if timeout_ms == 0 { 5000 } else { timeout_ms },
+    }
+}
+
+/// Send a JSON decision request to Jev and return the raw JSON decision response.
+pub fn JevClient.decide(
+    c: JevClient,
+    request_json: str,
+) -> str needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+    if c.endpoint_url.is_empty() {
+        fail psy_types.PsyError.invalid("Jev endpoint URL is not configured")
+    }
+    let resp = http_post_json(c.endpoint_url, request_json, c.api_key, c.timeout_ms)?
+    if resp.status < 200 || resp.status >= 300 {
+        fail psy_types.PsyError.net("Jev decision request failed with HTTP ${resp.status}")
+    }
+    let body = resp.body_text()
+    // Validate JSON well-formedness before returning.
+    let bytes = std.bytes.of_str(body)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let _ = cur.kind() catch {
+        std.json.Bad { .. } => fail psy_types.PsyError.malformed("Jev returned invalid JSON")
+    }
+    body
+}
+
+/// Inbound AG-UI 1.0 SSE bridge with SSRF guard and event decoding via `psy_domain.parse_ag_ui_sse_frame`.
+pub struct AgUiVisualBridge {
+    pub sse_url: str,
+    pub policy: psy_domain.SecurityPolicy,
+    pub bearer_token: Option<str>,
+}
+
+pub fn AgUiVisualBridge.new(
+    sse_url: str,
+    policy: psy_domain.SecurityPolicy,
+    bearer_token: Option<str>,
+) -> AgUiVisualBridge {
+    AgUiVisualBridge {
+        sse_url: sse_url.trim(),
+        policy: policy.clone(),
+        bearer_token: bearer_token.clone(),
+    }
+}
+
+/// Validate `sse_url` against `policy`, fetch SSE payload, and decode `AgUiEvent` frames.
+pub fn AgUiVisualBridge.connect_and_read_events(
+    b: AgUiVisualBridge,
+    timeout_ms: u64,
+) -> Vec<psy_domain.AgUiEvent> needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+    let has_tok = match b.bearer_token {
+        .Some(t) => !t.trim().is_empty(),
+        .None => false,
+    }
+    let clean_url = psy_domain.validate_fleet_url(b.sse_url, b.policy, has_tok)?
+    let headers: Vec<HttpHeader> = [
+        HttpHeader { name: "Accept", value: "text/event-stream" },
+    ]
+    if b.bearer_token is .Some(tok) {
+        if !tok.trim().is_empty() {
+            headers.push(HttpHeader { name: "Authorization", value: "Bearer ${tok.trim()}" })
+        }
+    }
+    let resp = http_request("GET", clean_url, headers, [], timeout_ms)?
+    if resp.status < 200 || resp.status >= 300 {
+        fail psy_types.PsyError.net("AG-UI SSE connect failed with HTTP ${resp.status}")
+    }
+    let text = resp.body_text().replace("\r\n", "\n")
+    let frames = text.split("\n\n")
+    let events: Vec<psy_domain.AgUiEvent> = []
+    for i in 0..frames.len() {
+        if psy_domain.parse_ag_ui_sse_frame(frames[i]) is .Some(ev) {
+            events.push(ev)
+        }
+    }
+    events
+}
