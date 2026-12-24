@@ -1,0 +1,83 @@
+namespace psy_mcp
+
+/// Render MCP client integration config for any of the 9 supported harnesses.
+pub fn render_client_config(
+    client: str,
+    exe_path: str,
+    backend: str,
+    tool_profile: str,
+    transport: str,
+    host: str,
+    port: u16,
+    cdp_url: Option<str>,
+) -> str fails { psy_types.PsyError } {
+    let key = psy_domain.ascii_lower(client.trim())
+    let exe = if exe_path.trim().is_empty() { "psycursis" } else { exe_path.trim() }
+    let be = if backend.trim().is_empty() { "auto" } else { backend.trim() }
+    let prof = if tool_profile.trim().is_empty() { "full" } else { tool_profile.trim() }
+    let h = if host.trim().is_empty() { "127.0.0.1" } else { host.trim() }
+    let tr = if transport.trim().is_empty() { "stdio" } else { transport.trim() }
+
+    let cdp_args_json = match cdp_url {
+        .Some(u) if !u.trim().is_empty() => ",\"--cdp-url\",\"${psy_domain.escape_json_str(u.trim())}\"",
+        _ => "",
+    }
+    let cdp_args_yaml = match cdp_url {
+        .Some(u) if !u.trim().is_empty() => "\n        - --cdp-url\n        - \"${u.trim()}\"",
+        _ => "",
+    }
+    let cdp_args_toml = match cdp_url {
+        .Some(u) if !u.trim().is_empty() => ", \"--cdp-url\", \"${psy_domain.escape_json_str(u.trim())}\"",
+        _ => "",
+    }
+    let exe_esc = psy_domain.escape_json_str(exe)
+    let be_esc = psy_domain.escape_json_str(be)
+    let prof_esc = psy_domain.escape_json_str(prof)
+
+    let tok_ref = r#"${PSYCURSIS_AUTH_TOKEN}"#
+    if key == "http" {
+        return "{\"url\":\"http://$h:$port/mcp\",\"transport\":\"streamable-http\",\"headers\":{\"Authorization\":\"Bearer $tok_ref\",\"Mcp-Protocol-Version\":\"2025-11-25\"},\"start_command\":\"$exe_esc --backend $be_esc --tool-profile $prof_esc --transport http --host $h --port $port\"}"
+    }
+    if key == "hermes" {
+        return "mcp_servers:\n  psycursis:\n    command: \"$exe_esc\"\n    args:\n      - --backend\n      - $be_esc\n      - --tool-profile\n      - $prof_esc$cdp_args_yaml\n    transport: $tr\n"
+    }
+    if key == "hermes-noca" {
+        return "mcp_servers:\n  psycursis:\n    command: \"$exe_esc\"\n    args:\n      - --backend\n      - noca-lite\n      - --tool-profile\n      - $prof_esc$cdp_args_yaml\n    transport: $tr\n"
+    }
+    if key == "codex" {
+        return "[mcp_servers.psycursis]\ncommand = \"$exe_esc\"\nargs = [\"--backend\", \"$be_esc\", \"--tool-profile\", \"$prof_esc\"$cdp_args_toml]\n"
+    }
+    if key == "openclaw" || key == "claude" || key == "cursor" || key == "antigravity" || key == "windsurf" {
+        if tr == "http" {
+            return "{\"mcpServers\":{\"psycursis\":{\"url\":\"http://$h:$port/mcp\",\"headers\":{\"Authorization\":\"Bearer $tok_ref\"}}}}"
+        }
+        return "{\"mcpServers\":{\"psycursis\":{\"command\":\"$exe_esc\",\"args\":[\"--backend\",\"$be_esc\",\"--tool-profile\",\"$prof_esc\"$cdp_args_json]}}}"
+    }
+    fail psy_types.PsyError.invalid("unknown client config target '$client' (expected hermes, hermes-noca, openclaw, codex, claude, cursor, antigravity, windsurf, or http)")
+}
+
+/// Run an in-process MCP doctor self-test and return a JSON diagnostics report.
+pub fn run_doctor(
+    mut coord: psy_coord.Coordinator,
+    tool_profile: psy_types.ToolProfile,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
+    let n_core = filter_tools(.Core).len()
+    let n_browser = filter_tools(.Browser).len()
+    let n_qa = filter_tools(.Qa).len()
+    let n_full = filter_tools(.Full).len()
+    let n_res = all_resources().len()
+    let n_prompts = all_prompts().len()
+
+    let cfg = McpServerConfig { tool_profile }
+    let init_ok = match handle_rpc_message(mut coord, cfg, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}") {
+        .Some(s) => s.contains("2025-11-25") && s.contains("psycursis"),
+        .None => false,
+    }
+    let list_ok = match handle_rpc_message(mut coord, cfg, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}") {
+        .Some(s) => s.contains("pool_init") && s.contains("readOnlyHint"),
+        .None => false,
+    }
+    let caps = psy_coord.capabilities_now(coord)
+    let self_ok = init_ok && list_ok && n_core == 15 && n_browser == 35 && n_qa == 47 && n_full == 75 && n_res == 14 && n_prompts == 5
+    "{\"version\":\"${psy_types.VERSION}\",\"abi_version\":${psy_vision.VISION_ABI},\"tool_profile\":\"${tool_profile.as_str()}\",\"profile_counts\":{\"core\":$n_core,\"browser\":$n_browser,\"qa\":$n_qa,\"full\":$n_full},\"resources\":$n_res,\"prompts\":$n_prompts,\"self_test\":{\"ok\":$self_ok,\"initialize\":$init_ok,\"tools_list\":$list_ok},\"capabilities\":${std.json.encode(caps)}}"
+}

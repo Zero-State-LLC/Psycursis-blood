@@ -1,0 +1,75 @@
+namespace psy_mcp
+
+priv fn write_ndjson_line(line: str) -> bool needs { std.sys.Stdio } {
+    let payload = std.bytes.Bytes.with_capacity(line.len() + 1)
+    payload.push_str(line)
+    payload.push_byte(10u8)
+    let ok = try {
+        std.sys.Stdio.write_out(payload.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    ok
+}
+
+priv fn process_stdio_line(
+    mut coord: psy_coord.Coordinator,
+    cfg: McpServerConfig,
+    line: str,
+) -> bool needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
+    let trimmed = line.trim()
+    if trimmed.is_empty() {
+        return true
+    }
+    let resp_opt = handle_rpc_message(mut coord, cfg, trimmed)
+    match resp_opt {
+        .Some(resp) => {
+            // Ensure single-line NDJSON framing on stdout.
+            let clean = resp.replace("\n", " ").replace("\r", "")
+            write_ndjson_line(clean)
+        },
+        .None => true,
+    }
+}
+
+/// Run the MCP stdio NDJSON server until EOF on stdin.
+/// Writes ONLY single-line JSON-RPC 2.0 frames to stdout and diagnostics to stderr.
+pub fn run_stdio_server(
+    mut coord: psy_coord.Coordinator,
+    cfg: McpServerConfig,
+) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
+    std.sys.Process.ignore_sigpipe()
+    let pending = std.bytes.Bytes.with_capacity(4096)
+    let chunk = std.bytes.Bytes.with_capacity(8192)
+    while true {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk) catch {
+            err => {
+                std.sys.Stdio.eprintln("psycursis mcp stdio read error: ${err.kind.message()}")
+                return 1
+            },
+        }
+        if n == 0 {
+            break
+        }
+        let cv = chunk.view_of()
+        for i in 0..cv.len() {
+            let b = cv[i]
+            if b == 10u8 {
+                let line = std.text.from_utf8_lossy(pending.view_of())
+                pending.clear()
+                if !process_stdio_line(mut coord, cfg, line) {
+                    return 0
+                }
+            } else if b != 13u8 {
+                pending.push_byte(b)
+            }
+        }
+    }
+    if pending.len() > 0 {
+        let last_line = std.text.from_utf8_lossy(pending.view_of())
+        let _ = process_stdio_line(mut coord, cfg, last_line)
+    }
+    0
+}

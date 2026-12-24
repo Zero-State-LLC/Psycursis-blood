@@ -1,3 +1,351 @@
 namespace psy_mcp
 
-pub const MCP_READY: bool = false
+pub const MCP_READY: bool = true
+
+/// Configuration for the Psycursis MCP server (stdio and Streamable HTTP/SSE).
+pub struct McpServerConfig {
+    pub tool_profile: psy_types.ToolProfile = .Full,
+    pub host: str = "127.0.0.1",
+    pub port: u16 = 8790,
+    pub auth_token: Option<str> = .None,
+    pub allowed_origins: Vec<str> = [],
+    pub serve_decks: bool = false,
+    pub decks_dir: str = "assets/decks",
+    pub decks_port: u16 = 8789,
+    pub allow_insecure_remote: bool = false,
+}
+
+pub fn McpServerConfig.default() -> McpServerConfig {
+    McpServerConfig {}
+}
+
+pub fn McpServerConfig.clone_cfg(cfg: McpServerConfig) -> McpServerConfig {
+    let origins: Vec<str> = []
+    for i in 0..cfg.allowed_origins.len() {
+        origins.push(cfg.allowed_origins[i].clone())
+    }
+    McpServerConfig {
+        tool_profile: cfg.tool_profile,
+        host: cfg.host.clone(),
+        port: cfg.port,
+        auth_token: cfg.auth_token.clone(),
+        allowed_origins: origins,
+        serve_decks: cfg.serve_decks,
+        decks_dir: cfg.decks_dir.clone(),
+        decks_port: cfg.decks_port,
+        allow_insecure_remote: cfg.allow_insecure_remote,
+    }
+}
+
+pub fn is_supported_protocol(proto: str) -> bool {
+    let p = proto.trim()
+    let list = supported_protocols()
+    for i in 0..list.len() {
+        if list[i] == p {
+            return true
+        }
+    }
+    false
+}
+
+pub fn negotiate_protocol(requested: str) -> str {
+    let r = requested.trim()
+    if is_supported_protocol(r) {
+        r
+    } else {
+        "2025-11-25"
+    }
+}
+
+pub fn find_tool_spec(name: str) -> Option<ToolSpec> {
+    let all = all_tools()
+    for i in 0..all.len() {
+        if all[i].name == name {
+            return .Some(all[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn encode_tool_spec_json(spec: ToolSpec) -> str {
+    let nm = psy_domain.escape_json_str(spec.name)
+    let desc = psy_domain.escape_json_str(spec.description)
+    let schema = if spec.input_schema_json.trim().is_empty() {
+        "{\"type\":\"object\",\"properties\":{}}"
+    } else {
+        spec.input_schema_json.trim()
+    }
+    let ro = if spec.read_only_hint { "true" } else { "false" }
+    let dest = if spec.destructive_hint { "true" } else { "false" }
+    let idem = if spec.idempotent_hint { "true" } else { "false" }
+    let ow = if spec.open_world_hint { "true" } else { "false" }
+    "{\"name\":\"$nm\",\"description\":\"$desc\",\"inputSchema\":$schema,\"annotations\":{\"readOnlyHint\":$ro,\"destructiveHint\":$dest,\"idempotentHint\":$idem,\"openWorldHint\":$ow}}"
+}
+
+pub fn encode_resource_spec_json(spec: ResourceSpec) -> str {
+    let u = psy_domain.escape_json_str(spec.uri)
+    let nm = psy_domain.escape_json_str(spec.name)
+    let mt = psy_domain.escape_json_str(spec.mime_type)
+    "{\"uri\":\"$u\",\"name\":\"$nm\",\"mimeType\":\"$mt\"}"
+}
+
+pub fn encode_prompt_spec_json(spec: PromptSpec) -> str {
+    let nm = psy_domain.escape_json_str(spec.name)
+    let desc = psy_domain.escape_json_str(spec.description)
+    let arg_parts: Vec<str> = []
+    for i in 0..spec.arguments.len() {
+        let a = spec.arguments[i]
+        let an = psy_domain.escape_json_str(a.name)
+        let ad = psy_domain.escape_json_str(a.description)
+        let ar = if a.required { "true" } else { "false" }
+        arg_parts.push("{\"name\":\"$an\",\"description\":\"$ad\",\"required\":$ar}")
+    }
+    "{\"name\":\"$nm\",\"description\":\"$desc\",\"arguments\":[${std.text.join(arg_parts, ",")}]}"
+}
+
+pub fn rpc_ok(id_raw: str, result_json: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id_raw,\"result\":$result_json}"
+}
+
+pub fn rpc_error(id_raw: str, code: i64, message: str) -> str {
+    let esc = psy_domain.escape_json_str(message)
+    "{\"jsonrpc\":\"2.0\",\"id\":$id_raw,\"error\":{\"code\":$code,\"message\":\"$esc\"}}"
+}
+
+pub fn tool_result_ok(text_json: str) -> str {
+    let esc = psy_domain.escape_json_str(text_json)
+    "{\"content\":[{\"type\":\"text\",\"text\":\"$esc\"}],\"isError\":false}"
+}
+
+pub fn tool_result_err(err_code: str, message: str) -> str {
+    let ec = psy_domain.escape_json_str(err_code)
+    let em = psy_domain.escape_json_str(message)
+    let payload = "{\"error\":\"$ec\",\"message\":\"$em\"}"
+    let esc = psy_domain.escape_json_str(payload)
+    "{\"content\":[{\"type\":\"text\",\"text\":\"$esc\"}],\"isError\":true}"
+}
+
+priv fn json_has_non_null_field(json: str, key: str) -> bool {
+    let raw_opt = psy_coord.json_field_raw(json, key)
+    match raw_opt {
+        .Some(raw) => {
+            let t = raw.trim()
+            !t.is_empty() && t != "null"
+        },
+        .None => false,
+    }
+}
+
+priv fn validate_required_args(spec: ToolSpec, args_json: str) -> Option<str> {
+    let missing: Vec<str> = []
+    for i in 0..spec.required_fields.len() {
+        let field = spec.required_fields[i]
+        if !json_has_non_null_field(args_json, field) {
+            missing.push(field.clone())
+        }
+    }
+    if missing.is_empty() {
+        .None
+    } else {
+        .Some("missing required argument(s) for '${spec.name}': ${std.text.join(missing, ", ")}")
+    }
+}
+
+/// Normalize well-known argument aliases before validation and dispatch
+/// without mutating `catalog.blood` or `psy_coord`.
+priv fn normalize_tool_args(tool_name: str, args_json: str) -> str {
+    let args = psy_coord.normalize_json_obj(args_json)
+    if tool_name == "swarm_plan_dag" && !json_has_non_null_field(args, "nodes") && json_has_non_null_field(args, "tasks") {
+        let raw_tasks = psy_coord.json_raw_array(args, "tasks")
+        let node_parts: Vec<str> = []
+        for i in 0..raw_tasks.len() {
+            let tj = raw_tasks[i]
+            let id = psy_coord.json_str(tj, "id", "n${i + 1}")
+            let label = psy_coord.json_str(tj, "label", id)
+            let deps = if json_has_non_null_field(tj, "depends_on") {
+                psy_coord.json_str_array(tj, "depends_on")
+            } else {
+                psy_coord.json_str_array(tj, "deps")
+            }
+            node_parts.push("{\"id\":\"${psy_domain.escape_json_str(id)}\",\"label\":\"${psy_domain.escape_json_str(label)}\",\"depends_on\":${psy_coord.encode_str_array(deps)}}")
+        }
+        let title = if json_has_non_null_field(args, "title") {
+            psy_coord.json_str(args, "title", "Swarm DAG")
+        } else {
+            psy_coord.json_str(args, "objective", "Swarm DAG")
+        }
+        let do_sketch = psy_coord.json_bool(args, "sketch", true)
+        return "{\"title\":\"${psy_domain.escape_json_str(title)}\",\"sketch\":$do_sketch,\"nodes\":[${std.text.join(node_parts, ",")}]}"
+    }
+    if tool_name == "cursor_trajectory_plan" && !json_has_non_null_field(args, "x") && json_has_non_null_field(args, "to_x") {
+        let cid = psy_coord.json_str(args, "cursor_id", "c1")
+        let tx = psy_coord.json_f64(args, "to_x", 0.0)
+        let ty = psy_coord.json_f64(args, "to_y", 0.0)
+        let steps = psy_coord.json_u64(args, "steps", 16)
+        let dur = psy_coord.json_u64(args, "duration_ms", 180)
+        let avoid = psy_coord.json_bool(args, "avoid_human_bubble", true)
+        let apply = psy_coord.json_bool(args, "apply", false)
+        return "{\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"x\":$tx,\"y\":$ty,\"steps\":$steps,\"duration_ms\":$dur,\"avoid_human_bubble\":$avoid,\"apply\":$apply}"
+    }
+    args
+}
+
+/// Handle a single JSON-RPC 2.0 MCP message string.
+/// Returns `.None` for notifications (messages without an `id` field),
+/// or `.Some(response_json)` for requests and parse errors.
+pub fn handle_rpc_message(
+    mut coord: psy_coord.Coordinator,
+    cfg: McpServerConfig,
+    raw_json: str,
+) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
+    let trimmed = raw_json.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let root_kind = cur.kind() catch {
+        std.json.Bad { .. } => return .Some(rpc_error("null", -32700, "parse error: invalid JSON")),
+    }
+    if root_kind != .Object {
+        return .Some(rpc_error("null", -32600, "invalid request: expected JSON object"))
+    }
+
+    let id_raw_opt = psy_coord.json_field_raw(trimmed, "id")
+    let method_opt = psy_coord.json_str_opt(trimmed, "method")
+    let method = match method_opt {
+        .Some(m) => m,
+        .None => {
+            match id_raw_opt {
+                .Some(id_r) => return .Some(rpc_error(id_r, -32600, "invalid request: missing method")),
+                .None => return .None,
+            }
+        },
+    }
+
+    // Notifications (no `id` field) never receive a JSON-RPC response.
+    let id_raw = match id_raw_opt {
+        .Some(r) => {
+            let rt = r.trim()
+            if rt.is_empty() || rt == "null" {
+                if method.starts_with("notifications/") {
+                    return .None
+                }
+                "null"
+            } else {
+                rt
+            }
+        },
+        .None => return .None,
+    }
+
+    let params_raw = match psy_coord.json_field_raw(trimmed, "params") {
+        .Some(p) => psy_coord.normalize_json_obj(p),
+        .None => "{}",
+    }
+
+    if method == "initialize" {
+        let req_proto = psy_coord.json_str(params_raw, "protocolVersion", "2025-11-25")
+        let proto = negotiate_protocol(req_proto)
+        let result = "{\"protocolVersion\":\"$proto\",\"capabilities\":{\"tools\":{},\"resources\":{},\"prompts\":{}},\"serverInfo\":{\"name\":\"psycursis\",\"version\":\"${psy_types.VERSION}\"}}"
+        return .Some(rpc_ok(id_raw, result))
+    }
+
+    if method == "notifications/initialized" {
+        return .None
+    }
+
+    if method == "ping" {
+        return .Some(rpc_ok(id_raw, "{}"))
+    }
+
+    if method == "tools/list" {
+        let tools = filter_tools(cfg.tool_profile)
+        let parts: Vec<str> = []
+        for i in 0..tools.len() {
+            parts.push(encode_tool_spec_json(tools[i]))
+        }
+        return .Some(rpc_ok(id_raw, "{\"tools\":[${std.text.join(parts, ",")}]}" ))
+    }
+
+    if method == "tools/call" {
+        let tool_name = psy_coord.json_str(params_raw, "name", "")
+        if tool_name.is_empty() {
+            return .Some(rpc_error(id_raw, -32602, "invalid params: missing tool name"))
+        }
+        let spec_opt = find_tool_spec(tool_name)
+        let spec = match spec_opt {
+            .Some(s) => s,
+            .None => return .Some(rpc_ok(id_raw, tool_result_err("not_found", "unknown tool: $tool_name"))),
+        }
+        if !tool_in_profile(spec.profile, cfg.tool_profile) {
+            return .Some(rpc_ok(id_raw, tool_result_err("permission_denied", "tool '$tool_name' is not enabled in profile '${cfg.tool_profile.as_str()}'")))
+        }
+        let raw_args = match psy_coord.json_field_raw(params_raw, "arguments") {
+            .Some(a) => psy_coord.normalize_json_obj(a),
+            .None => "{}",
+        }
+        let norm_args = normalize_tool_args(tool_name, raw_args)
+        if validate_required_args(spec, norm_args) is .Some(msg) {
+            return .Some(rpc_ok(id_raw, tool_result_err("invalid_args", msg)))
+        }
+        let res = try psy_coord.dispatch_tool(mut coord, tool_name, norm_args)
+        match res {
+            .Ok(out_json) => return .Some(rpc_ok(id_raw, tool_result_ok(out_json))),
+            .Err(err) => return .Some(rpc_ok(id_raw, tool_result_err(err.kind.as_str(), err.message))),
+        }
+    }
+
+    if method == "resources/list" {
+        let resources = all_resources()
+        let parts: Vec<str> = []
+        for i in 0..resources.len() {
+            parts.push(encode_resource_spec_json(resources[i]))
+        }
+        return .Some(rpc_ok(id_raw, "{\"resources\":[${std.text.join(parts, ",")}]}" ))
+    }
+
+    if method == "resources/read" {
+        let uri = psy_coord.json_str(params_raw, "uri", "")
+        if uri.is_empty() {
+            return .Some(rpc_error(id_raw, -32602, "invalid params: missing resource uri"))
+        }
+        let res = try psy_coord.read_resource(mut coord, uri)
+        match res {
+            .Ok(text) => {
+                let eu = psy_domain.escape_json_str(uri)
+                let et = psy_domain.escape_json_str(text)
+                return .Some(rpc_ok(id_raw, "{\"contents\":[{\"uri\":\"$eu\",\"mimeType\":\"application/json\",\"text\":\"$et\"}]}"))
+            },
+            .Err(err) => return .Some(rpc_error(id_raw, -32002, err.message)),
+        }
+    }
+
+    if method == "prompts/list" {
+        let prompts = all_prompts()
+        let parts: Vec<str> = []
+        for i in 0..prompts.len() {
+            parts.push(encode_prompt_spec_json(prompts[i]))
+        }
+        return .Some(rpc_ok(id_raw, "{\"prompts\":[${std.text.join(parts, ",")}]}" ))
+    }
+
+    if method == "prompts/get" {
+        let pname = psy_coord.json_str(params_raw, "name", "")
+        if pname.is_empty() {
+            return .Some(rpc_error(id_raw, -32602, "invalid params: missing prompt name"))
+        }
+        let pargs = match psy_coord.json_field_raw(params_raw, "arguments") {
+            .Some(a) => psy_coord.normalize_json_obj(a),
+            .None => "{}",
+        }
+        let res = try render_prompt_json(pname, pargs)
+        match res {
+            .Ok(pjson) => return .Some(rpc_ok(id_raw, pjson)),
+            .Err(err) => return .Some(rpc_error(id_raw, -32602, err.message)),
+        }
+    }
+
+    .Some(rpc_error(id_raw, -32601, "method not found: $method"))
+}

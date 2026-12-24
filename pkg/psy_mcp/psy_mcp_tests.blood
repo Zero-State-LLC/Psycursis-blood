@@ -1,0 +1,108 @@
+namespace psy_mcp
+
+test "MCP catalog exact counts 15/35/47/75, 14 resources, 5 prompts" {
+    assert MCP_READY
+    assert filter_tools(.Core).len() == 15
+    assert filter_tools(.Browser).len() == 35
+    assert filter_tools(.Qa).len() == 47
+    assert filter_tools(.Full).len() == 75
+    assert all_resources().len() == 14
+    assert all_prompts().len() == 5
+
+    let all = all_tools()
+    for i in 0..all.len() {
+        let t = all[i]
+        assert !t.name.is_empty()
+        assert !t.description.is_empty()
+        assert t.input_schema_json.contains("\"type\":\"object\"")
+    }
+}
+
+test "JSON-RPC framing: initialize, notifications, ping, tools/list, tools/call, error isError, resources/read, prompts/get" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_mcp_rpc_") { root =>
+            let c = psy_coord.Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let cfg = McpServerConfig.default()
+
+            // Initialize negotiates supported protocol version
+            let init = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#)
+            assert init is .Some(s) && s.contains("\"protocolVersion\":\"2025-11-25\"") && s.contains("\"name\":\"psycursis\"")
+
+            // Unsupported protocol falls back to 2025-11-25
+            let init_fb = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","id":11,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#)
+            assert init_fb is .Some(s) && s.contains("\"protocolVersion\":\"2025-11-25\"")
+
+            // Notification returns None
+            let notif = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            assert notif.is_none()
+
+            // Ping returns {}
+            let ping = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#)
+            assert ping is .Some(s) && s.contains("\"result\":{}")
+
+            // tools/list includes all 4 bool annotations
+            let tl = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}"#)
+            assert tl is .Some(s) && s.contains("\"readOnlyHint\":") && s.contains("\"destructiveHint\":") && s.contains("\"idempotentHint\":") && s.contains("\"openWorldHint\":")
+
+            // tools/call validates required args and returns isError: true
+            let bad_args = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"cursor_move","arguments":{"cursor_id":"c1"}}}"#)
+            assert bad_args is .Some(s) && s.contains("\"isError\":true") && s.contains("missing required")
+
+            // Unknown tool returns isError: true
+            let bad_tool = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope_xyz","arguments":{}}}"#)
+            assert bad_tool is .Some(s) && s.contains("\"isError\":true")
+
+            // pool_init + lease denial yields isError: true
+            let _ = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"pool_init","arguments":{"count":2,"enforce_leases":true}}}"#)
+            let _ = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"cursor_lease","arguments":{"cursor_id":"c1","owner":"alpha"}}}"#)
+            let deny = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"cursor_click","arguments":{"cursor_id":"c1","owner":"beta","x":10,"y":10}}}"#)
+            assert deny is .Some(s) && s.contains("\"isError\":true")
+
+            // resources/read and prompts/get succeed
+            let rr = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","id":9,"method":"resources/read","params":{"uri":"psycursis://status"}}"#)
+            assert rr is .Some(s) && s.contains("psycursis://status")
+            let pg = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","id":10,"method":"prompts/get","params":{"name":"psycursis_quickstart","arguments":{"goal":"test mcp"}}}"#)
+            assert pg is .Some(s) && s.contains("test mcp")
+
+            // Compatibility aliases for swarm_plan_dag (tasks/deps) and cursor_trajectory_plan (to_x/to_y)
+            let dag = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"swarm_plan_dag","arguments":{"objective":"t","tasks":[{"id":"a","deps":[]},{"id":"b","deps":["a"]}],"sketch":true}}}"#)
+            assert dag is .Some(s) && s.contains("\"isError\":false")
+            let traj = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"cursor_trajectory_plan","arguments":{"cursor_id":"c1","from_x":0,"from_y":0,"to_x":100,"to_y":50,"steps":8}}}"#)
+            assert traj is .Some(s) && s.contains("\"isError\":false")
+
+            c.close()
+        }?
+    }
+}
+
+test "all 9 harness client configs render non-empty and reject unknown client" {
+    let clients = ["hermes", "hermes-noca", "openclaw", "codex", "claude", "cursor", "antigravity", "windsurf", "http"]
+    for i in 0..clients.len() {
+        let cfg = render_client_config(clients[i], "/usr/local/bin/psycursis", "mock", "full", "stdio", "127.0.0.1", 8790, .None) catch {
+            _ => { assert false; return }
+        }
+        assert cfg.len() > 20
+        assert cfg.contains("psycursis")
+    }
+    let bad = try {
+        let _ = render_client_config("unknown_client", "psycursis", "mock", "full", "stdio", "127.0.0.1", 8790, .None)?
+        false
+    } catch {
+        _ => true,
+    }
+    assert bad
+}
+
+test "run_doctor reports 15/35/47/75 and self_test ok" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_mcp_doc_") { root =>
+            let c = psy_coord.Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let doc = run_doctor(mut c, .Full)
+            assert doc.contains("\"version\":\"9.0.0\"")
+            assert doc.contains("\"full\":75")
+            assert doc.contains("\"core\":15")
+            assert doc.contains("\"ok\":true")
+            c.close()
+        }?
+    }
+}

@@ -1,0 +1,402 @@
+namespace psy_mcp
+
+priv fn is_loopback_host(host: str) -> bool {
+    let h = psy_domain.ascii_lower(host.trim())
+    h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+}
+
+priv fn mint_session_id(mut seq: u64) -> str needs { std.sys.Random, std.sys.Clock } {
+    seq = seq + 1
+    let r = psy_storage.random_hex(16) catch {
+        _ => "psy-${psy_storage.monotonic_ns()}-${seq}"
+    }
+    r
+}
+
+priv fn render_metrics_text(coord: psy_coord.Coordinator, session_count: u64) -> str {
+    let lines: Vec<str> = [
+        "# HELP psycursis_tool_calls_total Total MCP tool calls dispatched.",
+        "# TYPE psycursis_tool_calls_total counter",
+        "psycursis_tool_calls_total ${coord.tool_calls}",
+        "# HELP psycursis_cursors_active Active cursor slots in the pool.",
+        "# TYPE psycursis_cursors_active gauge",
+        "psycursis_cursors_active ${coord.cursors.len()}",
+        "# HELP psycursis_sessions_active Active Streamable HTTP MCP sessions.",
+        "# TYPE psycursis_sessions_active gauge",
+        "psycursis_sessions_active $session_count",
+        "# HELP psycursis_events_total Total events published to the EventBus.",
+        "# TYPE psycursis_events_total counter",
+        "psycursis_events_total ${coord.event_bus.seq}",
+    ]
+    "${std.text.join(lines, "\n")}\n"
+}
+
+priv fn render_overlay_png(coord: psy_coord.Coordinator, width: u64, height: u64) -> Vec<u8> {
+    let ocursors: Vec<psy_vision.OverlayCursor> = []
+    for i in 0..coord.cursors.len() {
+        let cs = coord.cursors[i]
+        ocursors.push(psy_vision.OverlayCursor {
+            x: cs.x,
+            y: cs.y,
+            r: 34u8,
+            g: 211u8,
+            b: 238u8,
+            escalated: cs.paused,
+        })
+    }
+    let shield: Option<(f64, f64, f64)> = if coord.human_bubble.active {
+        .Some((coord.human_bubble.x, coord.human_bubble.y, coord.human_bubble.radius))
+    } else {
+        .None
+    }
+    let rgba = psy_vision.composite_overlay_rgba(width, height, ocursors, shield)
+    psy_vision.encode_rgba_png(rgba)
+}
+
+priv fn handle_control_post(
+    mut coord: psy_coord.Coordinator,
+    path: str,
+    body_str: str,
+) -> psy_net.HttpResponse needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
+    let body = psy_coord.normalize_json_obj(body_str)
+    if path == "/control/pause" {
+        coord.paused = true
+        psy_coord.emit_event(mut coord, "control_pause", .None, "{\"paused\":true}")
+        return psy_net.HttpResponse.ok_json("{\"ok\":true,\"paused\":true}")
+    }
+    if path == "/control/resume" {
+        coord.paused = false
+        psy_coord.emit_event(mut coord, "control_resume", .None, "{\"paused\":false}")
+        return psy_net.HttpResponse.ok_json("{\"ok\":true,\"paused\":false}")
+    }
+    if path == "/control/approve-esc" {
+        let cid = psy_coord.json_str(body, "cursor_id", "c1")
+        let dec = psy_coord.json_str(body, "decision", "approve")
+        let res = try psy_coord.dispatch_tool(mut coord, "swarm_resume", "{\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"decision\":\"${psy_domain.escape_json_str(dec)}\"}")
+        return match res {
+            .Ok(j) => psy_net.HttpResponse.ok_json(j),
+            .Err(e) => psy_net.HttpResponse.error_json(400, e.message),
+        }
+    }
+    if path == "/control/bubble" {
+        let res = try psy_coord.dispatch_tool(mut coord, "coop_set_human_bubble", body)
+        return match res {
+            .Ok(j) => psy_net.HttpResponse.ok_json(j),
+            .Err(e) => psy_net.HttpResponse.error_json(400, e.message),
+        }
+    }
+    if path == "/control/command" || path == "/api/smart_act" {
+        let utt = if path == "/api/smart_act" {
+            psy_coord.json_str(body, "command", psy_coord.json_str(body, "utterance", ""))
+        } else {
+            psy_coord.json_str(body, "utterance", psy_coord.json_str(body, "command", ""))
+        }
+        if utt.is_empty() {
+            return psy_net.HttpResponse.bad_request("missing utterance/command")
+        }
+        let res = try psy_coord.dispatch_tool(mut coord, "swarm_command", "{\"utterance\":\"${psy_domain.escape_json_str(utt)}\"}")
+        return match res {
+            .Ok(j) => psy_net.HttpResponse.ok_json(j),
+            .Err(e) => psy_net.HttpResponse.error_json(400, e.message),
+        }
+    }
+    if path == "/control/act" {
+        let tool = psy_coord.json_str(body, "tool", psy_coord.json_str(body, "name", "cursor_click"))
+        let args = match psy_coord.json_field_raw(body, "arguments") {
+            .Some(a) => a,
+            .None => body,
+        }
+        let res = try psy_coord.dispatch_tool(mut coord, tool, args)
+        return match res {
+            .Ok(j) => psy_net.HttpResponse.ok_json(j),
+            .Err(e) => psy_net.HttpResponse.error_json(400, e.message),
+        }
+    }
+    if path == "/control/input" {
+        let text = psy_coord.json_str(body, "text", "")
+        let cid = psy_coord.json_str(body, "cursor_id", "c1")
+        let res = try psy_coord.dispatch_tool(mut coord, "cursor_type", "{\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"text\":\"${psy_domain.escape_json_str(text)}\"}")
+        return match res {
+            .Ok(j) => psy_net.HttpResponse.ok_json(j),
+            .Err(e) => psy_net.HttpResponse.error_json(400, e.message),
+        }
+    }
+    if path == "/control/webmcp" {
+        psy_coord.emit_event(mut coord, "webmcp", .None, body)
+        return psy_net.HttpResponse.ok_json("{\"ok\":true,\"recorded\":true}")
+    }
+    if path == "/control/pawl" {
+        let cid = psy_coord.json_str(body, "cursor_id", "c1")
+        let verdict = psy_domain.normalize_pawl_report(body, cid, 1) catch {
+            e => return psy_net.HttpResponse.bad_request(e.message),
+        }
+        let encoded = std.json.encode(verdict)
+        psy_coord.emit_event(mut coord, "pawl", .Some(cid), encoded)
+        return psy_net.HttpResponse.ok_json(encoded)
+    }
+    if path == "/control/playbook" {
+        let res = try psy_coord.dispatch_tool(mut coord, "playbook_manage", body)
+        return match res {
+            .Ok(j) => psy_net.HttpResponse.ok_json(j),
+            .Err(e) => psy_net.HttpResponse.error_json(400, e.message),
+        }
+    }
+    psy_net.HttpResponse.not_found("unknown control endpoint: $path")
+}
+
+priv fn handle_http_connection(
+    move fd: std.os.Fd,
+    mut coord: psy_coord.Coordinator,
+    cfg: McpServerConfig,
+    mut sessions: Set<str>,
+    mut sid_seq: u64,
+) needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
+    defer std.sys.Net.close_quiet(move fd)
+    let req_opt = psy_net.read_http_request(fd, 8 * 1024 * 1024) catch {
+        e => {
+            let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.bad_request(e.message))? } catch { _ => () }
+            return
+        },
+    }
+    let .Some(req) = req_opt else { return }
+
+    // 1. Public unauthenticated liveness endpoint.
+    if req.method == "GET" && req.path == "/health" {
+        let resp = psy_net.HttpResponse.ok_json("{\"status\":\"ok\",\"version\":\"${psy_types.VERSION}\"}")
+        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        return
+    }
+
+    // 2. Bearer auth guard strictly via Authorization header (NEVER ?token=).
+    if !psy_net.check_bearer_auth(req, cfg.auth_token) {
+        let resp = psy_net.HttpResponse.unauthorized("unauthorized: missing or invalid Bearer token")
+        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        return
+    }
+
+    // 3. Origin allowlist guard.
+    if !psy_net.check_origin_allowed(req, cfg.allowed_origins) {
+        let resp = psy_net.HttpResponse.error_json(403, "forbidden: Origin header not allowed")
+        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        return
+    }
+
+    // 4. Route dispatch.
+    if req.method == "GET" && req.path == "/" {
+        let body = "{\"name\":\"psycursis\",\"version\":\"${psy_types.VERSION}\",\"abi_version\":${psy_vision.VISION_ABI},\"tool_count\":${all_tools().len()},\"resource_count\":${all_resources().len()},\"prompt_count\":${all_prompts().len()},\"endpoints\":[\"/health\",\"/mcp\",\"/watch\",\"/metrics\",\"/events\",\"/events/recent\",\"/ag-ui\",\"/stream\",\"/control/telemetry\",\"/control/webmcp\",\"/control/playbooks\"]}"
+        let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.ok_json(body))? } catch { _ => () }
+        return
+    }
+
+    if req.method == "GET" && req.path == "/metrics" {
+        let body = render_metrics_text(coord, sessions.len())
+        let resp = psy_net.HttpResponse.new(200, "text/plain; version=0.0.4; charset=utf-8", std.bytes.of_str(body))
+        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        return
+    }
+
+    if req.method == "GET" && req.path == "/watch" {
+        let resp = psy_net.HttpResponse.ok_html(psy_domain.render_watch_html())
+        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        return
+    }
+
+    if req.method == "GET" && req.path == "/events/recent" {
+        let limit = match req.query_param("limit") {
+            .Some(ls) => std.text.parse_u64(ls) catch { _ => 50u64 },
+            .None => 50u64,
+        }
+        let kind_opt = req.query_param("kind")
+        let evs = coord.event_bus.recent(limit, kind_opt)
+        let parts: Vec<str> = []
+        for i in 0..evs.len() {
+            parts.push(std.json.encode(evs[i]))
+        }
+        let resp = psy_net.HttpResponse.ok_json("[${std.text.join(parts, ",")}]")
+        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        return
+    }
+
+    if req.method == "GET" && req.path == "/events" {
+        let origin_opt = req.header("origin")
+        let ok_hdr = try {
+            psy_net.write_sse_headers(fd, origin_opt)?
+            true
+        } catch {
+            _ => false,
+        }
+        if !ok_hdr { return }
+        let is_ag_ui = match req.query_param("format") {
+            .Some(f) => psy_domain.ascii_lower(f) == "ag-ui",
+            .None => false,
+        }
+        let evs = coord.event_bus.recent(50, .None)
+        for i in 0..evs.len() {
+            if is_ag_ui {
+                let ag = psy_domain.translate_swarm_event_to_ag_ui(evs[i])
+                let frame = psy_domain.encode_ag_ui_sse(ag)
+                let _ = try { psy_net.send_all_bytes(fd, std.bytes.of_str(frame).view_of())? } catch { _ => break }
+            } else {
+                let _ = try { psy_net.write_sse_chunk(fd, std.json.encode(evs[i]))? } catch { _ => break }
+            }
+        }
+        return
+    }
+
+    if req.method == "POST" && req.path == "/ag-ui" {
+        let body_str = psy_net.bytes_to_str_lossy(req.body.view_of())
+        let b = psy_coord.normalize_json_obj(body_str)
+        psy_coord.emit_event(mut coord, "ag_ui", .None, b)
+        let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.ok_json("{\"ok\":true}"))? } catch { _ => () }
+        return
+    }
+
+    if req.method == "POST" && req.path == "/mcp" {
+        if req.header("mcp-protocol-version") is .Some(pv) {
+            if !pv.trim().is_empty() && !is_supported_protocol(pv) {
+                let resp = psy_net.HttpResponse.bad_request("unsupported Mcp-Protocol-Version: $pv")
+                let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+                return
+            }
+        }
+        let body_str = psy_net.bytes_to_str_lossy(req.body.view_of())
+        let method = psy_coord.json_str(body_str, "method", "")
+        let minted_sid: Option<str> = if method == "initialize" {
+            let sid = mint_session_id(mut sid_seq)
+            let _ = sessions.insert(sid.clone())
+            .Some(sid)
+        } else {
+            .None
+        }
+        let resp_opt = handle_rpc_message(mut coord, cfg, body_str)
+        let resp = match resp_opt {
+            .Some(json_resp) => psy_net.HttpResponse.ok_json(json_resp),
+            .None => psy_net.HttpResponse.no_content(),
+        }
+        match minted_sid {
+            .Some(sid) => {
+                resp.headers.push(psy_net.HttpHeader { name: "Mcp-Session-Id", value: sid })
+            },
+            .None => {
+                if req.header("mcp-session-id") is .Some(existing) {
+                    if sessions.contains_str(existing.trim()) {
+                        resp.headers.push(psy_net.HttpHeader { name: "Mcp-Session-Id", value: existing.trim() })
+                    }
+                }
+            },
+        }
+        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        return
+    }
+
+    if req.method == "DELETE" && req.path == "/mcp" {
+        if req.header("mcp-session-id") is .Some(sid) {
+            let _ = sessions.remove(sid.trim())
+        }
+        let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.no_content())? } catch { _ => () }
+        return
+    }
+
+    if req.method == "GET" && (req.path == "/stream" || req.path.starts_with("/stream/")) {
+        let png = render_overlay_png(coord, 640, 360)
+        if req.path.ends_with("/mjpeg") {
+            let ok_m = try {
+                psy_net.write_mjpeg_headers(fd, "frame")?
+                psy_net.write_mjpeg_frame(fd, "frame", png.view_of(), "image/png")?
+                true
+            } catch {
+                _ => false,
+            }
+            let _ = ok_m
+            return
+        }
+        let resp = psy_net.HttpResponse.new(200, "image/png", png)
+        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        return
+    }
+
+    if req.method == "GET" && req.path == "/control/telemetry" {
+        let body = psy_coord.tool_mission_control_status(mut coord)
+        let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.ok_json(body))? } catch { _ => () }
+        return
+    }
+
+    if req.method == "GET" && req.path == "/control/webmcp" {
+        let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.ok_json("{\"tools\":[]}"))? } catch { _ => () }
+        return
+    }
+
+    if req.method == "GET" && req.path == "/control/playbooks" {
+        let body = psy_coord.read_resource(mut coord, "psycursis://playbooks") catch {
+            _ => "{\"count\":0,\"playbooks\":[]}",
+        }
+        let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.ok_json(body))? } catch { _ => () }
+        return
+    }
+
+    if req.method == "POST" && (req.path.starts_with("/control/") || req.path == "/api/smart_act") {
+        let body_str = psy_net.bytes_to_str_lossy(req.body.view_of())
+        let resp = handle_control_post(mut coord, req.path, body_str)
+        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        return
+    }
+
+    if cfg.serve_decks && req.method == "GET" && req.path.starts_with("/decks/") {
+        let rel = req.path[7..req.path.len()].clone()
+        let resp = psy_net.serve_static_file(cfg.decks_dir, rel)
+        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        return
+    }
+
+    let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.not_found("not found: ${req.path}"))? } catch { _ => () }
+}
+
+/// Run the Streamable HTTP/SSE MCP server bound to `cfg.host:cfg.port`.
+pub fn run_http_server(
+    mut coord: psy_coord.Coordinator,
+    cfg: McpServerConfig,
+) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
+    std.sys.Process.ignore_sigpipe()
+
+    let has_token = match cfg.auth_token {
+        .Some(t) => !t.trim().is_empty(),
+        .None => false,
+    }
+    if !cfg.allow_insecure_remote && !is_loopback_host(cfg.host) && !has_token {
+        std.sys.Stdio.eprintln("psycursis: refusing to bind non-loopback host '${cfg.host}' without --auth-token (or --allow-insecure-remote)")
+        return 2
+    }
+
+    let addr = psy_net.resolve_socket_addr(cfg.host, cfg.port) catch {
+        e => {
+            std.sys.Stdio.eprintln("psycursis: failed to resolve ${cfg.host}:${cfg.port}: ${e.message}")
+            return 1
+        },
+    }
+    let listener = std.sys.Net.listen(
+        addr,
+        std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 64 },
+    ) catch {
+        err => {
+            std.sys.Stdio.eprintln("psycursis: failed to listen on ${cfg.host}:${cfg.port}: ${err.kind.message()}")
+            return 1
+        },
+    }
+    defer std.sys.Net.close_quiet(move listener)
+
+    let sessions: Set<str> = Set.new()
+    let sid_seq: u64 = 0
+    while true {
+        let conn = std.sys.Net.accept(listener) catch {
+            err => {
+                if err.is_interrupted() {
+                    continue
+                }
+                std.sys.Stdio.eprintln("psycursis: accept error: ${err.kind.message()}")
+                continue
+            },
+        }
+        handle_http_connection(move conn, mut coord, cfg, mut sessions, mut sid_seq)
+    }
+    0
+}
