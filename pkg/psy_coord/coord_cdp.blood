@@ -186,13 +186,13 @@ pub fn tool_cdp_snapshot(
     let webmcp_json = "[]"
     let ax_text = ""
     let page_url = c.last_dom_url.clone()
+    let snap_warnings: Vec<str> = []
 
     if ensure_cdp_connected(mut c) {
         let sess_opt = std.mem.replace(mut c.cdp_session, .None)
         match move sess_opt {
             .Some(s_val) => {
                 let s = move s_val
-                let snap_warnings: Vec<str> = []
                 let res = try {
                     let djson = s.snapshot_dom(interactive_only, max_els)?
                     let u = match try s.evaluate_js("location.href", false) {
@@ -268,6 +268,10 @@ pub fn tool_cdp_snapshot(
     }
 
     if fmt == "webmcp" {
+        if !snap_warnings.is_empty() && webmcp_json == "[]" {
+            let warn_json = "[${std.text.join(snap_warnings.map { w => "\"${psy_domain.escape_json_str(w)}\"" }, ",")}]"
+            return "{\"ok\":false,\"format\":\"webmcp\",\"mode\":\"$mode\",\"all_tabs\":$all_tabs,\"tools\":[],\"warnings\":$warn_json}"
+        }
         return "{\"ok\":true,\"format\":\"webmcp\",\"mode\":\"$mode\",\"all_tabs\":$all_tabs,\"tools\":$webmcp_json}"
     }
     if fmt == "ax_compact" {
@@ -566,6 +570,7 @@ pub fn tool_fill_form_parallel(
     let observe = json_bool(args, "observe", false)
     let results: Vec<str> = []
     let filled: u64 = 0
+    let errors: u64 = 0
     for i in 0..fields.len() {
         let fj = fields[i]
         let default_cid = if c.cursors.len() > 0 {
@@ -588,6 +593,8 @@ pub fn tool_fill_form_parallel(
         }
         let target = parse_target_override(c, fj)
         let mode = "mock"
+        let field_ok = true
+        let field_err = ""
         if c.cdp_session.is_some() {
             let sess_opt = std.mem.replace(mut c.cdp_session, .None)
             match move sess_opt {
@@ -598,32 +605,48 @@ pub fn tool_fill_form_parallel(
                             if ref_opt is .Some(r) {
                                 s.click_selector_or_ref(r)?
                             }
-                            "cdp_click"
+                            ("cdp_click", true)
                         } else if ref_opt is .Some(r) {
-                            let _ = s.fill_element(r, val)?
-                            "cdp_fill"
+                            let ok_fill = s.fill_element(r, val)?
+                            ("cdp_fill", ok_fill)
                         } else {
                             s.type_text(val)?
-                            "cdp_type"
+                            ("cdp_type", true)
                         }
                     }
                     put_cdp_session(mut c, move s)
-                    if res is .Ok(m) { mode = m }
+                    match res {
+                        .Ok(tup) => {
+                            mode = tup.0
+                            field_ok = tup.1
+                            if !field_ok { field_err = "element_not_found" }
+                        },
+                        .Err(e) => {
+                            mode = "cdp_error"
+                            field_ok = false
+                            field_err = e.message
+                        },
+                    }
                 },
                 .None => {},
             }
         }
-        let _ = c.mock_backend.type_text(slot, target, val, json_str_opt(fj, "element_token"), mode)
-        filled = filled + 1
-        results.push("{\"ok\":true,\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"mode\":\"$mode\",\"redacted\":true,\"chars\":${val.len()}}")
+        if field_ok {
+            let _ = c.mock_backend.type_text(slot, target, val, json_str_opt(fj, "element_token"), mode)
+            filled = filled + 1
+            results.push("{\"ok\":true,\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"mode\":\"$mode\",\"redacted\":true,\"chars\":${val.len()}}")
+        } else {
+            errors = errors + 1
+            results.push("{\"ok\":false,\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"mode\":\"$mode\",\"error\":\"${psy_domain.escape_json_str(field_err)}\"}")
+        }
     }
     let obs_json = if observe {
         "{\"filled\":$filled,\"url\":\"${psy_domain.escape_json_str(c.last_dom_url)}\"}"
     } else {
         "null"
     }
-    emit_event(mut c, "fill_form_parallel", .None, "{\"filled\":$filled}")
-    "{\"ok\":true,\"filled\":$filled,\"results\":[${std.text.join(results, ",")}],\"observe\":$obs_json}"
+    emit_event(mut c, "fill_form_parallel", .None, "{\"filled\":$filled,\"errors\":$errors}")
+    "{\"ok\":${errors == 0},\"filled\":$filled,\"errors\":$errors,\"results\":[${std.text.join(results, ",")}],\"observe\":$obs_json}"
 }
 
 pub fn tool_cdp_context_manage(
@@ -785,20 +808,24 @@ pub fn tool_cdp_wait_download(
     let start_ns = psy_storage.monotonic_ns()
     let wait_ns = if timeout_s < 0.05 { 50_000_000u64 } else { (timeout_s * 1_000_000_000.0).to_u64() }
     let capped_wait = if wait_ns > 500_000_000u64 { 500_000_000u64 } else { wait_ns }
-    let entries = psy_storage.list_dir_safe(dir)
-    for i in 0..entries.len() {
-        let name = entries[i].name
-        let seen = for j in 0..before.len() {
-            if before[j] == name { break true }
-        } else {
-            false
+    while true {
+        let entries = psy_storage.list_dir_safe(dir)
+        for i in 0..entries.len() {
+            let name = entries[i].name
+            let seen = for j in 0..before.len() {
+                if before[j] == name { break true }
+            } else {
+                false
+            }
+            if !seen && !name.ends_with(".crdownload") && !name.ends_with(".part") {
+                let full = psy_storage.join_path(dir, name)
+                return "{\"ok\":true,\"downloaded\":true,\"file\":\"${psy_domain.escape_json_str(full)}\"}"
+            }
         }
-        if !seen && !name.ends_with(".crdownload") && !name.ends_with(".part") {
-            let full = psy_storage.join_path(dir, name)
-            return "{\"ok\":true,\"downloaded\":true,\"file\":\"${psy_domain.escape_json_str(full)}\"}"
-        }
+        let elapsed_now = psy_storage.monotonic_ns() - start_ns
+        if elapsed_now >= capped_wait { break }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
     }
-    let _ = capped_wait
     let elapsed_ms = (psy_storage.monotonic_ns() - start_ns) / 1_000_000
     "{\"ok\":true,\"downloaded\":false,\"download_dir\":\"${psy_domain.escape_json_str(dir)}\",\"elapsed_ms\":$elapsed_ms}"
 }
@@ -1038,7 +1065,16 @@ pub fn tool_cdp_state_checkpoint(
                 .None => {},
             }
         }
-        let sum = c.auth_profiles.save_profile(name, c.last_dom_url, 0, [], cookies_json, passphrase)?
+        let cookie_arr = if cookies_json.trim().starts_with("{") {
+            match json_field_raw(cookies_json, "cookies") {
+                .Some(carr) => carr,
+                .None => "[]",
+            }
+        } else {
+            cookies_json.clone()
+        }
+        let cookie_count = json_raw_array("{\"cookies\":$cookie_arr}", "cookies").len()
+        let sum = c.auth_profiles.save_profile(name, c.last_dom_url, cookie_count, [], cookies_json, passphrase)?
         return "{\"ok\":true,\"action\":\"save_profile\",\"profile\":${std.json.encode(sum)}}"
     }
     if act == "load_profile" {

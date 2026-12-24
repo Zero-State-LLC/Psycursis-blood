@@ -141,7 +141,7 @@ def test_http_transport(bin_path: str) -> None:
         auth = {"Authorization": f"Bearer {token}"}
 
         # Origin bypass defense
-        for bad_origin in ("http://localhost.evil.com", "http://127.0.0.1.evil.com", "https://evil.com"):
+        for bad_origin in ("http://localhost.evil.com", "http://127.0.0.1.evil.com", "http://localhost:8080/path", "https://evil.com"):
             code, _, _ = http_req(f"{base}/metrics", headers={**auth, "Origin": bad_origin})
             assert code == 403, f"Origin {bad_origin} returned {code}, expected 403"
 
@@ -169,6 +169,9 @@ def test_http_transport(bin_path: str) -> None:
         code, _, data = http_req(f"{base}/mcp", method="POST", headers={**auth, "Content-Type": "application/json", "Mcp-Session-Id": sid}, body=list_body)
         assert code == 200 and len(json.loads(data)["result"]["tools"]) == 75
 
+        code, _, _ = http_req(f"{base}/mcp", method="POST", headers={**auth, "Content-Type": "application/json", "Mcp-Session-Id": "forged-session-id"}, body=list_body)
+        assert code == 404, f"forged Mcp-Session-Id returned {code}, expected 404"
+
         code, _, _ = http_req(f"{base}/mcp", method="DELETE", headers={**auth, "Mcp-Session-Id": sid})
         assert code in (200, 204), f"DELETE /mcp got {code}"
         code, _, _ = http_req(f"{base}/events/recent", headers=auth)
@@ -195,6 +198,18 @@ def test_http_transport(bin_path: str) -> None:
             body=json.dumps({"tool": "policy_set", "arguments": {"block_destructive": False}}).encode(),
         )
         assert code == 403, f"POST /control/act bypassed --tool-profile core: got {code} {data}"
+        for route, body in (
+            ("/control/bubble", {"active": True, "x": 10, "y": 10}),
+            ("/control/command", {"utterance": "status"}),
+            ("/control/approve-esc", {"cursor_id": "c1", "decision": "approve"}),
+            ("/control/playbook", {"action": "list"}),
+        ):
+            code, _, data = http_req(
+                f"{base2}{route}", method="POST",
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                body=json.dumps(body).encode(),
+            )
+            assert code == 403, f"POST {route} bypassed --tool-profile core: got {code} {data}"
     finally:
         proc2.terminate()
         try:

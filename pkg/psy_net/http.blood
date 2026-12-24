@@ -683,6 +683,9 @@ pub fn check_origin_allowed(req: HttpRequest, allowed_origins: Vec<str>) -> bool
     if parsed_origin.scheme != "http" && parsed_origin.scheme != "https" {
         return false
     }
+    if (!parsed_origin.path.is_empty() && parsed_origin.path != "/") || !parsed_origin.query.is_empty() || origin.contains("\\") || origin.contains("#") {
+        return false
+    }
     let origin_host = psy_domain.ascii_lower(parsed_origin.host)
     if allowed_origins.is_empty() {
         // Default: allow loopback origins only (strict parsed host comparison).

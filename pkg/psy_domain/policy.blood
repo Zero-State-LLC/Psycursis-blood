@@ -54,7 +54,7 @@ fn url_authority_slice(url: str) -> str {
     let end = after_scheme.len()
     for i in 0..after_scheme.len() {
         let b = after_scheme.byte(i)
-        if b == 47 || b == 63 || b == 35 {
+        if b == 47 || b == 92 || b == 63 || b == 35 {
             end = i
             break
         }
@@ -125,11 +125,17 @@ pub fn is_local_host(host: str) -> bool {
 pub fn is_url_allowed(url: str, allowed_hosts: [str]) -> bool {
     let cleaned = trim_ctl_ws(url)
     let scheme = extract_url_scheme(cleaned)
-    if scheme == "javascript" || scheme == "file" {
+    if scheme == "javascript" || scheme == "file" || scheme == "data" || scheme == "vbscript" {
         return false
     }
     if cleaned == "about:blank" {
         return true
+    }
+    if cleaned.contains("://") {
+        let auth = url_authority_slice(cleaned)
+        if auth.contains("@") || auth.contains("\\") {
+            return false
+        }
     }
     if allowed_hosts.len() == 0 {
         return true

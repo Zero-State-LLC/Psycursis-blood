@@ -37,6 +37,10 @@ test "policy url allowlist and ssrf fleet guard" {
     let empty_hosts: [str] = []
     assert !is_url_allowed("file:///etc/passwd", empty_hosts)
     assert !is_url_allowed("javascript:alert(1)", empty_hosts)
+    assert !is_url_allowed("data:text/html,<script>1</script>", empty_hosts)
+    assert !is_url_allowed("vbscript:msgbox(1)", empty_hosts)
+    assert !is_url_allowed("https://evil.com\\@localhost/foo", single)
+    assert !is_url_allowed("https://evil.com@example.com/foo", single)
     assert !is_url_allowed("JavaScript:alert(1)", empty_hosts)
     assert is_url_allowed("about:blank", empty_hosts)
 

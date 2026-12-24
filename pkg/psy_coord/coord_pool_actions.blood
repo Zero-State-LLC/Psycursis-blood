@@ -506,7 +506,7 @@ pub fn tool_cursor_batch(
         }
         match r {
             .Ok(ok_json) => {
-                if act == "webmcp_call" && json_bool_opt(ok_json, "ok") == .Some(false) {
+                if json_bool_opt(ok_json, "ok") == .Some(false) {
                     errors = errors + 1
                 }
                 results.push(ok_json)

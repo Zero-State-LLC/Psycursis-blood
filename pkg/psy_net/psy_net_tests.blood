@@ -179,6 +179,8 @@ test "check_origin_allowed allows loopback by default and honors explicit allowl
     assert check_origin_allowed(evil_req, ["https://evil.com:443"])
     assert !check_origin_allowed(evil_req, ["https://evil.com:8443"])
     assert !check_origin_allowed(bypass_localhost_sub, ["http://localhost"])
+    let bypass_path = HttpRequest { method: "GET", target: "/", path: "/", query: "", headers: [HttpHeader { name: "Origin", value: "http://localhost:8080/path" }], body: [] }
+    assert !check_origin_allowed(bypass_path, [])
 }
 
 test "static file path-traversal guard rejects unsafe paths" {

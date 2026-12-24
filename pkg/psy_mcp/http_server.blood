@@ -81,6 +81,11 @@ priv fn handle_control_post(
         return psy_net.HttpResponse.ok_json("{\"ok\":true,\"paused\":false}")
     }
     if path == "/control/approve-esc" {
+        if find_tool_spec("swarm_resume") is .Some(spec) {
+            if !tool_in_profile(spec.profile, cfg.tool_profile) {
+                return psy_net.HttpResponse.error_json(403, "forbidden: tool 'swarm_resume' is not enabled in profile '${cfg.tool_profile.as_str()}'")
+            }
+        }
         let cid = psy_coord.json_str(body, "cursor_id", "c1")
         let dec = psy_coord.json_str(body, "decision", "approve")
         let res = try psy_coord.dispatch_tool(mut coord, "swarm_resume", "{\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"decision\":\"${psy_domain.escape_json_str(dec)}\"}")
@@ -90,6 +95,11 @@ priv fn handle_control_post(
         }
     }
     if path == "/control/bubble" {
+        if find_tool_spec("coop_set_human_bubble") is .Some(spec) {
+            if !tool_in_profile(spec.profile, cfg.tool_profile) {
+                return psy_net.HttpResponse.error_json(403, "forbidden: tool 'coop_set_human_bubble' is not enabled in profile '${cfg.tool_profile.as_str()}'")
+            }
+        }
         let res = try psy_coord.dispatch_tool(mut coord, "coop_set_human_bubble", body)
         return match res {
             .Ok(j) => psy_net.HttpResponse.ok_json(j),
@@ -97,6 +107,11 @@ priv fn handle_control_post(
         }
     }
     if path == "/control/command" || path == "/api/smart_act" {
+        if find_tool_spec("swarm_command") is .Some(spec) {
+            if !tool_in_profile(spec.profile, cfg.tool_profile) {
+                return psy_net.HttpResponse.error_json(403, "forbidden: tool 'swarm_command' is not enabled in profile '${cfg.tool_profile.as_str()}'")
+            }
+        }
         let utt = if path == "/api/smart_act" {
             psy_coord.json_str(body, "command", psy_coord.json_str(body, "utterance", ""))
         } else {
@@ -157,6 +172,11 @@ priv fn handle_control_post(
         return psy_net.HttpResponse.ok_json(encoded)
     }
     if path == "/control/playbook" {
+        if find_tool_spec("playbook_manage") is .Some(spec) {
+            if !tool_in_profile(spec.profile, cfg.tool_profile) {
+                return psy_net.HttpResponse.error_json(403, "forbidden: tool 'playbook_manage' is not enabled in profile '${cfg.tool_profile.as_str()}'")
+            }
+        }
         let res = try psy_coord.dispatch_tool(mut coord, "playbook_manage", body)
         return match res {
             .Ok(j) => psy_net.HttpResponse.ok_json(j),
@@ -301,6 +321,15 @@ priv fn handle_http_connection(
         }
         let body_str = psy_net.bytes_to_str_lossy(req.body.view_of())
         let method = psy_coord.json_str(body_str, "method", "")
+        if method != "initialize" {
+            if req.header("mcp-session-id") is .Some(req_sid) {
+                let s_trim = req_sid.trim()
+                if !s_trim.is_empty() && !sessions.contains(s_trim) {
+                    let _ = write_resp_quiet(fd, psy_net.HttpResponse.error_json(404, "unknown or closed Mcp-Session-Id"))
+                    return
+                }
+            }
+        }
         let minted_sid: Option<str> = if method == "initialize" {
             let sid = mint_session_id(mut sid_seq)
             let _ = sessions.insert(sid.clone())

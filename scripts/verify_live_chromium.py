@@ -22,7 +22,7 @@ WEBMCP_PAGE = """<!doctype html>
 <head><meta charset="utf-8"><title>Psycursis Blood E2E</title></head>
 <body>
   <h1>Psycursis Blood Live E2E</h1>
-  <form id="f1" toolname="reserve_cluster" tooldescription="Reserve cluster nodes">
+  <form id="f1" toolname="reserve_cluster" tooldescription="Reserve cluster nodes" onsubmit="event.preventDefault();document.getElementById('status').textContent='DeclSubmitted '+(document.getElementById('name').value||'');">
     <input id="name" name="name" placeholder="Name" aria-label="Name">
     <input id="email" name="email" placeholder="Email" aria-label="Email">
     <input id="role" name="role" placeholder="Role" aria-label="Role">
@@ -31,12 +31,14 @@ WEBMCP_PAGE = """<!doctype html>
     <button id="dangerBtn" type="button">Delete Everything</button>
   </form>
   <p id="status">Idle</p>
+  <p id="pdownLog">none</p>
   <div id="puck1" style="width:40px;height:40px;background:#ec4899;position:absolute;left:20px;top:300px">1</div>
   <div id="puck2" style="width:40px;height:40px;background:#06b6d4;position:absolute;left:120px;top:300px">2</div>
   <button id="raceBtn" type="button" onclick="window.__clicks=(window.__clicks||0)+1">Race</button>
+  <div id="__psycursis_overlay" style="position:fixed;top:0;right:0;width:64px;height:64px;background:rgb(255,0,0);pointer-events:none;z-index:999999"></div>
   <script>
     window.__pdown = [];
-    document.addEventListener('pointerdown', (e) => { window.__pdown.push(e.pointerId); });
+    document.addEventListener('pointerdown', (e) => { window.__pdown.push(e.pointerId); document.getElementById('pdownLog').textContent = window.__pdown.join(','); });
     if (navigator.modelContext && typeof navigator.modelContext.registerTool === 'function') {
       navigator.modelContext.registerTool({
         name: 'compute_checksum',
@@ -146,12 +148,16 @@ def main() -> None:
         assert "compute_checksum" in tool_names, f"missing imperative WebMCP tool: {wmcp}"
         rid += 1
 
-        # Execute imperative WebMCP tool via cursor_batch
+        # Execute BOTH imperative (compute_checksum) AND declarative (reserve_cluster) WebMCP tools
         batch = call_tool(proc, rid, "cursor_batch", {
-            "actions": [{"cursor_id": "c1", "action": "webmcp_call", "tool_name": "compute_checksum", "arguments": {"text": "hello"}}]
+            "actions": [
+                {"cursor_id": "c1", "action": "webmcp_call", "tool_name": "compute_checksum", "arguments": {"text": "hello"}},
+                {"cursor_id": "c2", "action": "webmcp_call", "tool_name": "reserve_cluster", "arguments": {"name": "Ada"}},
+            ]
         })
         assert not batch["isError"] and batch["payload"].get("ok") is True and batch["payload"].get("errors") == 0, batch
         assert batch["payload"]["results"][0].get("ok") is True, batch
+        assert batch["payload"]["results"][1].get("ok") is True, batch
         rid += 1
 
         # Verify failing webmcp_call reports ok:false & errors:1
@@ -159,6 +165,13 @@ def main() -> None:
             "actions": [{"cursor_id": "c1", "action": "webmcp_call", "tool_name": "does_not_exist", "arguments": {}}]
         })
         assert batch_bad["payload"].get("ok") is False and batch_bad["payload"].get("errors", 0) >= 1, batch_bad
+        rid += 1
+
+        # Fill missing selector must report ok:false & errors:1
+        fill_miss = call_tool(proc, rid, "fill_form_parallel", {
+            "fields": [{"selector": "#definitely_missing", "value": "nope"}],
+        })
+        assert fill_miss["payload"].get("ok") is False and fill_miss["payload"].get("errors") == 1, fill_miss
         rid += 1
 
         # Fill form + click with expect
@@ -186,7 +199,7 @@ def main() -> None:
         })
         assert not smart["isError"], smart; rid += 1
 
-        # True parallel multi-pointer drag
+        # True parallel multi-pointer drag with distinct pointerIds [101, 102]
         pdrag = call_tool(proc, rid, "cursor_parallel_drag", {
             "drags": [
                 {"cursor_id": "c1", "from_x": 40, "from_y": 320, "to_x": 140, "to_y": 360, "steps": 4},
@@ -195,15 +208,21 @@ def main() -> None:
         })
         assert not pdrag["isError"] and pdrag["payload"].get("execution_mode") == "cdp_pointer" and pdrag["payload"].get("warning") is None, pdrag
         rid += 1
+        snap_ids = call_tool(proc, rid, "cdp_extract", {"cursor_id": "c1", "mode": "text"}); rid += 1
+        assert not snap_ids["isError"]
+        assert "101,102" in snap_ids["raw"], f"expected distinct pointerIds 101,102: {snap_ids}"
 
-        # Screenshot hide_overlay=True (0 px leak) + annotated shot
-        bare_path = f"{tmp_dir}/bare.png"
-        clean_path = f"{tmp_dir}/clean.png"
+        # Screenshot hide_overlay=True (0 px leak) vs hide_overlay=False with REAL #__psycursis_overlay
+        shown_path = f"{tmp_dir}/shown.png"
+        hidden_path = f"{tmp_dir}/hidden.png"
+        hidden2_path = f"{tmp_dir}/hidden2.png"
         shot_path = f"{tmp_dir}/shot.png"
-        r1 = call_tool(proc, rid, "cdp_screenshot", {"cursor_id": "c1", "out_path": bare_path, "hide_overlay": True}); rid += 1
-        r2 = call_tool(proc, rid, "cdp_screenshot", {"cursor_id": "c1", "out_path": clean_path, "hide_overlay": True}); rid += 1
-        assert not r1["isError"] and not r2["isError"]
-        assert Path(bare_path).read_bytes() == Path(clean_path).read_bytes(), "hide_overlay screenshots differed!"
+        r_shown = call_tool(proc, rid, "cdp_screenshot", {"cursor_id": "c1", "out_path": shown_path, "hide_overlay": False}); rid += 1
+        r_hidden = call_tool(proc, rid, "cdp_screenshot", {"cursor_id": "c1", "out_path": hidden_path, "hide_overlay": True}); rid += 1
+        r_hidden2 = call_tool(proc, rid, "cdp_screenshot", {"cursor_id": "c1", "out_path": hidden2_path, "hide_overlay": True}); rid += 1
+        assert not r_shown["isError"] and not r_hidden["isError"] and not r_hidden2["isError"]
+        assert Path(shown_path).read_bytes() != Path(hidden_path).read_bytes(), "overlay was not hidden by hide_overlay=True!"
+        assert Path(hidden_path).read_bytes() == Path(hidden2_path).read_bytes(), "hide_overlay=True screenshots differed!"
         shot = call_tool(proc, rid, "cdp_screenshot", {"cursor_id": "c1", "out_path": shot_path, "annotate": True})
         assert not shot["isError"] and os.path.exists(shot_path) and os.path.getsize(shot_path) > 100
         rid += 1
@@ -218,8 +237,8 @@ def main() -> None:
         layout = call_tool(proc, rid, "cdp_layout_audit", {"cursor_id": "c1"})
         assert not layout["isError"] and layout["payload"]["layout"]["element_count"] >= 4, layout; rid += 1
 
-        fault = call_tool(proc, rid, "cdp_network_fault", {"action": "add", "pattern": "*missing*", "status": 503})
-        assert not fault["isError"], fault; rid += 1
+        fault = call_tool(proc, rid, "cdp_network_fault", {"action": "set", "rules": [{"url_pattern": "*missing*", "status": 503}]})
+        assert not fault["isError"] and len(fault["payload"].get("applied", [])) == 1, fault; rid += 1
         fault_clr = call_tool(proc, rid, "cdp_network_fault", {"action": "clear"})
         assert not fault_clr["isError"], fault_clr; rid += 1
 
