@@ -60,7 +60,7 @@ pub fn render_client_config(
 pub fn run_doctor(
     mut coord: psy_coord.Coordinator,
     tool_profile: psy_types.ToolProfile,
-) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
     let n_core = filter_tools(.Core).len()
     let n_browser = filter_tools(.Browser).len()
     let n_qa = filter_tools(.Qa).len()

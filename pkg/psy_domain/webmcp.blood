@@ -39,11 +39,17 @@ pub fn parse_webmcp_catalog(json_str: str) -> Vec<WebMcpTool> fails { psy_types.
                 std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed field in WebMCP tool")
             }
             let .Some(field) = nf else { break }
-            let key = field.key_str() catch { std.json.Bad { .. } => "" }
+            let key = field.key_str() catch {
+                std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed key in WebMCP tool")
+            }
             if key == "name" {
-                tool.name = field.value.as_str() catch { std.json.Bad { .. } => "" }
+                tool.name = field.value.as_str() catch {
+                    std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed name in WebMCP tool")
+                }
             } else if key == "description" {
-                tool.description = field.value.as_str() catch { std.json.Bad { .. } => "" }
+                tool.description = field.value.as_str() catch {
+                    std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed description in WebMCP tool")
+                }
             } else if key == "kind" {
                 tool.kind = field.value.as_str() catch { std.json.Bad { .. } => "imperative" }
             } else if key == "readOnly" || key == "readOnlyHint" {
@@ -91,13 +97,13 @@ pub fn is_webmcp_destructive(tool: WebMcpTool, args_json: str) -> bool {
             while true {
                 let next = cur.next_field() catch { std.json.Bad { .. } => break }
                 let .Some(field) = next else { break }
-                let fkey = field.key_str() catch { std.json.Bad { .. } => "" }
+                let fkey = field.key_str() catch { std.json.Bad { .. } => continue }
                 if is_destructive_text(fkey) {
                     return true
                 }
                 let fk = field.value.kind() catch { std.json.Bad { .. } => .Null }
                 if fk == .Str {
-                    let s = field.value.as_str() catch { std.json.Bad { .. } => "" }
+                    let s = field.value.as_str() catch { std.json.Bad { .. } => continue }
                     if is_destructive_text(s) {
                         return true
                     }

@@ -5,7 +5,7 @@ namespace psy_backends
 // ---------------------------------------------------------------------------
 
 priv fn fs_exists_quiet(path: str) -> bool needs { std.sys.Fs } {
-    std.sys.Fs.exists(path) catch { _ => false }
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
 }
 
 /// Search `PATH` for `exe` using `std.sys.Env` and `std.sys.Fs`.

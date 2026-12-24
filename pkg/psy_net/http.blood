@@ -842,7 +842,7 @@ pub fn serve_static_file(dir: str, rel_path: str) -> HttpResponse needs { std.sy
     let base = if dir.ends_with("/") { dir[0..(dir.len() - 1)].clone() } else { dir.clone() }
     let full = "$base/$clean_rel"
     let data = std.sys.Fs.read(full) catch {
-        err => return HttpResponse.not_found("static file not found")
+        std.sys.IoError { kind, .. } => return HttpResponse.not_found("static file not found: ${kind.message()}")
     }
     let resp = HttpResponse.new(200, mime_type_for_path(clean_rel), data)
     resp.headers.push(HttpHeader { name: "X-Content-Type-Options", value: "nosniff" })

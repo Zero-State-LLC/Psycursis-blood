@@ -149,10 +149,12 @@ def main() -> None:
 
         ax = call_tool(proc, rid, "cdp_snapshot", {"cursor_id": "c1", "format": "ax_compact", "interactive_only": True})
         assert not ax["isError"], ax
+        assert "@e1" in ax["payload"].get("ax_text", ""), f"expected @e1 in ax_compact: {ax}"
         rid += 1
 
         wmcp = call_tool(proc, rid, "cdp_snapshot", {"cursor_id": "c1", "format": "webmcp"})
         assert not wmcp["isError"], wmcp
+        assert len(wmcp["payload"].get("tools", [])) >= 1, f"expected >=1 WebMCP tool: {wmcp}"
         rid += 1
 
         fill = call_tool(proc, rid, "fill_form_parallel", {
@@ -165,6 +167,7 @@ def main() -> None:
             "observe": True,
         })
         assert not fill["isError"], fill
+        assert all(x.get("mode") == "cdp_fill" for x in fill["payload"].get("results", [])), f"expected cdp_fill: {fill}"
         rid += 1
 
         click = call_tool(proc, rid, "cursor_click", {
@@ -173,6 +176,7 @@ def main() -> None:
             "expect": {"text": "Saved Ada"},
         })
         assert not click["isError"], click
+        assert click["payload"].get("check", {}).get("ok") is True, f"expect failed: {click}"
         rid += 1
 
         shot_path = f"{tmp_dir}/shot.png"
@@ -183,14 +187,17 @@ def main() -> None:
 
         perf = call_tool(proc, rid, "cdp_perf_audit", {"cursor_id": "c1", "include_findings": True})
         assert not perf["isError"], perf
+        assert perf["payload"].get("perf", {}).get("navigation", {}).get("dom_nodes", 0) > 0, perf
         rid += 1
 
         a11y = call_tool(proc, rid, "cdp_a11y_audit", {"cursor_id": "c1"})
         assert not a11y["isError"], a11y
+        assert a11y["payload"].get("audit", {}).get("score", 0) > 0, a11y
         rid += 1
 
         layout = call_tool(proc, rid, "cdp_layout_audit", {"cursor_id": "c1"})
         assert not layout["isError"], layout
+        assert layout["payload"].get("layout", {}).get("element_count", 0) >= 4, layout
         rid += 1
 
         race = call_tool(proc, rid, "qa_race_test", {"scenario": "simultaneous_click", "targets": [{"selector": "#raceBtn"}], "iterations": 2})

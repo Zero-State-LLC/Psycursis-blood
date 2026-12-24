@@ -40,11 +40,11 @@ test "parse_url covers http, https, ws, wss, IPv4, IPv6, port, path, query, and 
     assert u4.port == 443
 
     // Invalid URLs must fail.
-    let bad1 = try { let _ = parse_url("")?; false } catch { _ => true }
-    let bad2 = try { let _ = parse_url("ftp://example.com/a")?; false } catch { _ => true }
-    let bad3 = try { let _ = parse_url("http://[::1/bad")?; false } catch { _ => true }
-    let bad4 = try { let _ = parse_url("http://127.0.0.1:99999/")?; false } catch { _ => true }
-    let bad5 = try { let _ = parse_url("http://evil.com/\r\nX-Injected: 1")?; false } catch { _ => true }
+    let bad1 = try { let _ = parse_url("")?; false } catch { psy_types.PsyError { .. } => true }
+    let bad2 = try { let _ = parse_url("ftp://example.com/a")?; false } catch { psy_types.PsyError { .. } => true }
+    let bad3 = try { let _ = parse_url("http://[::1/bad")?; false } catch { psy_types.PsyError { .. } => true }
+    let bad4 = try { let _ = parse_url("http://127.0.0.1:99999/")?; false } catch { psy_types.PsyError { .. } => true }
+    let bad5 = try { let _ = parse_url("http://evil.com/\r\nX-Injected: 1")?; false } catch { psy_types.PsyError { .. } => true }
     assert bad1 && bad2 && bad3 && bad4 && bad5
 }
 
@@ -89,7 +89,7 @@ test "parse_http_request handles GET, POST Content-Length, case-insensitive head
         let _ = parse_http_request(std.bytes.of_str("BADLINE\r\n\r\n").view_of())?
         false
     } catch {
-        _ => true,
+        psy_types.PsyError { .. } => true,
     }
     assert bad
 }
@@ -209,7 +209,7 @@ test "RFC 6455 frame encode/decode round-trip (short, 16-bit extended, masked/un
         let _ = decode_ws_frame_header(wire_big.view_of(), 100)?
         false
     } catch {
-        _ => true,
+        psy_types.PsyError { .. } => true,
     }
     assert too_big
 
@@ -219,14 +219,14 @@ test "RFC 6455 frame encode/decode round-trip (short, 16-bit extended, masked/un
         let _ = decode_ws_frame_header(bad_msb, 1024)?
         false
     } catch {
-        _ => true,
+        psy_types.PsyError { .. } => true,
     }
     assert msb_err
 }
 
 fn serve_one_health(listener: std.os.Fd) -> bool needs { std.sys.Net } {
-    let conn = std.sys.Net.accept(listener) catch { _ => return false }
-    let req_opt = read_http_request(conn, 16384) catch { _ => .None }
+    let conn = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => return false }
+    let req_opt = read_http_request(conn, 16384) catch { psy_types.PsyError { .. } => .None }
     let resp = match req_opt {
         .Some(r) => {
             if r.path == "/health" {
@@ -237,9 +237,14 @@ fn serve_one_health(listener: std.os.Fd) -> bool needs { std.sys.Net } {
         },
         .None => HttpResponse.bad_request("no request"),
     }
-    let _ = try { write_http_response(conn, resp)? } catch { _ => () }
+    let wrote = try {
+        write_http_response(conn, resp)?
+        true
+    } catch {
+        psy_types.PsyError { .. } => false,
+    }
     std.sys.Net.close_quiet(move conn)
-    true
+    wrote
 }
 
 test "live loopback TCP HTTP/1.1 health round-trip" {
@@ -264,7 +269,9 @@ test "live loopback TCP HTTP/1.1 health round-trip" {
             let srv = fork {
                 serve_one_health(listener)
             }
-            let got = http_get_text("http://127.0.0.1:$port/health", 3000) catch { _ => "" }
+            let got = http_get_text("http://127.0.0.1:$port/health", 3000) catch {
+                err => "ERROR: ${err.message}"
+            }
             body = got
             let _ = srv.join_ok()
         }
@@ -279,19 +286,19 @@ test "FleetMesh SSRF guard rejects unsafe URLs and accepts loopback" {
         let _ = mesh.register("bad1", "file:///etc/passwd", .None, 4, [], 1)?
         false
     } catch {
-        _ => true,
+        psy_types.PsyError { .. } => true,
     }
     let r_userinfo = try {
         let _ = mesh.register("bad2", "http://user:pass@127.0.0.1:8790", .None, 4, [], 1)?
         false
     } catch {
-        _ => true,
+        psy_types.PsyError { .. } => true,
     }
     let r_remote_http_tok = try {
         let _ = mesh.register("bad3", "http://example.com:8790", .Some("secret"), 4, [], 1)?
         false
     } catch {
-        _ => true,
+        psy_types.PsyError { .. } => true,
     }
     assert r_file && r_userinfo && r_remote_http_tok
 

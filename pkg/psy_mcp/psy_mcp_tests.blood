@@ -88,7 +88,7 @@ test "all 9 harness client configs render non-empty and reject unknown client" {
         let _ = render_client_config("unknown_client", "psycursis", "mock", "full", "stdio", "127.0.0.1", 8790, .None)?
         false
     } catch {
-        _ => true,
+        psy_types.PsyError { kind, .. } => kind == .InvalidInput,
     }
     assert bad
 }

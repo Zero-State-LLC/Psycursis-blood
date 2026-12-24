@@ -284,12 +284,12 @@ pub fn find_bytes(haystack: [u8], needle: [u8], from: u64) -> Option<u64> {
     }
     let limit = haystack.len() - nlen + 1
     for i in from..limit {
-        let ok = true
-        for j in 0..nlen {
+        let ok = for j in 0..nlen {
             if haystack[i + j] != needle[j] {
-                ok = false
-                break
+                break false
             }
+        } else {
+            true
         }
         if ok {
             return .Some(i)

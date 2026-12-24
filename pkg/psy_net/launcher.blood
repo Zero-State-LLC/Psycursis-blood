@@ -1,11 +1,15 @@
 namespace psy_net
 
 fn file_exists_quiet(path: str) -> bool needs { std.sys.Fs } {
-    std.sys.Fs.exists(path) catch { _ => false }
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
 }
 
-fn read_text_quiet(path: str) -> str needs { std.sys.Fs } {
-    std.sys.Fs.read_text(path) catch { _ => "" }
+fn read_text_quiet(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text)
 }
 
 /// Search `PATH` and well-known system/Playwright locations for a runnable browser binary.
@@ -119,7 +123,7 @@ pub fn auto_connect_cdp_url() -> Option<str> needs { std.sys.Net, std.sys.Dns } 
             let body = http_get_json("$url/json/version", .None, 350)?
             body.contains("webSocketDebuggerUrl") || body.contains("Browser")
         } catch {
-            _ => false,
+            psy_types.PsyError { .. } => false,
         }
         if ok {
             return .Some(url)
@@ -131,13 +135,19 @@ pub fn auto_connect_cdp_url() -> Option<str> needs { std.sys.Net, std.sys.Dns } 
 /// Detect WSL2 networking mode (mirrored vs NAT) from `/proc/version` and `/etc/resolv.conf`
 /// and probe candidate hosts for reachable CDP endpoints. Returns JSON report.
 pub fn detect_wsl2_bridge() -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns } {
-    let proc_ver = psy_domain.ascii_lower(read_text_quiet("/proc/version"))
+    let proc_ver = match read_text_quiet("/proc/version") {
+        .Some(t) => psy_domain.ascii_lower(t),
+        .None => "",
+    }
     let is_wsl = proc_ver.contains("microsoft") || proc_ver.contains("wsl2")
     let mode = "non_wsl"
     let candidates: Vec<str> = ["127.0.0.1"]
 
     if is_wsl {
-        let resolv = read_text_quiet("/etc/resolv.conf")
+        let resolv = match read_text_quiet("/etc/resolv.conf") {
+            .Some(t) => t,
+            .None => "",
+        }
         let nameservers: Vec<str> = []
         let lines = resolv.lines()
         for i in 0..lines.len() {
@@ -149,12 +159,12 @@ pub fn detect_wsl2_bridge() -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns 
                 }
             }
         }
-        let mirrored = false
-        for i in 0..nameservers.len() {
+        let mirrored = for i in 0..nameservers.len() {
             if nameservers[i] == "10.255.255.254" {
-                mirrored = true
-                break
+                break true
             }
+        } else {
+            false
         }
         if mirrored {
             mode = "mirrored"
@@ -178,7 +188,7 @@ pub fn detect_wsl2_bridge() -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns 
                 let body = http_get_json("$ep/json/version", .None, 250)?
                 body.contains("webSocketDebuggerUrl") || body.contains("Browser")
             } catch {
-                _ => false,
+                psy_types.PsyError { .. } => false,
             }
             if ok {
                 reachable.push("\"${psy_domain.escape_json_str(ep)}\"")
@@ -241,6 +251,6 @@ pub fn launch_browser_cdp(
         reset_sigpipe: true,
         detached: false,
     }
-    let child = std.sys.spawn_io(cmd, opts) catch { _ => return .None }
+    let child = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { .. } => return .None }
     .Some((child, "http://127.0.0.1:$port"))
 }

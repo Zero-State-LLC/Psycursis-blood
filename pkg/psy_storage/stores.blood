@@ -521,18 +521,18 @@ priv fn normalize_origin(origin: str) -> str {
     if t.len() == 0u64 {
         return "default"
     }
-    let out: str = ""
+    let buf = std.bytes.Bytes.with_capacity(t.len())
     let i: u64 = 0u64
     while i < t.len() {
         let b = std.text.byte(t, i)
         if b >= 65u8 && b <= 90u8 {
-            std.text.push_byte(mut out, b + 32u8)
+            buf.push_byte(b + 32u8)
         } else {
-            std.text.push_byte(mut out, b)
+            buf.push_byte(b)
         }
         i = i + 1u64
     }
-    out
+    std.text.from_utf8_lossy(buf.view_of())
 }
 
 /// Look up a cached selector entry by `(origin, action_key)`.

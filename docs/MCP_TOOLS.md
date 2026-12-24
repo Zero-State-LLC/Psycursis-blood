@@ -1,0 +1,53 @@
+# MCP Tools, Resources & Prompts (v9.0.0)
+
+Exact surface parity with Psycursis v8.6.0, generated from the single-source registry `pkg/psy_mcp/catalog.blood`:
+
+- **75 annotated tools** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
+- **4 profiles:** `core` (**15**), `browser` (**35**), `qa` (**47**), `full` (**75**)
+- **14 live resources** (`psycursis://*`)
+- **5 workflow prompts**
+- **Protocol versions:** `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`
+
+## Profile Counts
+
+| Profile | Count | Scope |
+|---|---:|---|
+| `core` | **15** | Pool lifecycle, moves/clicks/drags/scrolls/typing, batch, parallel drag, leases, trajectory plan, window state |
+| `browser` | **35** | `core` + multi-tab/window CDP, snapshot (`default`/`ax_compact`/`webmcp`), navigate, extract, screenshot, forms, contexts, vault, uploads/downloads, mocks, self-healing |
+| `qa` | **47** | `browser` + race/chaos QA, WCAG A11y, layout overlap, `cdp_perf_audit`, fault proxy, checkpoints, auth profiles, traces, SSIM matrix |
+| `full` | **75** | Default. Adds wormholes, FleetMesh, local fleets, Jev loops, DAG planner, memory, Boids/vision, watchers, playbooks, whiteboard, native overlay |
+
+## 14 MCP Resources
+
+| URI | MIME Type |
+|---|---|
+| `psycursis://status` | `application/json` |
+| `psycursis://capabilities` | `application/json` |
+| `psycursis://tuning` | `application/json` |
+| `psycursis://trace/latest` | `application/json` |
+| `psycursis://blackboard` | `application/json` |
+| `psycursis://reflexes` | `application/json` |
+| `psycursis://mesh` | `application/json` |
+| `psycursis://sketch` | `application/json` |
+| `psycursis://playbooks` | `application/json` |
+| `psycursis://heatmap` | `application/json` |
+| `psycursis://native` | `application/json` |
+| `psycursis://memory` | `application/json` |
+| `psycursis://dag` | `application/json` |
+| `psycursis://watchers` | `application/json` |
+
+## 5 Workflow Prompts
+
+- `psycursis_quickstart` (`goal?`)
+- `parallel_form_fill` (`url`, `fields_hint?`)
+- `chaos_qa_audit` (`url`)
+- `dag_orchestration` (`objective`)
+- `vision_intercept` (`target_hint?`)
+
+## Tool Dispatch Groups
+
+- **Pool & Actions (`pkg/psy_coord/coord_pool_actions.blood`, 15 tools):** `pool_init`, `pool_status`, `pool_capabilities`, `pool_close`, `cursor_move`, `cursor_click`, `cursor_drag`, `cursor_scroll`, `cursor_type`, `cursor_batch`, `cursor_parallel_drag`, `window_state`, `cursor_lease`, `cursor_release`, `cursor_trajectory_plan`.
+- **Browser / CDP (`pkg/psy_coord/coord_cdp.blood`, 26 tools):** `cdp_list_tabs`, `cdp_new_tab`, `cdp_close_tab`, `cdp_attach_tabs`, `cdp_navigate`, `cdp_snapshot`, `cdp_press_key`, `cdp_select_option`, `cdp_wait_for`, `cdp_extract`, `cdp_screenshot`, `fill_form_parallel`, `cdp_context_manage`, `cdp_session_vault`, `cdp_upload_files`, `cdp_wait_download`, `cdp_network_capture`, `cdp_network_mock`, `cdp_network_fault`, `cdp_locate_healed`, `cdp_state_checkpoint`, `cdp_hotfix_preview`, `cdp_a11y_audit`, `cdp_layout_audit`, `cdp_perf_audit`, `cdp_windows`.
+- **Swarm, QA, Vision, Fleet & Native (`pkg/psy_coord/coord_swarm.blood`, 34 tools):** `host_bridge_status`, `swarm_step`, `swarm_run`, `tuning_set`, `course_benchmark`, `policy_set`, `swarm_resume`, `trace_control`, `swarm_fork`, `swarm_relay`, `qa_race_test`, `qa_chaos_swarm`, `coop_set_human_bubble`, `reflex_manage`, `swarm_command`, `portal_teleport`, `ghost_compare`, `mesh_dispatch`, `fleet_manage`, `blackboard_sketch`, `swarm_matrix`, `playbook_manage`, `mission_control_status`, `native_engine_status`, `swarm_physics_plan`, `vision_diff_hotspots`, `vision_locate_template`, `vision_predict_intercept`, `vision_ssim_diff`, `vision_watch`, `swarm_plan_dag`, `memory_manage`, `overlay_render_frame`, `trace_compile_playbook`.
+
+Exact parameter schemas for all 75 tools live in `pkg/psy_mcp/catalog.blood` and are emitted directly by `tools/list`.

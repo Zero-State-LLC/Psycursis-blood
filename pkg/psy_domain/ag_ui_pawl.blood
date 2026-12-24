@@ -61,11 +61,11 @@ pub fn parse_ag_ui_sse_frame(frame: str) -> Option<AgUiEvent> {
     while true {
         let next = cur.next_field() catch { std.json.Bad { .. } => break }
         let .Some(field) = next else { break }
-        let k = field.key_str() catch { std.json.Bad { .. } => "" }
+        let k = field.key_str() catch { std.json.Bad { .. } => return .None }
         if k == "type" {
-            ev_type = field.value.as_str() catch { std.json.Bad { .. } => "" }
+            ev_type = field.value.as_str() catch { std.json.Bad { .. } => return .None }
         } else if k == "name" {
-            ev_name = field.value.as_str() catch { std.json.Bad { .. } => "" }
+            ev_name = field.value.as_str() catch { std.json.Bad { .. } => continue }
         } else if k == "timestamp" {
             ts_ms = field.value.as_i64() catch { std.json.Bad { .. } => 0 }
         }
@@ -169,13 +169,17 @@ pub fn normalize_pawl_report(
             std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed field in pawl report")
         }
         let .Some(field) = next else { break }
-        let k = field.key_str() catch { std.json.Bad { .. } => "" }
+        let k = field.key_str() catch {
+            std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed key in pawl report")
+        }
         if k == "schema_version" {
             schema_ver = field.value.as_u64() catch { std.json.Bad { .. } => PAWL_SCHEMA_VERSION }
         } else if k == "kind" {
             kind = ascii_lower(field.value.as_str() catch { std.json.Bad { .. } => "check" })
         } else if k == "status" {
-            raw_status = ascii_lower(field.value.as_str() catch { std.json.Bad { .. } => "" })
+            raw_status = ascii_lower(field.value.as_str() catch {
+                std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed status in pawl report")
+            })
         } else if k == "exit_code" {
             has_exit = true
             exit_code = field.value.as_i64() catch { std.json.Bad { .. } => 1 }
@@ -199,13 +203,19 @@ pub fn normalize_pawl_report(
                     while true {
                         let rf = item.next_field() catch { std.json.Bad { .. } => break }
                         let .Some(rfield) = rf else { break }
-                        let rkey = rfield.key_str() catch { std.json.Bad { .. } => "" }
+                        let rkey = rfield.key_str() catch {
+                            std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed key in pawl rule")
+                        }
                         if rkey == "rule" || rkey == "code" {
-                            r_code = rfield.value.as_str() catch { std.json.Bad { .. } => "" }
+                            r_code = rfield.value.as_str() catch {
+                                std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed rule code in pawl report")
+                            }
                         } else if rkey == "severity" {
                             r_sev = ascii_lower(rfield.value.as_str() catch { std.json.Bad { .. } => r_sev })
                         } else if rkey == "message" || rkey == "detail" {
-                            r_msg = redact_sensitive_text(rfield.value.as_str() catch { std.json.Bad { .. } => "" })
+                            r_msg = redact_sensitive_text(rfield.value.as_str() catch {
+                                std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed rule message in pawl report")
+                            })
                         }
                     }
                     if !r_code.is_empty() {

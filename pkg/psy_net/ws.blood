@@ -391,20 +391,25 @@ pub fn WsClient.recv_text(
     ""
 }
 
+fn send_close_frame_best_effort(fd: std.os.Fd, mask: [u8; 4]) -> bool needs { std.sys.Net } {
+    let frame = encode_ws_frame(WS_OP_CLOSE, [], mask, true, true)
+    try {
+        send_all_bytes(fd, frame.view_of())?
+        true
+    } catch {
+        psy_types.PsyError { .. } => false,
+    }
+}
+
 /// Send a Close frame (best-effort) and close the underlying TCP socket.
 pub fn WsClient.close(move ws: WsClient) needs { std.sys.Net, std.sys.Random } {
     let mask_res: Option<[u8; 4]> = try {
         .Some(random_mask_key()?)
     } catch {
-        _ => .None,
+        psy_types.PsyError { .. } => .None,
     }
     if mask_res is .Some(mask) {
-        let frame = encode_ws_frame(WS_OP_CLOSE, [], mask, true, true)
-        let _ = try {
-            send_all_bytes(ws.fd, frame.view_of())?
-        } catch {
-            _ => (),
-        }
+        let _sent = send_close_frame_best_effort(ws.fd, mask)
     }
     let WsClient { fd, .. } = move ws
     std.sys.Net.close_quiet(move fd)

@@ -120,7 +120,7 @@ pub fn escape_html(s: str) -> str {
             out.push_byte(b)
         }
     }
-    out.to_str() catch { std.Malformed { .. } => "" }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// Escape a string for embedding inside JSON double quotes (without outer quotes).
@@ -151,7 +151,7 @@ pub fn escape_json_str(s: str) -> str {
             out.push_byte(b)
         }
     }
-    out.to_str() catch { std.Malformed { .. } => "" }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// Return true if `word_lower` occurs in `haystack_lower` bounded by non-alnum chars.
@@ -220,7 +220,7 @@ pub fn tokenize_ascii(s: str) -> Vec<str> {
         if is_ascii_alnum(b) {
             buf.push_byte(b)
         } else if !buf.is_empty() {
-            let tok = buf.to_str() catch { std.Malformed { .. } => "" }
+            let tok = std.text.from_utf8_lossy(buf.view_of())
             if !tok.is_empty() {
                 tokens.push(tok)
             }
@@ -228,7 +228,7 @@ pub fn tokenize_ascii(s: str) -> Vec<str> {
         }
     }
     if !buf.is_empty() {
-        let tok = buf.to_str() catch { std.Malformed { .. } => "" }
+        let tok = std.text.from_utf8_lossy(buf.view_of())
         if !tok.is_empty() {
             tokens.push(tok)
         }

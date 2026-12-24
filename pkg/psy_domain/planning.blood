@@ -787,7 +787,9 @@ pub fn extract_with_schema_json(
         }
         raw_kinds.insert(key.clone(), fkind)
         if fkind == .Str {
-            let s = field.value.as_str() catch { std.json.Bad { .. } => "" }
+            let s = field.value.as_str() catch {
+                std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed string value for '$key'")
+            }
             raw_vals.insert(key, s)
         } else if fkind == .Bool {
             let b = field.value.as_bool() catch { std.json.Bad { .. } => false }

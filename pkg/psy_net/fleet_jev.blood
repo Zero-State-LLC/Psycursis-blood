@@ -182,7 +182,7 @@ pub fn FleetMesh.health_check(
             let _ = http_get_json(url, m.nodes[i].token, timeout_ms)?
             true
         } catch {
-            _ => false,
+            psy_types.PsyError { .. } => false,
         }
         let elapsed_ns = std.sys.Clock.now() - start
         m.nodes[i].healthy = ok

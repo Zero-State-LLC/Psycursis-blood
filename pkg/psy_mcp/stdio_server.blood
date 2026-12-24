@@ -17,7 +17,7 @@ priv fn process_stdio_line(
     mut coord: psy_coord.Coordinator,
     cfg: McpServerConfig,
     line: str,
-) -> bool needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
+) -> bool needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
     let trimmed = line.trim()
     if trimmed.is_empty() {
         return true

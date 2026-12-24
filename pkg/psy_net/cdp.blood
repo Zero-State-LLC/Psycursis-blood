@@ -32,17 +32,17 @@ fn parse_cdp_target_obj(mut cur: std.json.Cursor) -> Option<CdpTarget> {
     while true {
         let nf = cur.next_field() catch { std.json.Bad { .. } => break }
         let .Some(field) = nf else { break }
-        let k = field.key_str() catch { std.json.Bad { .. } => "" }
+        let k = field.key_str() catch { std.json.Bad { .. } => continue }
         if k == "id" {
-            id = field.value.as_str() catch { std.json.Bad { .. } => "" }
+            id = field.value.as_str() catch { std.json.Bad { .. } => continue }
         } else if k == "title" {
-            title = field.value.as_str() catch { std.json.Bad { .. } => "" }
+            title = field.value.as_str() catch { std.json.Bad { .. } => continue }
         } else if k == "type" {
             target_type = field.value.as_str() catch { std.json.Bad { .. } => "page" }
         } else if k == "url" {
-            url = field.value.as_str() catch { std.json.Bad { .. } => "" }
+            url = field.value.as_str() catch { std.json.Bad { .. } => continue }
         } else if k == "webSocketDebuggerUrl" {
-            ws_url = field.value.as_str() catch { std.json.Bad { .. } => "" }
+            ws_url = field.value.as_str() catch { std.json.Bad { .. } => continue }
         }
     }
     if id.is_empty() && ws_url.is_empty() {
@@ -57,7 +57,7 @@ pub fn list_cdp_targets(
 ) -> Vec<CdpTarget> needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
     let base = trim_trailing_slash(cdp_url)
     let body = http_get_json("$base/json/list", .None, 5000) catch {
-        _ => http_get_json("$base/json", .None, 5000)?
+        psy_types.PsyError { .. } => http_get_json("$base/json", .None, 5000)?
     }
     let bytes = std.bytes.of_str(body)
     let cur = std.json.Cursor.new(bytes.view_of())
@@ -98,7 +98,7 @@ pub fn new_cdp_tab(
     let encoded = url_encode(target_url)
     let endpoint = "$base/json/new?$encoded"
     let resp = http_request("PUT", endpoint, [], [], 5000) catch {
-        _ => http_request("GET", endpoint, [], [], 5000)?
+        psy_types.PsyError { .. } => http_request("GET", endpoint, [], [], 5000)?
     }
     if resp.status == 405 {
         resp = http_request("GET", endpoint, [], [], 5000)?
@@ -161,6 +161,13 @@ pub fn CdpSession.connect(
     }
 }
 
+/// Record a non-fatal CDP error message in the bounded `console_errors` ring.
+fn record_cdp_error(mut s: CdpSession, context: str, err: psy_types.PsyError) {
+    if s.console_errors.len() < 200 {
+        s.console_errors.push("$context: ${err.message}")
+    }
+}
+
 /// Record asynchronous CDP events arriving while awaiting a command response.
 fn record_cdp_event(mut s: CdpSession, method: str, params_raw: str) {
     if method == "Runtime.consoleAPICalled" {
@@ -185,7 +192,7 @@ fn record_cdp_event(mut s: CdpSession, method: str, params_raw: str) {
         if resp_opt is .Some(rc) {
             let status = rc.u64_or("status", 200) catch { std.json.Bad { .. } => 200 }
             if status >= 400 && s.network_failures.len() < 200 {
-                let u = rc.str_or("url", "") catch { std.json.Bad { .. } => "" }
+                let u = rc.str_or("url", "<unknown-url>") catch { std.json.Bad { .. } => "<unknown-url>" }
                 s.network_failures.push("HTTP $status $u")
             }
         }
@@ -237,11 +244,11 @@ pub fn CdpSession.send_command(
         while true {
             let nf = cur.next_field() catch { std.json.Bad { .. } => break }
             let .Some(field) = nf else { break }
-            let k = field.key_str() catch { std.json.Bad { .. } => "" }
+            let k = field.key_str() catch { std.json.Bad { .. } => continue }
             if k == "id" {
                 id_opt = .Some(field.value.as_u64() catch { std.json.Bad { .. } => 0 })
             } else if k == "method" {
-                ev_method = field.value.as_str() catch { std.json.Bad { .. } => "" }
+                ev_method = field.value.as_str() catch { std.json.Bad { .. } => continue }
             } else if k == "params" {
                 let raw_b = field.value.raw() catch { std.json.Bad { .. } => std.bytes.of_str("{}").view_of() }
                 params_raw = bytes_to_str_lossy(raw_b)
@@ -249,8 +256,12 @@ pub fn CdpSession.send_command(
                 let raw_b = field.value.raw() catch { std.json.Bad { .. } => std.bytes.of_str("{}").view_of() }
                 result_raw = bytes_to_str_lossy(raw_b)
             } else if k == "error" {
-                let em = field.value.str_or("message", "") catch { std.json.Bad { .. } => "" }
-                if !em.is_empty() {
+                let msg_opt = field.value.opt_field("message") catch { std.json.Bad { .. } => .None }
+                let em = match msg_opt {
+                    .Some(mc) => mc.as_str() catch { std.json.Bad { .. } => "error" },
+                    .None => "error",
+                }
+                if em != "error" && !em.is_empty() {
                     err_msg = em
                 } else {
                     let raw_b = field.value.raw() catch { std.json.Bad { .. } => std.bytes.of_str("error").view_of() }
@@ -282,12 +293,12 @@ fn extract_eval_value_json(result_json: str) -> str {
     if val_opt is .Some(vc) {
         let vk = vc.kind() catch { std.json.Bad { .. } => .Null }
         if vk == .Str {
-            return vc.as_str() catch { std.json.Bad { .. } => "" }
+            return vc.as_str() catch { std.json.Bad { .. } => "null" }
         }
         let raw_b = vc.raw() catch { std.json.Bad { .. } => std.bytes.of_str("null").view_of() }
         return bytes_to_str_lossy(raw_b)
     }
-    let desc = ro.str_or("description", "") catch { std.json.Bad { .. } => "" }
+    let desc = ro.str_or("description", "null") catch { std.json.Bad { .. } => "null" }
     if !desc.is_empty() { desc } else { "null" }
 }
 
@@ -312,7 +323,12 @@ pub fn CdpSession.navigate(
     let esc = psy_domain.escape_json_str(url)
     let res = s.send_command("Page.navigate", "{\"url\":\"$esc\"}")?
     for _ in 0..25 {
-        let ready = s.evaluate_js("document.readyState", false) catch { _ => "" }
+        let ready = s.evaluate_js("document.readyState", false) catch {
+            err => {
+                record_cdp_error(mut s, "navigate readyState", err)
+                "loading"
+            }
+        }
         if ready == "complete" || ready == "interactive" {
             break
         }
@@ -340,10 +356,15 @@ pub fn CdpSession.snapshot_ax_compact(
     selector_filter: str,
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     // Opportunistically fetch AX tree so Chrome keeps it populated.
-    let _ = s.send_command("Accessibility.getFullAXTree", "{}") catch { _ => "{}" }
+    let _ = s.send_command("Accessibility.getFullAXTree", "{}") catch {
+        err => {
+            record_cdp_error(mut s, "Accessibility.getFullAXTree", err)
+            "{}"
+        }
+    }
     let dom_json = s.snapshot_dom(interactive_only, 120)?
-    let url = s.evaluate_js("location.href", false) catch { _ => "" }
-    let title = s.evaluate_js("document.title", false) catch { _ => "" }
+    let url = s.evaluate_js("location.href", false)?
+    let title = s.evaluate_js("document.title", false)?
     let elements: Vec<psy_domain.DomElement> = []
     let bytes = std.bytes.of_str(dom_json)
     let cur = std.json.Cursor.new(bytes.view_of())
@@ -352,16 +373,16 @@ pub fn CdpSession.snapshot_ax_compact(
         while true {
             let next = cur.next_elem() catch { std.json.Bad { .. } => break }
             let .Some(el) = next else { break }
-            let r_id = el.str_or("ref", "") catch { std.json.Bad { .. } => "" }
-            let tag = el.str_or("tag", "") catch { std.json.Bad { .. } => "" }
+            let r_id = el.str_or("ref", "unknown") catch { std.json.Bad { .. } => continue }
+            let tag = el.str_or("tag", "div") catch { std.json.Bad { .. } => continue }
             let role = el.str_or("role", tag) catch { std.json.Bad { .. } => tag }
-            let name = el.str_or("name", "") catch { std.json.Bad { .. } => "" }
-            let val = el.str_or("value", "") catch { std.json.Bad { .. } => "" }
+            let name = el.str_or("name", "") catch { std.json.Bad { .. } => continue }
+            let val = el.str_or("value", "") catch { std.json.Bad { .. } => continue }
             let x = el.f64_or("x", 0.0) catch { std.json.Bad { .. } => 0.0 }
             let y = el.f64_or("y", 0.0) catch { std.json.Bad { .. } => 0.0 }
             let w = el.f64_or("width", 0.0) catch { std.json.Bad { .. } => 0.0 }
             let h = el.f64_or("height", 0.0) catch { std.json.Bad { .. } => 0.0 }
-            let sel = el.str_or("selector", "") catch { std.json.Bad { .. } => "" }
+            let sel = el.str_or("selector", "[data-cua-ref=\"$r_id\"]") catch { std.json.Bad { .. } => "[data-cua-ref=\"$r_id\"]" }
             elements.push(psy_domain.DomElement {
                 ref_id: r_id,
                 role,
@@ -561,22 +582,39 @@ pub fn CdpSession.capture_screenshot_png(
     hide_overlay: bool,
 ) -> Vec<u8> needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     if hide_overlay {
-        let _ = s.evaluate_js("(() => { const o = document.getElementById('__psycursis_overlay'); if (o) o.style.visibility = 'hidden'; })()", false) catch { _ => "" }
+        let _ = s.evaluate_js("(() => { const o = document.getElementById('__psycursis_overlay'); if (o) o.style.visibility = 'hidden'; })()", false) catch {
+            err => {
+                record_cdp_error(mut s, "capture_screenshot hide_overlay", err)
+                "hidden_failed"
+            }
+        }
     }
     let res = s.send_command("Page.captureScreenshot", "{\"format\":\"png\"}") catch {
         err => {
             if hide_overlay {
-                let _ = s.evaluate_js("(() => { const o = document.getElementById('__psycursis_overlay'); if (o) o.style.visibility = ''; })()", false) catch { _ => "" }
+                let _ = s.evaluate_js("(() => { const o = document.getElementById('__psycursis_overlay'); if (o) o.style.visibility = ''; })()", false) catch {
+                    rerr => {
+                        record_cdp_error(mut s, "capture_screenshot restore_overlay", rerr)
+                        "restore_failed"
+                    }
+                }
             }
             fail err
         }
     }
     if hide_overlay {
-        let _ = s.evaluate_js("(() => { const o = document.getElementById('__psycursis_overlay'); if (o) o.style.visibility = ''; })()", false) catch { _ => "" }
+        let _ = s.evaluate_js("(() => { const o = document.getElementById('__psycursis_overlay'); if (o) o.style.visibility = ''; })()", false) catch {
+            rerr => {
+                record_cdp_error(mut s, "capture_screenshot restore_overlay", rerr)
+                "restore_failed"
+            }
+        }
     }
     let bytes = std.bytes.of_str(res)
     let cur = std.json.Cursor.new(bytes.view_of())
-    let b64 = cur.str_or("data", "") catch { std.json.Bad { .. } => "" }
+    let b64 = cur.str_or("data", "") catch {
+        std.json.Bad { .. } => fail psy_types.PsyError.malformed("CDP captureScreenshot response missing valid data string")
+    }
     if b64.is_empty() {
         fail psy_types.PsyError.protocol("CDP captureScreenshot returned empty data")
     }
@@ -590,10 +628,20 @@ pub fn CdpSession.perf_audit(
     mut s: CdpSession,
     include_findings: bool,
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let _ = s.send_command("Performance.enable", "{}") catch { _ => "{}" }
-    let metrics_json = s.send_command("Performance.getMetrics", "{}") catch { _ => "{\"metrics\":[]}" }
+    let _ = s.send_command("Performance.enable", "{}") catch {
+        err => {
+            record_cdp_error(mut s, "Performance.enable", err)
+            "{}"
+        }
+    }
+    let metrics_json = s.send_command("Performance.getMetrics", "{}") catch {
+        err => {
+            record_cdp_error(mut s, "Performance.getMetrics", err)
+            "{\"metrics\":[]}"
+        }
+    }
     let nav_js = "(() => { const nav = performance.getEntriesByType('navigation')[0]; const ttfb = nav ? Math.max(0, nav.responseStart - nav.requestStart) : 0; const dcl = nav ? Math.max(0, nav.domContentLoadedEventEnd) : 0; const load = nav ? Math.max(0, nav.loadEventEnd) : 0; const domNodes = document.querySelectorAll('*').length; const imgsNoSize = Array.from(document.querySelectorAll('img')).filter(i => !i.getAttribute('width') || !i.getAttribute('height')).length; const fixedCount = Array.from(document.querySelectorAll('*')).filter(el => { const cs = getComputedStyle(el); return cs.position === 'fixed' || cs.position === 'sticky'; }).length; return JSON.stringify({ ttfb_ms: ttfb, dcl_ms: dcl, load_ms: load, dom_nodes: domNodes, images_missing_dimensions: imgsNoSize, fixed_or_sticky_layers: fixedCount }); })()"
-    let nav_json = s.evaluate_js(nav_js, false) catch { _ => "{}" }
+    let nav_json = s.evaluate_js(nav_js, false)?
     if !include_findings {
         return "{\"navigation\":$nav_json,\"cdp_metrics\":$metrics_json}"
     }
@@ -623,7 +671,7 @@ pub fn CdpSession.layout_audit(
         while true {
             let next = cur.next_elem() catch { std.json.Bad { .. } => break }
             let .Some(el) = next else { break }
-            let r_id = el.str_or("ref", "") catch { std.json.Bad { .. } => "" }
+            let r_id = el.str_or("ref", "unknown") catch { std.json.Bad { .. } => continue }
             let cx = el.f64_or("x", 0.0) catch { std.json.Bad { .. } => 0.0 }
             let cy = el.f64_or("y", 0.0) catch { std.json.Bad { .. } => 0.0 }
             let w = el.f64_or("width", 0.0) catch { std.json.Bad { .. } => 0.0 }
@@ -653,9 +701,9 @@ pub fn CdpSession.layout_audit(
 pub fn CdpSession.get_page_state_for_expect(
     mut s: CdpSession,
 ) -> psy_domain.PageStateSnapshot needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let url = s.evaluate_js("location.href", false) catch { _ => "" }
-    let vis_text = s.evaluate_js("(document.body ? document.body.innerText : '').slice(0, 16000)", false) catch { _ => "" }
-    let active_val = s.evaluate_js("(document.activeElement && 'value' in document.activeElement) ? String(document.activeElement.value || '') : ''", false) catch { _ => "" }
+    let url = s.evaluate_js("location.href", false)?
+    let vis_text = s.evaluate_js("(document.body ? document.body.innerText : '').slice(0, 16000)", false)?
+    let active_val = s.evaluate_js("(document.activeElement && 'value' in document.activeElement) ? String(document.activeElement.value || '') : ''", false)?
     let control_values: Vec<str> = if active_val.is_empty() { [] } else { [active_val] }
     psy_domain.PageStateSnapshot {
         url,
@@ -671,7 +719,7 @@ pub fn CdpSession.inject_overlay(
     mut s: CdpSession,
     overlay_js: str,
 ) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let _ = s.evaluate_js(overlay_js, false) catch { _ => return false }
+    let _ = s.evaluate_js(overlay_js, false)?
     s.overlay_visible = true
     true
 }
@@ -704,7 +752,7 @@ pub fn CdpSession.clear_network_faults(
     mut s: CdpSession,
 ) needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     s.fault_patterns = []
-    let _ = s.send_command("Fetch.disable", "{}") catch { _ => "{}" }
+    let _ = s.send_command("Fetch.disable", "{}")?
 }
 
 /// Read cookies via `Network.getCookies`.
@@ -760,7 +808,9 @@ pub fn CdpSession.create_isolated_context(
     let res = s.send_command("Target.createBrowserContext", "{}")?
     let bytes = std.bytes.of_str(res)
     let cur = std.json.Cursor.new(bytes.view_of())
-    cur.str_or("browserContextId", "") catch { std.json.Bad { .. } => "" }
+    cur.str_or("browserContextId", "") catch {
+        std.json.Bad { .. } => fail psy_types.PsyError.malformed("CDP createBrowserContext returned invalid browserContextId")
+    }
 }
 
 /// Dispose an isolated browser context via `Target.disposeBrowserContext`.

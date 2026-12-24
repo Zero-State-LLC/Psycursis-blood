@@ -81,7 +81,7 @@ pub fn sanitize_slug(name: str) -> str fails { psy_types.PsyError } {
         if b < 32u8 || b == 127u8 {
             fail psy_types.PsyError.invalid("slug must not contain control characters")
         }
-        if !is_slug_byte(b) {
+        if b >= 128u8 || !is_slug_byte(b) {
             fail psy_types.PsyError.invalid("slug contains disallowed character")
         }
         if b == 46u8 {
@@ -155,8 +155,10 @@ pub fn atomic_write_bytes(path: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Ra
         true
     } catch {
         std.sys.IoError { kind, path: ep } => {
-            let _ = try std.sys.Fs.remove(tmp)
-            fail psy_types.PsyError.io("atomic write failed at '${ep}': ${kind}")
+            match try std.sys.Fs.remove(tmp) {
+                .Ok(_) => fail psy_types.PsyError.io("atomic write failed at '${ep}': ${kind}"),
+                .Err(rm_err) => fail psy_types.PsyError.io("atomic write failed at '${ep}': ${kind} (temp cleanup failed at '${rm_err.path}': ${rm_err.kind})"),
+            }
         }
     }
     let _ = wrote

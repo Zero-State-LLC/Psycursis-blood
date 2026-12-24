@@ -174,8 +174,9 @@ pub fn Coordinator.close(move c: Coordinator) needs { std.sys.Net, std.sys.Rando
 // ---------------------------------------------------------------------------
 
 pub fn raw_bytes_to_str(bytes: [u8]) -> str {
-    std.text.from_utf8_slice(bytes) catch {
-        std.Malformed { .. } => ""
+    match try std.text.from_utf8_slice(bytes) {
+        .Ok(s) => s,
+        .Err(_) => "",
     }
 }
 
@@ -446,7 +447,7 @@ pub fn ensure_cursor_slot(mut c: Coordinator, id_or_label: str) -> psy_types.Cur
     if c.cursors.is_empty() {
         let s = psy_types.CursorSlot.new(0, "psycursis", c.label_prefix)
         c.cursors.push(s.clone())
-        let _ = c.mock_backend.ensure_session(s.clone())
+        let _ = c.mock_backend.ensure_session(s)
         return s
     }
     c.cursors[0].clone()
@@ -476,7 +477,7 @@ pub fn emit_event(
     payload_json: str,
 ) needs { std.sys.Clock } {
     let now_ms = psy_storage.wall_timestamp_ms()
-    let _ = c.event_bus.publish(kind, now_ms, cursor_id.clone(), payload_json)
+    let _ = c.event_bus.publish(kind, now_ms, cursor_id, payload_json)
     if c.trace.recording {
         let cid = match cursor_id {
             .Some(id) => id,
@@ -569,7 +570,12 @@ pub fn ensure_cdp_connected(
         .Some(p) => p.clone(),
         .None => psy_net.CdpPool.new(url),
     }
-    let _ = pool.refresh_targets() catch { _ => return false }
+    let _ = pool.refresh_targets() catch {
+        psy_types.PsyError { message, .. } => {
+            emit_event(mut c, "cdp_connect_failed", .None, "{\"stage\":\"refresh_targets\",\"error\":\"${psy_domain.escape_json_str(message)}\"}")
+            return false
+        }
+    }
     let chosen_id = ""
     for i in 0..pool.targets.len() {
         let t = pool.targets[i]
@@ -586,8 +592,9 @@ pub fn ensure_cdp_connected(
         return false
     }
     let sess = pool.connect_target(chosen_id) catch {
-        _ => {
+        psy_types.PsyError { message, .. } => {
             c.cdp_pool = .Some(pool)
+            emit_event(mut c, "cdp_connect_failed", .None, "{\"stage\":\"connect_target\",\"target_id\":\"${psy_domain.escape_json_str(chosen_id)}\",\"error\":\"${psy_domain.escape_json_str(message)}\"}")
             return false
         }
     }
@@ -668,13 +675,28 @@ pub fn parse_dom_elements_from_json(raw_json: str) -> Vec<psy_domain.DomElement>
         let .Some(el) = next else { break }
         let ek = el.kind() catch { std.json.Bad { .. } => continue }
         if ek != .Object { continue }
-        let ref_id = el.str_or("ref", el.str_or("ref_id", "") catch { std.json.Bad { .. } => "" }) catch { std.json.Bad { .. } => "" }
-        let tag = el.str_or("tag", "") catch { std.json.Bad { .. } => "" }
-        let role = el.str_or("role", tag) catch { std.json.Bad { .. } => tag }
-        let label = el.str_or("name", el.str_or("label", "") catch { std.json.Bad { .. } => "" }) catch { std.json.Bad { .. } => "" }
-        let testid = el.str_or("testid", "") catch { std.json.Bad { .. } => "" }
-        let css_path = el.str_or("selector", el.str_or("css_path", "") catch { std.json.Bad { .. } => "" }) catch { std.json.Bad { .. } => "" }
-        let val = el.str_or("value", "") catch { std.json.Bad { .. } => "" }
+        let ref_id = match try el.str_or("ref", "") {
+            .Ok(v) => if v.is_empty() {
+                match try el.str_or("ref_id", "") { .Ok(v2) => v2, .Err(_) => "" }
+            } else { v },
+            .Err(_) => match try el.str_or("ref_id", "") { .Ok(v2) => v2, .Err(_) => "" },
+        }
+        let tag = match try el.str_or("tag", "") { .Ok(v) => v, .Err(_) => "" }
+        let role = match try el.str_or("role", tag) { .Ok(v) => v, .Err(_) => tag }
+        let label = match try el.str_or("name", "") {
+            .Ok(v) => if v.is_empty() {
+                match try el.str_or("label", "") { .Ok(v2) => v2, .Err(_) => "" }
+            } else { v },
+            .Err(_) => match try el.str_or("label", "") { .Ok(v2) => v2, .Err(_) => "" },
+        }
+        let testid = match try el.str_or("testid", "") { .Ok(v) => v, .Err(_) => "" }
+        let css_path = match try el.str_or("selector", "") {
+            .Ok(v) => if v.is_empty() {
+                match try el.str_or("css_path", "") { .Ok(v2) => v2, .Err(_) => "" }
+            } else { v },
+            .Err(_) => match try el.str_or("css_path", "") { .Ok(v2) => v2, .Err(_) => "" },
+        }
+        let val = match try el.str_or("value", "") { .Ok(v) => v, .Err(_) => "" }
         let x = el.f64_or("x", 0.0) catch { std.json.Bad { .. } => 0.0 }
         let y = el.f64_or("y", 0.0) catch { std.json.Bad { .. } => 0.0 }
         let w = el.f64_or("width", 0.0) catch { std.json.Bad { .. } => 0.0 }
@@ -735,7 +757,7 @@ pub fn load_png_bytes(
 
 pub fn capture_page_state_snapshot(
     mut c: Coordinator,
-) -> psy_domain.PageStateSnapshot needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } {
+) -> psy_domain.PageStateSnapshot needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
     if c.cdp_session.is_some() {
         let sess_opt = std.mem.replace(mut c.cdp_session, .None)
         match move sess_opt {
@@ -772,7 +794,7 @@ pub fn evaluate_optional_expect(
     mut c: Coordinator,
     args_json: str,
     before: psy_domain.PageStateSnapshot,
-) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> Option<str> needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let raw_opt = json_field_raw(args_json, "expect")
     let .Some(exp_raw) = raw_opt else { return .None }
     let spec = psy_domain.parse_expect_json(exp_raw)?
@@ -878,7 +900,7 @@ pub fn dispatch_tool(
     mut c: Coordinator,
     name: str,
     args_json: str,
-) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     c.tool_calls = c.tool_calls + 1
     let args = normalize_json_obj(args_json)
 
@@ -892,9 +914,9 @@ pub fn dispatch_tool(
     if name == "cursor_drag" { return tool_cursor_drag(mut c, args)? }
     if name == "cursor_scroll" { return tool_cursor_scroll(mut c, args)? }
     if name == "cursor_type" { return tool_cursor_type(mut c, args)? }
-    if name == "cursor_batch" { return tool_cursor_batch(mut c, args)? }
-    if name == "cursor_parallel_drag" { return tool_cursor_parallel_drag(mut c, args)? }
-    if name == "window_state" { return tool_window_state(mut c, args)? }
+    if name == "cursor_batch" { return tool_cursor_batch(mut c, args) }
+    if name == "cursor_parallel_drag" { return tool_cursor_parallel_drag(mut c, args) }
+    if name == "window_state" { return tool_window_state(mut c, args) }
     if name == "cursor_lease" { return tool_cursor_lease(mut c, args)? }
     if name == "cursor_release" { return tool_cursor_release(mut c, args) }
     if name == "cursor_trajectory_plan" { return tool_cursor_trajectory_plan(mut c, args)? }
@@ -908,14 +930,14 @@ pub fn dispatch_tool(
     if name == "cdp_snapshot" { return tool_cdp_snapshot(mut c, args)? }
     if name == "cdp_press_key" { return tool_cdp_press_key(mut c, args)? }
     if name == "cdp_select_option" { return tool_cdp_select_option(mut c, args)? }
-    if name == "cdp_wait_for" { return tool_cdp_wait_for(mut c, args)? }
+    if name == "cdp_wait_for" { return tool_cdp_wait_for(mut c, args) }
     if name == "cdp_extract" { return tool_cdp_extract(mut c, args)? }
     if name == "cdp_screenshot" { return tool_cdp_screenshot(mut c, args)? }
     if name == "fill_form_parallel" { return tool_fill_form_parallel(mut c, args)? }
     if name == "cdp_context_manage" { return tool_cdp_context_manage(mut c, args)? }
     if name == "cdp_session_vault" { return tool_cdp_session_vault(mut c, args)? }
     if name == "cdp_upload_files" { return tool_cdp_upload_files(mut c, args)? }
-    if name == "cdp_wait_download" { return tool_cdp_wait_download(mut c, args)? }
+    if name == "cdp_wait_download" { return tool_cdp_wait_download(mut c, args) }
     if name == "cdp_network_capture" { return tool_cdp_network_capture(mut c, args) }
     if name == "cdp_network_mock" { return tool_cdp_network_mock(mut c, args)? }
     if name == "cdp_network_fault" { return tool_cdp_network_fault(mut c, args)? }
@@ -929,35 +951,35 @@ pub fn dispatch_tool(
 
     // Swarm, QA, vision, fleet, memory & native tools (34 tools)
     if name == "host_bridge_status" { return tool_host_bridge_status(args) }
-    if name == "swarm_step" { return tool_swarm_step(mut c, args)? }
-    if name == "swarm_run" { return tool_swarm_run(mut c, args)? }
+    if name == "swarm_step" { return tool_swarm_step(mut c, args) }
+    if name == "swarm_run" { return tool_swarm_run(mut c, args) }
     if name == "tuning_set" { return tool_tuning_set(mut c, args)? }
     if name == "course_benchmark" { return tool_course_benchmark(mut c, args)? }
     if name == "policy_set" { return tool_policy_set(mut c, args) }
     if name == "swarm_resume" { return tool_swarm_resume(mut c, args)? }
     if name == "trace_control" { return tool_trace_control(mut c, args)? }
-    if name == "swarm_fork" { return tool_swarm_fork(mut c, args)? }
-    if name == "swarm_relay" { return tool_swarm_relay(mut c, args)? }
-    if name == "qa_race_test" { return tool_qa_race_test(mut c, args)? }
+    if name == "swarm_fork" { return tool_swarm_fork(mut c, args) }
+    if name == "swarm_relay" { return tool_swarm_relay(mut c, args) }
+    if name == "qa_race_test" { return tool_qa_race_test(mut c, args) }
     if name == "qa_chaos_swarm" { return tool_qa_chaos_swarm(mut c, args)? }
     if name == "coop_set_human_bubble" { return tool_coop_set_human_bubble(mut c, args) }
     if name == "reflex_manage" { return tool_reflex_manage(mut c, args)? }
     if name == "swarm_command" { return tool_swarm_command(mut c, args)? }
     if name == "portal_teleport" { return tool_portal_teleport(mut c, args)? }
-    if name == "ghost_compare" { return tool_ghost_compare(c, args)? }
+    if name == "ghost_compare" { return tool_ghost_compare(c, args) }
     if name == "mesh_dispatch" { return tool_mesh_dispatch(mut c, args)? }
     if name == "fleet_manage" { return tool_fleet_manage(mut c, args)? }
     if name == "blackboard_sketch" { return tool_blackboard_sketch(mut c, args) }
-    if name == "swarm_matrix" { return tool_swarm_matrix(mut c, args)? }
+    if name == "swarm_matrix" { return tool_swarm_matrix(mut c, args) }
     if name == "playbook_manage" { return tool_playbook_manage(mut c, args)? }
     if name == "mission_control_status" { return tool_mission_control_status(mut c) }
     if name == "native_engine_status" { return tool_native_engine_status(args) }
-    if name == "swarm_physics_plan" { return tool_swarm_physics_plan(mut c, args)? }
+    if name == "swarm_physics_plan" { return tool_swarm_physics_plan(mut c, args) }
     if name == "vision_diff_hotspots" { return tool_vision_diff_hotspots(mut c, args)? }
     if name == "vision_locate_template" { return tool_vision_locate_template(mut c, args)? }
     if name == "vision_predict_intercept" { return tool_vision_predict_intercept(mut c, args)? }
     if name == "vision_ssim_diff" { return tool_vision_ssim_diff(mut c, args)? }
-    if name == "vision_watch" { return tool_vision_watch(mut c, args)? }
+    if name == "vision_watch" { return tool_vision_watch(mut c, args) }
     if name == "swarm_plan_dag" { return tool_swarm_plan_dag(mut c, args)? }
     if name == "memory_manage" { return tool_memory_manage(mut c, args)? }
     if name == "overlay_render_frame" { return tool_overlay_render_frame(c, args) }

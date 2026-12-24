@@ -8,7 +8,7 @@ pub fn tool_host_bridge_status(args: str) -> str needs { std.sys.Fs, std.sys.Net
 pub fn tool_swarm_step(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Clock } {
     let goals = json_raw_array(args, "goals")
     let threshold = json_f64(args, "confidence_threshold", c.tuning.confidence_threshold)
     let allow_destr = json_bool(args, "allow_destructive", false)
@@ -62,12 +62,12 @@ pub fn tool_swarm_step(
 pub fn tool_swarm_run(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Clock } {
     let max_steps = json_u64(args, "max_steps", 6)
     let cap = if max_steps == 0 { 1 } else if max_steps > 50 { 50 } else { max_steps }
     let steps_out: Vec<str> = []
     for s in 0..cap {
-        let out = tool_swarm_step(mut c, args)?
+        let out = tool_swarm_step(mut c, args)
         steps_out.push(out)
         if c.paused {
             break
@@ -202,7 +202,7 @@ pub fn tool_trace_control(
 pub fn tool_swarm_fork(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Clock } {
     let branches = json_raw_array(args, "branches")
     let collapse = json_bool(args, "collapse_on_win", true)
     let results: Vec<str> = []
@@ -219,7 +219,7 @@ pub fn tool_swarm_fork(
 pub fn tool_swarm_relay(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Clock } {
     let stages = json_raw_array(args, "stages")
     let now_ms = psy_storage.wall_timestamp_ms()
     let out: Vec<str> = []
@@ -237,7 +237,7 @@ pub fn tool_swarm_relay(
 pub fn tool_qa_race_test(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Clock } {
     let scenario = json_str(args, "scenario", "simultaneous_click")
     let targets = json_raw_array(args, "targets")
     let iters = json_u64(args, "iterations", 1)
@@ -263,7 +263,7 @@ pub fn tool_qa_race_test(
 pub fn tool_qa_chaos_swarm(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let net_chaos = json_bool(args, "network_chaos", false)
     let layout_audit = json_bool(args, "layout_audit", true)
     let layout_json = if layout_audit { tool_cdp_layout_audit(mut c, args)? } else { "null" }
@@ -372,7 +372,7 @@ pub fn tool_portal_teleport(
     std.json.encode(pkt)
 }
 
-pub fn tool_ghost_compare(c: Coordinator, args: str) -> str fails { psy_types.PsyError } {
+pub fn tool_ghost_compare(c: Coordinator, args: str) -> str {
     let bname = json_str(args, "baseline_name", "")
     let tol_px = json_f64(args, "tolerance_px", 12.0)
     let tol_ms = json_f64(args, "tolerance_ms", 150.0)
@@ -514,7 +514,7 @@ pub fn tool_blackboard_sketch(mut c: Coordinator, args: str) -> str needs { std.
 pub fn tool_swarm_matrix(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Clock } {
     let raw_realities = json_raw_array(args, "realities")
     let results: Vec<psy_domain.RealityResult> = []
     for i in 0..raw_realities.len() {
@@ -606,7 +606,7 @@ pub fn tool_native_engine_status(args: str) -> str needs { std.sys.Clock } {
 pub fn tool_swarm_physics_plan(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+) -> str {
     let raw_targets = json_raw_array(args, "targets")
     let steps = json_u64(args, "steps", 4)
     let rep_r = json_f64(args, "repulsion_radius", 44.0)
@@ -719,7 +719,7 @@ pub fn tool_vision_ssim_diff(
 pub fn tool_vision_watch(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Fs, std.sys.Clock } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Fs, std.sys.Clock } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "status"))
     if act == "start" {
         let wid = json_str(args, "watcher_id", "w${c.watchers_list.len() + 1}")
@@ -779,7 +779,10 @@ pub fn tool_swarm_plan_dag(
             }
         }
     }
-    let _ = c.memory.record("dag", title, true, 0.0, .None, "waves=${plan.waves.len()}") catch { _ => psy_storage.MemoryEntry { domain: "dag", key: title } }
+    let mem_res = try c.memory.record("dag", title, true, 0.0, .None, "waves=${plan.waves.len()}")
+    if mem_res is .Err(e) {
+        emit_event(mut c, "swarm_plan_dag_memory_error", .None, "{\"title\":\"${psy_domain.escape_json_str(title)}\",\"error\":\"${psy_domain.escape_json_str(e.message)}\"}")
+    }
     emit_event(mut c, "swarm_plan_dag", .None, "{\"waves\":${plan.waves.len()},\"total_nodes\":${plan.total_nodes}}")
     encoded
 }

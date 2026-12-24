@@ -41,7 +41,7 @@ pub fn tool_cdp_new_tab(
         }
         if c.cdp_pool is .Some(pool) {
             let p_owned = pool.clone()
-            p_owned.assign_cursor(cid, tab.id.clone())
+            p_owned.assign_cursor(cid, tab.id)
             c.cdp_pool = .Some(p_owned)
         }
     }
@@ -113,7 +113,7 @@ pub fn tool_cdp_attach_tabs(
     if page_ids.len() > 0 {
         for i in 0..c.cursors.len() {
             let tid = page_ids[i % page_ids.len()].clone()
-            pool.assign_cursor(c.cursors[i].cursor_id, tid.clone())
+            pool.assign_cursor(c.cursors[i].cursor_id, tid)
             let next = c.cursors[i].clone()
             next.cdp_target_id = .Some(tid.clone())
             let _ = std.mem.replace(mut c.cursors[i], next)
@@ -192,23 +192,39 @@ pub fn tool_cdp_snapshot(
         match move sess_opt {
             .Some(s_val) => {
                 let s = move s_val
+                let snap_warnings: Vec<str> = []
                 let res = try {
                     let djson = s.snapshot_dom(interactive_only, max_els)?
-                    let u = s.evaluate_js("location.href", false) catch { _ => "" }
-                    let t = s.evaluate_js("document.title", false) catch { _ => "" }
+                    let u = match try s.evaluate_js("location.href", false) {
+                        .Ok(v) => v,
+                        .Err(e) => { snap_warnings.push("location.href: ${e.message}"); c.last_dom_url.clone() },
+                    }
+                    let t = match try s.evaluate_js("document.title", false) {
+                        .Ok(v) => v,
+                        .Err(e) => { snap_warnings.push("document.title: ${e.message}"); "" },
+                    }
                     let wm = if include_webmcp || fmt == "webmcp" {
-                        s.snapshot_webmcp() catch { _ => "[]" }
+                        match try s.snapshot_webmcp() {
+                            .Ok(v) => v,
+                            .Err(e) => { snap_warnings.push("webmcp: ${e.message}"); "[]" },
+                        }
                     } else {
                         "[]"
                     }
                     let ax = if fmt == "ax_compact" {
-                        s.snapshot_ax_compact(interactive_only, sel_filter) catch { _ => "" }
+                        match try s.snapshot_ax_compact(interactive_only, sel_filter) {
+                            .Ok(v) => v,
+                            .Err(e) => { snap_warnings.push("ax_compact: ${e.message}"); "" },
+                        }
                     } else {
                         ""
                     }
                     (djson, u, t, wm, ax)
                 }
                 put_cdp_session(mut c, move s)
+                for wi in 0..snap_warnings.len() {
+                    emit_event(mut c, "cdp_snapshot_warning", .None, "{\"warning\":\"${psy_domain.escape_json_str(snap_warnings[wi])}\"}")
+                }
                 match res {
                     .Ok(tup) => {
                         elements_json = tup.0.clone()
@@ -331,7 +347,7 @@ pub fn tool_cdp_select_option(
 pub fn tool_cdp_wait_for(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } {
     let sel = json_str(args, "selector", "")
     let text = json_str(args, "text", "")
     let timeout_ms = json_u64(args, "timeout_ms", 5000)
@@ -423,7 +439,10 @@ pub fn tool_cdp_extract(
             while true {
                 let nf = cur.next_field() catch { std.json.Bad { .. } => break }
                 let .Some(field) = nf else { break }
-                let fname = field.key_str() catch { std.json.Bad { .. } => "" }
+                let fname = match try field.key_str() {
+                    .Ok(k) => k,
+                    .Err(_) => continue,
+                }
                 let fk = field.value.kind() catch { std.json.Bad { .. } => .Null }
                 let ftype = if fk == .Str {
                     field.value.as_str() catch { std.json.Bad { .. } => "string" }
@@ -549,7 +568,7 @@ pub fn tool_cdp_screenshot(
 pub fn tool_fill_form_parallel(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let fields = json_raw_array(args, "fields")
     let observe = json_bool(args, "observe", false)
     let results: Vec<str> = []
@@ -570,7 +589,10 @@ pub fn tool_fill_form_parallel(
             .None => json_str(fj, "text", ""),
         }
         let do_click = json_bool(fj, "click", false)
-        let ref_opt = json_str_opt(fj, "ref")
+        let ref_opt: Option<str> = match json_str_opt(fj, "ref") {
+            .Some(r) => .Some(r),
+            .None => json_str_opt(fj, "selector"),
+        }
         let target = parse_target_override(c, fj)
         let mode = "mock"
         if c.cdp_session.is_some() {
@@ -598,7 +620,7 @@ pub fn tool_fill_form_parallel(
                 .None => {},
             }
         }
-        let _ = c.mock_backend.type_text(slot.clone(), target, val, json_str_opt(fj, "element_token"), mode)
+        let _ = c.mock_backend.type_text(slot, target, val, json_str_opt(fj, "element_token"), mode)
         filled = filled + 1
         results.push("{\"ok\":true,\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"mode\":\"$mode\",\"redacted\":true,\"chars\":${val.len()}}")
     }
@@ -632,7 +654,12 @@ pub fn tool_cdp_context_manage(
             }
         }
         if ctx_id.is_empty() {
-            let nonce = psy_storage.random_hex(4u64) catch { _ => "${c.contexts.len() + 1}" }
+            let nonce = psy_storage.random_hex(4u64) catch {
+                psy_types.PsyError { message, .. } => {
+                    emit_event(mut c, "cdp_context_nonce_fallback", .None, "{\"error\":\"${psy_domain.escape_json_str(message)}\"}")
+                    "${c.contexts.len() + 1}"
+                }
+            }
             ctx_id = "ctx_${nonce}"
         }
         c.contexts.insert(ctx_id.clone(), label.clone())
@@ -660,8 +687,11 @@ pub fn tool_cdp_context_manage(
             match move sess_opt {
                 .Some(s_val) => {
                 let s = move s_val
-                    let _ = try s.dispose_context(ctx_id)
+                    let dispose_res = try s.dispose_context(ctx_id)
                     put_cdp_session(mut c, move s)
+                    if dispose_res is .Err(e) {
+                        emit_event(mut c, "cdp_context_dispose_failed", .None, "{\"context_id\":\"${psy_domain.escape_json_str(ctx_id)}\",\"error\":\"${psy_domain.escape_json_str(e.message)}\"}")
+                    }
                 },
                 .None => {},
             }
@@ -682,7 +712,7 @@ pub fn tool_cdp_context_manage(
 pub fn tool_cdp_session_vault(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
     if act == "save" {
         let name = json_str(args, "name", "")
@@ -739,7 +769,7 @@ pub fn tool_cdp_upload_files(
         match move sess_opt {
             .Some(s_val) => {
                 let s = move s_val
-                let res = try s.set_file_input_files(selector, files.clone())
+                let res = try s.set_file_input_files(selector, files)
                 put_cdp_session(mut c, move s)
                 match res {
                     .Ok(_) => return "{\"ok\":true,\"mode\":\"cdp\",\"selector\":\"${psy_domain.escape_json_str(selector)}\",\"file_count\":${files.len()}}",
@@ -755,7 +785,7 @@ pub fn tool_cdp_upload_files(
 pub fn tool_cdp_wait_download(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Fs, std.sys.Clock } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Fs, std.sys.Clock } {
     let dir = json_str(args, "download_dir", c.state_dir)
     let timeout_s = json_f64(args, "timeout_s", 10.0)
     let before = json_str_array(args, "before_files")
@@ -765,9 +795,10 @@ pub fn tool_cdp_wait_download(
     let entries = psy_storage.list_dir_safe(dir)
     for i in 0..entries.len() {
         let name = entries[i].name
-        let seen = false
-        for j in 0..before.len() {
-            if before[j] == name { seen = true; break }
+        let seen = for j in 0..before.len() {
+            if before[j] == name { break true }
+        } else {
+            false
         }
         if !seen && !name.ends_with(".crdownload") && !name.ends_with(".part") {
             let full = psy_storage.join_path(dir, name)
@@ -834,8 +865,9 @@ pub fn tool_cdp_network_mock(
             match move sess_opt {
                 .Some(s_val) => {
                 let s = move s_val
-                    let _ = try s.set_network_fault(pat, status.to_u16(), 0)
+                    let res = try s.set_network_fault(pat, status.to_u16(), 0)
                     put_cdp_session(mut c, move s)
+                    match res { .Ok(_) => {}, .Err(e) => fail e }
                 },
                 .None => {},
             }
@@ -849,8 +881,9 @@ pub fn tool_cdp_network_mock(
             match move sess_opt {
                 .Some(s_val) => {
                 let s = move s_val
-                    let _ = try s.clear_network_faults()
+                    let res = try s.clear_network_faults()
                     put_cdp_session(mut c, move s)
+                    match res { .Ok(_) => {}, .Err(e) => fail e }
                 },
                 .None => {},
             }
@@ -879,8 +912,9 @@ pub fn tool_cdp_network_fault(
                 match move sess_opt {
                     .Some(s_val) => {
                 let s = move s_val
-                        let _ = try s.set_network_fault(pat, status, delay_ms)
+                        let res = try s.set_network_fault(pat, status, delay_ms)
                         put_cdp_session(mut c, move s)
+                        match res { .Ok(_) => {}, .Err(e) => fail e }
                     },
                     .None => {},
                 }
@@ -894,8 +928,9 @@ pub fn tool_cdp_network_fault(
             match move sess_opt {
                 .Some(s_val) => {
                 let s = move s_val
-                    let _ = try s.clear_network_faults()
+                    let res = try s.clear_network_faults()
                     put_cdp_session(mut c, move s)
+                    match res { .Ok(_) => {}, .Err(e) => fail e }
                 },
                 .None => {},
             }
@@ -918,7 +953,7 @@ pub fn tool_cdp_network_fault(
 pub fn tool_cdp_locate_healed(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let anchors_raw = match json_field_raw(args, "anchors") {
         .Some(a) => a,
         .None => "{}",
@@ -950,7 +985,7 @@ pub fn tool_cdp_locate_healed(
     } else {
         .None
     }
-    let res = psy_domain.heal_score(dom_els.view_of(), fp.clone(), mem_sel)
+    let res = psy_domain.heal_score(dom_els.view_of(), fp, mem_sel)
     if res.found && use_cache && !cache_key.is_empty() {
         let _ = c.action_cache.put(domain, cache_key, fp.css_path, fp.testid, fp.label, res.healed)?
     }
@@ -959,8 +994,9 @@ pub fn tool_cdp_locate_healed(
         match move sess_opt {
             .Some(s_val) => {
                 let s = move s_val
-                let _ = try s.click_selector_or_ref(res.ref_id)
+                let res = try s.click_selector_or_ref(res.ref_id)
                 put_cdp_session(mut c, move s)
+                match res { .Ok(_) => {}, .Err(e) => fail e }
             },
             .None => {},
         }
@@ -970,8 +1006,9 @@ pub fn tool_cdp_locate_healed(
         match move sess_opt {
             .Some(s_val) => {
                 let s = move s_val
-                let _ = try s.fill_element(res.ref_id, txt)
+                let res = try s.fill_element(res.ref_id, txt)
                 put_cdp_session(mut c, move s)
+                match res { .Ok(_) => {}, .Err(e) => fail e }
             },
             .None => {},
         }
@@ -982,7 +1019,7 @@ pub fn tool_cdp_locate_healed(
 pub fn tool_cdp_state_checkpoint(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
     let name = json_str(args, "name", "")
     let passphrase = json_str(args, "passphrase", "psycursis-default-pass")
@@ -1062,6 +1099,7 @@ pub fn tool_cdp_hotfix_preview(
         match move sess_opt {
             .Some(s_val) => {
                 let s = move s_val
+                let audit_err = ""
                 let res = try {
                     if revert {
                         let _ = s.evaluate_js("(() => { const el = document.getElementById(\"$esc_id\"); if (el) el.remove(); return true; })()", false)?
@@ -1070,12 +1108,21 @@ pub fn tool_cdp_hotfix_preview(
                         let _ = s.evaluate_js("(() => { let el = document.getElementById(\"$esc_id\"); if (!el) { el = document.createElement('style'); el.id = \"$esc_id\"; document.head.appendChild(el); } el.textContent = \"$esc_css\"; return true; })()", false)?
                     }
                     if verify {
-                        s.layout_audit() catch { _ => "null" }
+                        match try s.layout_audit() {
+                            .Ok(aj) => aj,
+                            .Err(e) => {
+                                audit_err = e.message
+                                "null"
+                            },
+                        }
                     } else {
                         "null"
                     }
                 }
                 put_cdp_session(mut c, move s)
+                if !audit_err.is_empty() {
+                    emit_event(mut c, "cdp_hotfix_audit_failed", .None, "{\"hotfix_id\":\"${psy_domain.escape_json_str(hid)}\",\"error\":\"${psy_domain.escape_json_str(audit_err)}\"}")
+                }
                 match res { .Ok(aj) => { audit_json = aj; mode = "cdp" }, .Err(e) => fail e }
             },
             .None => {},

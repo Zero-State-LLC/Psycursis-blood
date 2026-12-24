@@ -1,0 +1,758 @@
+namespace psycursis
+
+priv struct CliOpts {
+    pub show_version: bool = false,
+    pub doctor: bool = false,
+    pub check_capabilities: bool = false,
+    pub backend: str = "auto",
+    pub tool_profile: str = "full",
+    pub transport: str = "stdio",
+    pub host: str = "127.0.0.1",
+    pub port: u16 = 8790u16,
+    pub auth_token: Option<str> = .None,
+    pub allowed_origins: Vec<str> = [],
+    pub cdp_url: Option<str> = .None,
+    pub cdp_mode: str = "hybrid",
+    pub auto_connect: bool = false,
+    pub launch_browser: bool = false,
+    pub engine: str = "chromium",
+    pub visual_profile: str = "standard",
+    pub block_destructive: bool = false,
+    pub enable_multitouch: bool = false,
+    pub wsl_bridge: bool = false,
+    pub serve_decks: bool = false,
+    pub decks_dir: str = "assets/decks",
+    pub decks_port: u16 = 8789u16,
+    pub allow_insecure_remote: bool = false,
+    pub print_config: Option<str> = .None,
+    pub watch_ag_ui: Option<str> = .None,
+    pub ag_ui_token: Option<str> = .None,
+    pub watch_pawl: Option<str> = .None,
+    pub worker: bool = false,
+    pub browsers: u64 = 1u64,
+    pub fleet: Option<str> = .None,
+    pub join_url: Option<str> = .None,
+    pub dump_ppm: Option<str> = .None,
+    pub subcmd: str = "",
+    pub sub_args: Vec<str> = [],
+}
+
+priv fn stdout_println(line: str) needs { std.sys.Stdio } {
+    let payload = std.bytes.Bytes.with_capacity(line.len() + 1)
+    payload.push_str(line)
+    payload.push_byte(10u8)
+    std.sys.Stdio.write_out(payload.view_of()) catch {
+        err => {
+            std.sys.Stdio.eprintln("psycursis: stdout write failed: ${err.kind.message()}")
+        },
+    }
+}
+
+priv fn parse_u16_or(s: str, fallback: u16) -> u16 {
+    let v = std.text.parse_u64(s.trim()) catch {
+        std.Malformed { .. } => return fallback,
+        std.Overflow { .. } => return fallback,
+    }
+    if v == 0 || v > 65535 { fallback } else { v.to_u16() }
+}
+
+priv fn parse_csv(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = s.split(",")
+    for i in 0..parts.len() {
+        let p = parts[i].trim()
+        if !p.is_empty() {
+            out.push(p)
+        }
+    }
+    out
+}
+
+priv fn parse_args(args: Vec<str>) -> CliOpts {
+    let o = CliOpts {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        let next_val = if i + 1 < args.len() { args[i + 1] } else { "" }
+
+        if a == "--version" || a == "-V" {
+            o.show_version = true
+            i = i + 1
+            continue
+        }
+        if a == "--doctor" {
+            o.doctor = true
+            i = i + 1
+            continue
+        }
+        if a == "--check-capabilities" {
+            o.check_capabilities = true
+            i = i + 1
+            continue
+        }
+        if a == "--auto-connect" {
+            o.auto_connect = true
+            i = i + 1
+            continue
+        }
+        if a == "--launch-browser" {
+            o.launch_browser = true
+            i = i + 1
+            continue
+        }
+        if a == "--block-destructive" {
+            o.block_destructive = true
+            i = i + 1
+            continue
+        }
+        if a == "--enable-multitouch" {
+            o.enable_multitouch = true
+            i = i + 1
+            continue
+        }
+        if a == "--wsl-bridge" {
+            o.wsl_bridge = true
+            i = i + 1
+            continue
+        }
+        if a == "--serve-decks" {
+            o.serve_decks = true
+            i = i + 1
+            continue
+        }
+        if a == "--allow-insecure-remote" {
+            o.allow_insecure_remote = true
+            i = i + 1
+            continue
+        }
+        if a == "--worker" {
+            o.worker = true
+            i = i + 1
+            continue
+        }
+        if a == "--backend" && i + 1 < args.len() {
+            o.backend = next_val.clone()
+            i = i + 2
+            continue
+        }
+        if a == "--tool-profile" && i + 1 < args.len() {
+            o.tool_profile = next_val.clone()
+            i = i + 2
+            continue
+        }
+        if a == "--transport" && i + 1 < args.len() {
+            o.transport = psy_domain.ascii_lower(next_val.trim())
+            i = i + 2
+            continue
+        }
+        if a == "--host" && i + 1 < args.len() {
+            o.host = next_val.clone()
+            i = i + 2
+            continue
+        }
+        if a == "--port" && i + 1 < args.len() {
+            o.port = parse_u16_or(next_val, 8790u16)
+            i = i + 2
+            continue
+        }
+        if a == "--auth-token" && i + 1 < args.len() {
+            o.auth_token = .Some(next_val.clone())
+            i = i + 2
+            continue
+        }
+        if a == "--allowed-origins" && i + 1 < args.len() {
+            o.allowed_origins = parse_csv(next_val)
+            i = i + 2
+            continue
+        }
+        if a == "--cdp-url" && i + 1 < args.len() {
+            o.cdp_url = .Some(next_val.clone())
+            i = i + 2
+            continue
+        }
+        if a == "--cdp-mode" && i + 1 < args.len() {
+            o.cdp_mode = next_val.clone()
+            i = i + 2
+            continue
+        }
+        if a == "--engine" && i + 1 < args.len() {
+            o.engine = next_val.clone()
+            i = i + 2
+            continue
+        }
+        if a == "--visual-profile" && i + 1 < args.len() {
+            o.visual_profile = next_val.clone()
+            i = i + 2
+            continue
+        }
+        if a == "--decks-port" && i + 1 < args.len() {
+            o.decks_port = parse_u16_or(next_val, 8789u16)
+            i = i + 2
+            continue
+        }
+        if a == "--decks-dir" && i + 1 < args.len() {
+            o.decks_dir = next_val.clone()
+            i = i + 2
+            continue
+        }
+        if a == "--print-config" && i + 1 < args.len() {
+            o.print_config = .Some(next_val.clone())
+            i = i + 2
+            continue
+        }
+        if a == "--watch-ag-ui" && i + 1 < args.len() {
+            o.watch_ag_ui = .Some(next_val.clone())
+            i = i + 2
+            continue
+        }
+        if a == "--ag-ui-token" && i + 1 < args.len() {
+            o.ag_ui_token = .Some(next_val.clone())
+            i = i + 2
+            continue
+        }
+        if a == "--watch-pawl" && i + 1 < args.len() {
+            o.watch_pawl = .Some(next_val.clone())
+            i = i + 2
+            continue
+        }
+        if a == "--browsers" && i + 1 < args.len() {
+            o.browsers = std.text.parse_u64(next_val.trim()) catch {
+                std.Malformed { .. } => 1u64,
+                std.Overflow { .. } => 1u64,
+            }
+            i = i + 2
+            continue
+        }
+        if a == "--fleet" && i + 1 < args.len() {
+            o.fleet = .Some(next_val.clone())
+            i = i + 2
+            continue
+        }
+        if a == "--join" && i + 1 < args.len() {
+            o.join_url = .Some(next_val.clone())
+            i = i + 2
+            continue
+        }
+        if a == "--dump-ppm" && i + 1 < args.len() {
+            o.dump_ppm = .Some(next_val.clone())
+            i = i + 2
+            continue
+        }
+
+        if o.subcmd.is_empty() && !a.starts_with("-") {
+            o.subcmd = a.clone()
+            i = i + 1
+            while i < args.len() {
+                o.sub_args.push(args[i].clone())
+                i = i + 1
+            }
+            break
+        }
+        i = i + 1
+    }
+    o
+}
+
+priv fn daemon_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("PSYCURSIS_DAEMON_DIR") is .Some(d) {
+        return d
+    }
+    psy_storage.default_state_dir()
+}
+
+priv fn run_bench_cmd() -> u8 needs { std.sys.Stdio } {
+    // 1. boids_64c
+    let agents: Vec<psy_vision.BoidsAgent> = []
+    let targets: Vec<psy_types.Point2D> = []
+    for i in 0..64 {
+        let col = (i % 8).to_f64()
+        let row = (i / 8).to_f64()
+        agents.push(psy_vision.BoidsAgent { id: i, x: 100.0 + col * 36.0, y: 100.0 + row * 36.0, vx: 0.0, vy: 0.0 })
+        targets.push(psy_types.Point2D { x: 400.0 + i.to_f64() * 2.0, y: 300.0 + (col - 4.0) * 18.0 })
+    }
+    let shield: Option<(f64, f64, f64)> = .Some((260.0, 220.0, 64.0))
+    let bounds: Option<psy_types.RegionBounds> = .Some(psy_types.RegionBounds.new(0.0, 0.0, 1280.0, 720.0))
+    let t0 = std.perf.now_ns()
+    let boids_acc: u64 = 0
+    for _ in 0..20 {
+        let next = psy_vision.plan_boids_step(agents, targets, 48.0, 1.0, shield, bounds, 20.0)
+        boids_acc = boids_acc.wrapping_add(next.len())
+    }
+    let boids_us = (std.perf.now_ns() - t0) / 1_000 / 20
+
+    // 2. sweep_line_500
+    let rects: Vec<psy_types.RegionBounds> = []
+    let rng: u64 = 123456789
+    for _ in 0..500 {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let x = ((rng >> 32) % 1000).to_f64()
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let y = ((rng >> 32) % 1000).to_f64()
+        rects.push(psy_types.RegionBounds.new(x, y, 20.0 + ((rng >> 16) % 60).to_f64(), 20.0 + ((rng >> 8) % 60).to_f64()))
+    }
+    let t1 = std.perf.now_ns()
+    let sweep_acc: u64 = 0
+    for _ in 0..10 {
+        sweep_acc = sweep_acc.wrapping_add(psy_vision.find_overlaps(rects).len())
+    }
+    let sweep_us = (std.perf.now_ns() - t1) / 1_000 / 10
+
+    // 3. frame_diff_320x180
+    let prev = psy_vision.RgbImage.filled(320, 180, 16u8, 24u8, 40u8)
+    let curr = psy_vision.RgbImage.clone_img(prev)
+    for y in 40..72 {
+        for x in 80..128 {
+            psy_vision.RgbImage.set_pixel(mut curr, x, y, 220u8, 180u8, 60u8)
+        }
+    }
+    let t2 = std.perf.now_ns()
+    let diff_acc: u64 = 0
+    for _ in 0..5 {
+        diff_acc = diff_acc.wrapping_add(psy_vision.diff_hotspots(prev, curr, 24u8, 8).len())
+    }
+    let diff_us = (std.perf.now_ns() - t2) / 1_000 / 5
+
+    // 4. ssim_dhash_320x180
+    let t3 = std.perf.now_ns()
+    let ssim_res = psy_vision.ssim_dhash(prev, curr, 12u8)
+    let ssim_us = (std.perf.now_ns() - t3) / 1_000
+
+    // 5. min_jerk_32
+    let t4 = std.perf.now_ns()
+    let mj_acc: u64 = 0
+    for _ in 0..100 {
+        mj_acc = mj_acc.wrapping_add(psy_vision.smooth_trajectory(20.0, 20.0, 380.0, 380.0, 32, shield).len())
+    }
+    let mj_us = (std.perf.now_ns() - t4) / 1_000 / 100
+
+    // 6. png_roundtrip (64x64)
+    let small = psy_vision.RgbImage.filled(64, 64, 48u8, 128u8, 220u8)
+    let t5 = std.perf.now_ns()
+    let enc = psy_vision.encode_rgb_png(small)
+    let _ = psy_vision.decode_png_to_rgb(enc.view_of()) catch {
+        err => {
+            std.sys.Stdio.eprintln("psycursis bench: png roundtrip decode failed: ${err.message}")
+            return 1
+        },
+    }
+    let png_us = (std.perf.now_ns() - t5) / 1_000
+
+    let _ = boids_acc
+    let _ = sweep_acc
+    let _ = diff_acc
+    let _ = mj_acc
+    stdout_println("{\"version\":\"${psy_types.VERSION}\",\"abi\":${psy_vision.VISION_ABI},\"benchmarks\":{\"boids_64c_us\":$boids_us,\"sweep_line_500_us\":$sweep_us,\"frame_diff_320x180_us\":$diff_us,\"ssim_dhash_320x180_us\":$ssim_us,\"ssim_score\":${ssim_res.ssim},\"min_jerk_32_us\":$mj_us,\"png_roundtrip_64x64_us\":$png_us,\"png_bytes\":${enc.len()}}}")
+    0
+}
+
+priv fn run_overlay_probe_cmd(dump_ppm: Option<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let cursors: Vec<psy_vision.OverlayCursor> = [
+        psy_vision.OverlayCursor { x: 80.0, y: 60.0, r: 34u8, g: 211u8, b: 238u8, escalated: false },
+        psy_vision.OverlayCursor { x: 200.0, y: 120.0, r: 52u8, g: 211u8, b: 153u8, escalated: true },
+    ]
+    let rgba = psy_vision.composite_overlay_rgba(320, 180, cursors, .Some((160.0, 90.0, 32.0)))
+    let png = psy_vision.encode_rgba_png(rgba)
+    let wrote_ppm = ""
+    if dump_ppm is .Some(path) {
+        if !path.trim().is_empty() {
+            let ppm = psy_vision.rgba_to_ppm(rgba)
+            let write_err = ""
+            let ok = try {
+                psy_storage.atomic_write_bytes(path.trim(), ppm.view_of())?
+                true
+            } catch {
+                err => {
+                    write_err = err.message
+                    false
+                },
+            }
+            if ok {
+                wrote_ppm = path.trim()
+            } else {
+                std.sys.Stdio.eprintln("psycursis overlay-probe: failed writing PPM to $path: $write_err")
+                return 1
+            }
+        }
+    }
+    let ppm_field = if wrote_ppm.is_empty() { "null" } else { "\"${psy_domain.escape_json_str(wrote_ppm)}\"" }
+    stdout_println("{\"ok\":true,\"width\":320,\"height\":180,\"cursor_count\":2,\"rgba_bytes\":${rgba.data.len()},\"png_bytes\":${png.len()},\"dump_ppm\":$ppm_field}")
+    0
+}
+
+priv fn probe_daemon_health(host: str, port: u16) -> bool needs { std.sys.Net, std.sys.Dns } {
+    let url = "http://$host:$port/health"
+    let ok = try {
+        let body = psy_net.http_get_text(url, 500)?
+        body.contains("ok")
+    } catch {
+        psy_types.PsyError { .. } => false,
+    }
+    ok
+}
+
+priv fn call_daemon_tool(
+    st: psy_storage.DaemonState,
+    tool_name: str,
+    args_json: str,
+) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Dns } {
+    let url = "http://${st.host}:${st.port}/mcp"
+    let rpc = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"${psy_domain.escape_json_str(tool_name)}\",\"arguments\":$args_json}}"
+    let tok_opt: Option<str> = if st.token.is_empty() { .None } else { .Some(st.token.clone()) }
+    let resp = psy_net.http_post_json(url, rpc, tok_opt, 10000) catch {
+        e => {
+            std.sys.Stdio.eprintln("psycursis do: failed calling daemon: ${e.message}")
+            return 1
+        },
+    }
+    stdout_println(resp.body_text())
+    if resp.status >= 200 && resp.status < 300 { 0 } else { 1 }
+}
+
+priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
+    if opts.sub_args.is_empty() {
+        std.sys.Stdio.eprintln("usage: psycursis do <serve|status|snap|click|fill|annotate|extract|diff|webmcp|act|stop>")
+        return 2
+    }
+    let action = psy_domain.ascii_lower(opts.sub_args[0].trim())
+    let ddir = daemon_dir()
+
+    // Parse extra flags after `do <action>`
+    let be = opts.backend.clone()
+    let host = opts.host.clone()
+    let port = opts.port
+    let tok = match opts.auth_token { .Some(t) => t.clone(), .None => "" }
+    let cdp_opt = opts.cdp_url.clone()
+    let pos: Vec<str> = []
+    let i: u64 = 1
+    while i < opts.sub_args.len() {
+        let a = opts.sub_args[i]
+        let nv = if i + 1 < opts.sub_args.len() { opts.sub_args[i + 1] } else { "" }
+        if a == "--backend" && i + 1 < opts.sub_args.len() {
+            be = nv.clone()
+            i = i + 2
+        } else if a == "--host" && i + 1 < opts.sub_args.len() {
+            host = nv.clone()
+            i = i + 2
+        } else if a == "--port" && i + 1 < opts.sub_args.len() {
+            port = parse_u16_or(nv, port)
+            i = i + 2
+        } else if a == "--auth-token" && i + 1 < opts.sub_args.len() {
+            tok = nv.clone()
+            i = i + 2
+        } else if a == "--cdp-url" && i + 1 < opts.sub_args.len() {
+            cdp_opt = .Some(nv.clone())
+            i = i + 2
+        } else {
+            pos.push(a.clone())
+            i = i + 1
+        }
+    }
+
+    if action == "serve" {
+        let self_exe = std.sys.Process.self_path() catch {
+            err => {
+                std.sys.Stdio.eprintln("psycursis do serve: failed to resolve self_path: ${err.kind.message()}")
+                return 1
+            },
+        }
+        let cmd = std.sys.command(self_exe)
+        std.sys.arg(mut cmd, "--transport")
+        std.sys.arg(mut cmd, "http")
+        std.sys.arg(mut cmd, "--host")
+        std.sys.arg(mut cmd, host)
+        std.sys.arg(mut cmd, "--port")
+        std.sys.arg(mut cmd, "$port")
+        std.sys.arg(mut cmd, "--backend")
+        std.sys.arg(mut cmd, be)
+        if !tok.is_empty() {
+            std.sys.arg(mut cmd, "--auth-token")
+            std.sys.arg(mut cmd, tok)
+        }
+        if cdp_opt is .Some(cu) {
+            if !cu.trim().is_empty() {
+                std.sys.arg(mut cmd, "--cdp-url")
+                std.sys.arg(mut cmd, cu.trim())
+            }
+        }
+        let sopts = std.sys.SpawnOptions {
+            stdin: .Null,
+            stdout: .Null,
+            stderr: .Null,
+            own_group: true,
+            reset_sigpipe: true,
+            detached: true,
+        }
+        let child = std.sys.spawn_io(cmd, sopts) catch {
+            err => {
+                std.sys.Stdio.eprintln("psycursis do serve: failed spawning daemon: ${err.kind.message()}")
+                return 1
+            },
+        }
+        let pid_u32 = child.pid()
+        let detached_res = child.detach()
+        match move detached_res {
+            .Ok(dpid) => { pid_u32 = dpid },
+            .Err(derr) => {
+                let std.sys.IoDetachError { child: det_child, .. } = move derr
+                det_child.abort()
+                std.sys.Stdio.eprintln("psycursis do serve: detach failed")
+                return 1
+            },
+        }
+
+        // Poll GET /health up to 5 seconds (50 x 100ms).
+        let ready = false
+        for _ in 0..50 {
+            if probe_daemon_health(host, port) {
+                ready = true
+                break
+            }
+            std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000i64 })
+        }
+        if !ready {
+            std.sys.Process.kill(pid_u32.to_u64(), 15) catch {
+                err => {
+                    std.sys.Stdio.eprintln("psycursis do serve: failed stopping unhealthy daemon pid=$pid_u32: errno ${err.code}")
+                },
+            }
+            std.sys.Stdio.eprintln("psycursis do serve: daemon failed health check on http://$host:$port/health")
+            return 1
+        }
+        let st = psy_storage.DaemonState {
+            session: "default",
+            host: host.clone(),
+            port: port.to_u64(),
+            token: tok.clone(),
+            pid: pid_u32.to_u64(),
+            started_at_ms: psy_storage.wall_timestamp_ms(),
+        }
+        let _ = psy_storage.save_daemon_state(ddir, "default", st) catch {
+            e => {
+                std.sys.Stdio.eprintln("psycursis do serve: failed saving daemon state: ${e.message}")
+                return 1
+            },
+        }
+        stdout_println("{\"status\":\"running\",\"pid\":$pid_u32,\"host\":\"${psy_domain.escape_json_str(host)}\",\"port\":$port,\"backend\":\"${psy_domain.escape_json_str(be)}\"}")
+        return 0
+    }
+
+    let state_opt = psy_storage.load_daemon_state(ddir, "default") catch {
+        err => {
+            std.sys.Stdio.eprintln("psycursis do: failed loading daemon state: ${err.message}")
+            .None
+        },
+    }
+
+    if action == "status" {
+        match state_opt {
+            .Some(st) => {
+                if probe_daemon_health(st.host, st.port.to_u16()) {
+                    stdout_println("{\"status\":\"running\",\"pid\":${st.pid},\"host\":\"${psy_domain.escape_json_str(st.host)}\",\"port\":${st.port}}")
+                    return 0
+                }
+                stdout_println("{\"status\":\"stopped\",\"stale_pid\":${st.pid}}")
+                return 1
+            },
+            .None => {
+                stdout_println("{\"status\":\"stopped\"}")
+                return 1
+            },
+        }
+    }
+
+    if action == "stop" {
+        match state_opt {
+            .Some(st) => {
+                if st.pid > 0 {
+                    std.sys.Process.kill(st.pid, 15) catch {
+                        err => {
+                            std.sys.Stdio.eprintln("psycursis do stop: failed stopping pid=${st.pid}: errno ${err.code}")
+                        },
+                    }
+                }
+                let _ = psy_storage.remove_daemon_state(ddir, "default") catch {
+                    err => {
+                        std.sys.Stdio.eprintln("psycursis do stop: failed removing daemon state: ${err.message}")
+                        false
+                    },
+                }
+                stdout_println("{\"status\":\"stopped\",\"pid\":${st.pid}}")
+                return 0
+            },
+            .None => {
+                stdout_println("{\"status\":\"stopped\"}")
+                return 0
+            },
+        }
+    }
+
+    let st = match state_opt {
+        .Some(s) => s,
+        .None => {
+            std.sys.Stdio.eprintln("psycursis do $action: no running daemon (start with 'psycursis do serve')")
+            return 1
+        },
+    }
+
+    if action == "snap" {
+        return call_daemon_tool(st, "cdp_snapshot", "{}")
+    }
+    if action == "click" {
+        let target = if pos.len() > 0 { pos[0] } else { "" }
+        let args_j = if target.is_empty() {
+            "{\"cursor_id\":\"c1\"}"
+        } else {
+            "{\"cursor_id\":\"c1\",\"ref\":\"${psy_domain.escape_json_str(target)}\"}"
+        }
+        return call_daemon_tool(st, "cursor_click", args_j)
+    }
+    if action == "fill" {
+        let r = if pos.len() > 0 { pos[0] } else { "" }
+        let v = if pos.len() > 1 { pos[1] } else { "" }
+        return call_daemon_tool(st, "cursor_type", "{\"cursor_id\":\"c1\",\"ref\":\"${psy_domain.escape_json_str(r)}\",\"text\":\"${psy_domain.escape_json_str(v)}\"}")
+    }
+    if action == "annotate" {
+        return call_daemon_tool(st, "cdp_screenshot", "{\"annotate\":true}")
+    }
+    if action == "extract" {
+        let mode = if pos.len() > 0 { pos[0] } else { "text" }
+        return call_daemon_tool(st, "cdp_extract", "{\"mode\":\"${psy_domain.escape_json_str(mode)}\"}")
+    }
+    if action == "diff" {
+        return call_daemon_tool(st, "vision_ssim_diff", "{}")
+    }
+    if action == "webmcp" {
+        return call_daemon_tool(st, "cdp_snapshot", "{\"format\":\"webmcp\",\"include_webmcp\":true}")
+    }
+    if action == "act" {
+        let cmd_text = std.text.join(pos, " ")
+        return call_daemon_tool(st, "swarm_command", "{\"utterance\":\"${psy_domain.escape_json_str(cmd_text)}\"}")
+    }
+
+    std.sys.Stdio.eprintln("psycursis do: unknown action '$action'")
+    2
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
+    std.sys.Process.ignore_sigpipe()
+    let opts = parse_args(std.os.args())
+
+    if opts.show_version {
+        stdout_println("psycursis ${psy_types.VERSION}")
+        return 0
+    }
+
+    if opts.subcmd == "bench" {
+        return run_bench_cmd()
+    }
+
+    if opts.subcmd == "overlay-probe" {
+        let ppm_opt = opts.dump_ppm.clone()
+        let i: u64 = 0
+        while i < opts.sub_args.len() {
+            if opts.sub_args[i] == "--dump-ppm" && i + 1 < opts.sub_args.len() {
+                ppm_opt = .Some(opts.sub_args[i + 1].clone())
+                i = i + 2
+            } else {
+                i = i + 1
+            }
+        }
+        return run_overlay_probe_cmd(ppm_opt)
+    }
+
+    if opts.subcmd == "do" {
+        return run_do_cmd(opts)
+    }
+
+    if opts.print_config is .Some(client) {
+        let exe = std.sys.Process.self_path() catch {
+            err => {
+                std.sys.Stdio.eprintln("psycursis: warning: failed to resolve self_path (${err.kind.message()}); using 'psycursis'")
+                "psycursis"
+            },
+        }
+        let out = psy_mcp.render_client_config(
+            client,
+            exe,
+            opts.backend,
+            opts.tool_profile,
+            opts.transport,
+            opts.host,
+            opts.port,
+            opts.cdp_url,
+        ) catch {
+            e => {
+                std.sys.Stdio.eprintln("psycursis: ${e.message}")
+                return 2
+            },
+        }
+        stdout_println(out)
+        return 0
+    }
+
+    if opts.wsl_bridge {
+        stdout_println(psy_net.detect_wsl2_bridge())
+        return 0
+    }
+
+    let profile = psy_types.ToolProfile.parse(opts.tool_profile) catch {
+        e => {
+            std.sys.Stdio.eprintln("psycursis: ${e.message}")
+            return 2
+        },
+    }
+    let vis_profile = psy_types.VisualProfile.parse(opts.visual_profile) catch {
+        err => {
+            std.sys.Stdio.eprintln("psycursis: ${err.message}")
+            return 2
+        },
+    }
+    let cdp_url = opts.cdp_url.clone()
+    if cdp_url.is_none() && opts.auto_connect {
+        cdp_url = psy_net.auto_connect_cdp_url()
+    }
+
+    let coord = psy_coord.Coordinator.new(
+        opts.backend,
+        cdp_url,
+        opts.cdp_mode,
+        vis_profile,
+        opts.block_destructive,
+        opts.enable_multitouch,
+        "",
+    )
+
+    if opts.check_capabilities {
+        let caps = psy_coord.capabilities_now(coord)
+        stdout_println(std.json.encode(caps))
+        coord.close()
+        return 0
+    }
+
+    if opts.doctor {
+        let report = psy_mcp.run_doctor(mut coord, profile)
+        stdout_println(report)
+        coord.close()
+        return 0
+    }
+
+    let cfg = psy_mcp.McpServerConfig {
+        tool_profile: profile,
+        host: opts.host,
+        port: opts.port,
+        auth_token: opts.auth_token,
+        allowed_origins: opts.allowed_origins,
+        serve_decks: opts.serve_decks,
+        decks_dir: opts.decks_dir,
+        decks_port: opts.decks_port,
+        allow_insecure_remote: opts.allow_insecure_remote,
+    }
+
+    let exit_code: u8 = if opts.transport == "http" {
+        psy_mcp.run_http_server(mut coord, cfg)
+    } else {
+        psy_mcp.run_stdio_server(mut coord, cfg)
+    }
+    coord.close()
+    exit_code
+}

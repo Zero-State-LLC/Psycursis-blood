@@ -7,6 +7,6 @@ build/
 *.so
 *.profdata
 *.profraw
-psycursis
+/psycursis
 __pycache__/
 /tmp/

@@ -8,9 +8,19 @@ priv fn is_loopback_host(host: str) -> bool {
 priv fn mint_session_id(mut seq: u64) -> str needs { std.sys.Random, std.sys.Clock } {
     seq = seq + 1
     let r = psy_storage.random_hex(16) catch {
-        _ => "psy-${psy_storage.monotonic_ns()}-${seq}"
+        psy_types.PsyError { .. } => "psy-${psy_storage.monotonic_ns()}-${seq}"
     }
     r
+}
+
+priv fn write_resp_quiet(fd: std.os.Fd, resp: psy_net.HttpResponse) -> bool needs { std.sys.Stdio, std.sys.Net } {
+    psy_net.write_http_response(fd, resp) catch {
+        err => {
+            std.sys.Stdio.eprintln("psycursis: http response write failed: ${err.message}")
+            return false
+        },
+    }
+    true
 }
 
 priv fn render_metrics_text(coord: psy_coord.Coordinator, session_count: u64) -> str {
@@ -57,7 +67,7 @@ priv fn handle_control_post(
     mut coord: psy_coord.Coordinator,
     path: str,
     body_str: str,
-) -> psy_net.HttpResponse needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
+) -> psy_net.HttpResponse needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
     let body = psy_coord.normalize_json_obj(body_str)
     if path == "/control/pause" {
         coord.paused = true
@@ -150,11 +160,11 @@ priv fn handle_http_connection(
     cfg: McpServerConfig,
     mut sessions: Set<str>,
     mut sid_seq: u64,
-) needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
+) needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
     defer std.sys.Net.close_quiet(move fd)
     let req_opt = psy_net.read_http_request(fd, 8 * 1024 * 1024) catch {
         e => {
-            let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.bad_request(e.message))? } catch { _ => () }
+            let _ = write_resp_quiet(fd, psy_net.HttpResponse.bad_request(e.message))
             return
         },
     }
@@ -163,47 +173,50 @@ priv fn handle_http_connection(
     // 1. Public unauthenticated liveness endpoint.
     if req.method == "GET" && req.path == "/health" {
         let resp = psy_net.HttpResponse.ok_json("{\"status\":\"ok\",\"version\":\"${psy_types.VERSION}\"}")
-        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        let _ = write_resp_quiet(fd, resp)
         return
     }
 
     // 2. Bearer auth guard strictly via Authorization header (NEVER ?token=).
     if !psy_net.check_bearer_auth(req, cfg.auth_token) {
         let resp = psy_net.HttpResponse.unauthorized("unauthorized: missing or invalid Bearer token")
-        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        let _ = write_resp_quiet(fd, resp)
         return
     }
 
     // 3. Origin allowlist guard.
     if !psy_net.check_origin_allowed(req, cfg.allowed_origins) {
         let resp = psy_net.HttpResponse.error_json(403, "forbidden: Origin header not allowed")
-        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        let _ = write_resp_quiet(fd, resp)
         return
     }
 
     // 4. Route dispatch.
     if req.method == "GET" && req.path == "/" {
         let body = "{\"name\":\"psycursis\",\"version\":\"${psy_types.VERSION}\",\"abi_version\":${psy_vision.VISION_ABI},\"tool_count\":${all_tools().len()},\"resource_count\":${all_resources().len()},\"prompt_count\":${all_prompts().len()},\"endpoints\":[\"/health\",\"/mcp\",\"/watch\",\"/metrics\",\"/events\",\"/events/recent\",\"/ag-ui\",\"/stream\",\"/control/telemetry\",\"/control/webmcp\",\"/control/playbooks\"]}"
-        let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.ok_json(body))? } catch { _ => () }
+        let _ = write_resp_quiet(fd, psy_net.HttpResponse.ok_json(body))
         return
     }
 
     if req.method == "GET" && req.path == "/metrics" {
         let body = render_metrics_text(coord, sessions.len())
         let resp = psy_net.HttpResponse.new(200, "text/plain; version=0.0.4; charset=utf-8", std.bytes.of_str(body))
-        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        let _ = write_resp_quiet(fd, resp)
         return
     }
 
     if req.method == "GET" && req.path == "/watch" {
         let resp = psy_net.HttpResponse.ok_html(psy_domain.render_watch_html())
-        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        let _ = write_resp_quiet(fd, resp)
         return
     }
 
     if req.method == "GET" && req.path == "/events/recent" {
         let limit = match req.query_param("limit") {
-            .Some(ls) => std.text.parse_u64(ls) catch { _ => 50u64 },
+            .Some(ls) => std.text.parse_u64(ls) catch {
+                std.Malformed { .. } => 50u64,
+                std.Overflow { .. } => 50u64,
+            },
             .None => 50u64,
         }
         let kind_opt = req.query_param("kind")
@@ -213,7 +226,7 @@ priv fn handle_http_connection(
             parts.push(std.json.encode(evs[i]))
         }
         let resp = psy_net.HttpResponse.ok_json("[${std.text.join(parts, ",")}]")
-        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        let _ = write_resp_quiet(fd, resp)
         return
     }
 
@@ -223,7 +236,10 @@ priv fn handle_http_connection(
             psy_net.write_sse_headers(fd, origin_opt)?
             true
         } catch {
-            _ => false,
+            err => {
+                std.sys.Stdio.eprintln("psycursis: sse header write failed: ${err.message}")
+                false
+            },
         }
         if !ok_hdr { return }
         let is_ag_ui = match req.query_param("format") {
@@ -235,9 +251,21 @@ priv fn handle_http_connection(
             if is_ag_ui {
                 let ag = psy_domain.translate_swarm_event_to_ag_ui(evs[i])
                 let frame = psy_domain.encode_ag_ui_sse(ag)
-                let _ = try { psy_net.send_all_bytes(fd, std.bytes.of_str(frame).view_of())? } catch { _ => break }
+                let sent = try {
+                    psy_net.send_all_bytes(fd, std.bytes.of_str(frame).view_of())?
+                    true
+                } catch {
+                    psy_types.PsyError { .. } => false,
+                }
+                if !sent { break }
             } else {
-                let _ = try { psy_net.write_sse_chunk(fd, std.json.encode(evs[i]))? } catch { _ => break }
+                let sent = try {
+                    psy_net.write_sse_chunk(fd, std.json.encode(evs[i]))?
+                    true
+                } catch {
+                    psy_types.PsyError { .. } => false,
+                }
+                if !sent { break }
             }
         }
         return
@@ -247,7 +275,7 @@ priv fn handle_http_connection(
         let body_str = psy_net.bytes_to_str_lossy(req.body.view_of())
         let b = psy_coord.normalize_json_obj(body_str)
         psy_coord.emit_event(mut coord, "ag_ui", .None, b)
-        let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.ok_json("{\"ok\":true}"))? } catch { _ => () }
+        let _ = write_resp_quiet(fd, psy_net.HttpResponse.ok_json("{\"ok\":true}"))
         return
     }
 
@@ -255,7 +283,7 @@ priv fn handle_http_connection(
         if req.header("mcp-protocol-version") is .Some(pv) {
             if !pv.trim().is_empty() && !is_supported_protocol(pv) {
                 let resp = psy_net.HttpResponse.bad_request("unsupported Mcp-Protocol-Version: $pv")
-                let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+                let _ = write_resp_quiet(fd, resp)
                 return
             }
         }
@@ -285,7 +313,7 @@ priv fn handle_http_connection(
                 }
             },
         }
-        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        let _ = write_resp_quiet(fd, resp)
         return
     }
 
@@ -293,7 +321,7 @@ priv fn handle_http_connection(
         if req.header("mcp-session-id") is .Some(sid) {
             let _ = sessions.remove(sid.trim())
         }
-        let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.no_content())? } catch { _ => () }
+        let _ = write_resp_quiet(fd, psy_net.HttpResponse.no_content())
         return
     }
 
@@ -305,50 +333,56 @@ priv fn handle_http_connection(
                 psy_net.write_mjpeg_frame(fd, "frame", png.view_of(), "image/png")?
                 true
             } catch {
-                _ => false,
+                err => {
+                    std.sys.Stdio.eprintln("psycursis: mjpeg write failed: ${err.message}")
+                    false
+                },
             }
             let _ = ok_m
             return
         }
         let resp = psy_net.HttpResponse.new(200, "image/png", png)
-        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        let _ = write_resp_quiet(fd, resp)
         return
     }
 
     if req.method == "GET" && req.path == "/control/telemetry" {
         let body = psy_coord.tool_mission_control_status(mut coord)
-        let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.ok_json(body))? } catch { _ => () }
+        let _ = write_resp_quiet(fd, psy_net.HttpResponse.ok_json(body))
         return
     }
 
     if req.method == "GET" && req.path == "/control/webmcp" {
-        let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.ok_json("{\"tools\":[]}"))? } catch { _ => () }
+        let _ = write_resp_quiet(fd, psy_net.HttpResponse.ok_json("{\"tools\":[]}"))
         return
     }
 
     if req.method == "GET" && req.path == "/control/playbooks" {
         let body = psy_coord.read_resource(mut coord, "psycursis://playbooks") catch {
-            _ => "{\"count\":0,\"playbooks\":[]}",
+            err => {
+                std.sys.Stdio.eprintln("psycursis: failed reading playbooks resource: ${err.message}")
+                "{\"count\":0,\"playbooks\":[]}"
+            },
         }
-        let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.ok_json(body))? } catch { _ => () }
+        let _ = write_resp_quiet(fd, psy_net.HttpResponse.ok_json(body))
         return
     }
 
     if req.method == "POST" && (req.path.starts_with("/control/") || req.path == "/api/smart_act") {
         let body_str = psy_net.bytes_to_str_lossy(req.body.view_of())
         let resp = handle_control_post(mut coord, req.path, body_str)
-        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        let _ = write_resp_quiet(fd, resp)
         return
     }
 
     if cfg.serve_decks && req.method == "GET" && req.path.starts_with("/decks/") {
         let rel = req.path[7..req.path.len()].clone()
         let resp = psy_net.serve_static_file(cfg.decks_dir, rel)
-        let _ = try { psy_net.write_http_response(fd, resp)? } catch { _ => () }
+        let _ = write_resp_quiet(fd, resp)
         return
     }
 
-    let _ = try { psy_net.write_http_response(fd, psy_net.HttpResponse.not_found("not found: ${req.path}"))? } catch { _ => () }
+    let _ = write_resp_quiet(fd, psy_net.HttpResponse.not_found("not found: ${req.path}"))
 }
 
 /// Run the Streamable HTTP/SSE MCP server bound to `cfg.host:cfg.port`.

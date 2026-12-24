@@ -548,7 +548,7 @@ pub fn detect_display_server() -> str needs { std.sys.Env } {
 }
 
 /// Input parameters for honest 4-tier capability evaluation.
-@derive(Eq, Show, std.Json)
+@derive(Eq, Show)
 pub struct CapabilityProbe {
     pub os_name: str = "linux",
     pub display_server: str = "headless",
