@@ -190,12 +190,36 @@ $rpcRequests = @(
     }
 )
 
-$stdinLines = $rpcRequests | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 12 }
-$stdoutLines = $stdinLines | & $resolvedBin --backend mock --tool-profile full
-Assert-True ($LASTEXITCODE -eq 0) "MCP stdio desktop_windows smoke exited with code $LASTEXITCODE"
+$stdinLines = @($rpcRequests | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 12 })
+$stdinPayload = ($stdinLines -join "`n") + "`n"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = $resolvedBin
+$psi.Arguments = '--backend mock --tool-profile full'
+$psi.UseShellExecute = $false
+$psi.RedirectStandardInput = $true
+$psi.RedirectStandardOutput = $true
+$psi.RedirectStandardError = $true
+$psi.StandardOutputEncoding = $utf8NoBom
+$psi.StandardErrorEncoding = $utf8NoBom
+$proc = [System.Diagnostics.Process]::Start($psi)
+$inBytes = $utf8NoBom.GetBytes($stdinPayload)
+$proc.StandardInput.BaseStream.Write($inBytes, 0, $inBytes.Length)
+$proc.StandardInput.BaseStream.Flush()
+$proc.StandardInput.BaseStream.Close()
+$stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+$stderrTask = $proc.StandardError.ReadToEndAsync()
+$proc.WaitForExit()
+$stdoutText = $stdoutTask.Result
+$stderrText = $stderrTask.Result
+$exitCode = $proc.ExitCode
+if ($exitCode -ne 0) {
+    Write-Host "stderr: $stderrText"
+}
+Assert-True ($exitCode -eq 0) "MCP stdio desktop_windows smoke exited with code $exitCode"
 
 $byId = @{}
-foreach ($line in @($stdoutLines)) {
+foreach ($line in @($stdoutText -split "`r?`n")) {
     $trimmed = ([string]$line).Trim()
     if ([string]::IsNullOrEmpty($trimmed)) { continue }
     $obj = $trimmed | ConvertFrom-Json
@@ -205,6 +229,10 @@ foreach ($line in @($stdoutLines)) {
     }
 }
 
+if (-not $byId.ContainsKey(1)) {
+    Write-Host "raw stdout: $stdoutText"
+    Write-Host "raw stderr: $stderrText"
+}
 Assert-True ($byId.ContainsKey(1)) "missing MCP initialize response (id=1)"
 Assert-True ($byId[1].result.protocolVersion -eq '2025-11-25') "unexpected protocolVersion: $($byId[1].result.protocolVersion)"
 
