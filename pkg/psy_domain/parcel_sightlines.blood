@@ -149,7 +149,7 @@ pub struct SightlineCandidate {
 }
 
 /// Scored Sightlines branch with normalized probability and explicit selection status.
-/// `status` is one of `"selected"`, `"suboptimal"`, or `"denied"`.
+/// `status` is one of `"selected"`, `"suboptimal"`, `"denied"`, or `"unreachable"`.
 @derive(std.Json)
 pub struct SightlineBranch {
     pub id: str,
@@ -158,6 +158,20 @@ pub struct SightlineBranch {
     pub status: str,
     pub seed_nonce: u64,
     pub rule: str,
+    pub evidence_tier: str = "model",
+    pub reachable: bool = true,
+}
+
+/// Classify epistemic evidence backing a branch or event into
+/// `"exact"`, `"model"`, or `"open"`.
+pub fn classify_evidence_tier(verified_post_state: bool, deterministic_sim: bool) -> str {
+    if verified_post_state {
+        "exact"
+    } else if deterministic_sim {
+        "model"
+    } else {
+        "open"
+    }
 }
 
 /// Pure xorshift64 PRNG step (zero `std.sys.Random` dependency).
@@ -255,6 +269,94 @@ pub fn score_sightlines_seeded(
                 status: if is_winner { "selected" } else { "suboptimal" },
                 seed_nonce: nonce,
                 rule: c.rule.clone(),
+            })
+        }
+    }
+    out
+}
+
+/// Score Sightlines candidates with shifted allowed-velocity reachability pruning.
+/// Candidates outside `max_reach` of `(origin_x + drift_x, origin_y + drift_y)`
+/// are returned immediately as `"unreachable"` with `reachable: false`,
+/// `probability: 0.0`, `evidence_tier: "exact"`, `seed_nonce: 0u64`, and
+/// `rule: "unreachable_cone"`. Reachable candidates are scored via
+/// `score_sightlines_seeded` and reassembled in original candidate order.
+pub fn score_sightlines_with_reachability(
+    candidates: Vec<SightlineCandidate>,
+    origin_x: f64,
+    origin_y: f64,
+    target_xs: Vec<f64>,
+    target_ys: Vec<f64>,
+    drift_x: f64,
+    drift_y: f64,
+    max_reach: f64,
+    seed: u64,
+) -> Vec<SightlineBranch> {
+    let n = candidates.len()
+    if n == 0 {
+        return []
+    }
+
+    let eff_ox = finite_or_zero(origin_x) + finite_or_zero(drift_x)
+    let eff_oy = finite_or_zero(origin_y) + finite_or_zero(drift_y)
+    let mr = finite_or_zero(max_reach)
+    let mr_sq = mr * mr
+    let check_reach = mr > 0.0
+
+    let reachable_flags = Vec.with_capacity<bool>(n)
+    let reachable_cands: Vec<SightlineCandidate> = []
+
+    for i in 0..n {
+        let is_reach = if check_reach && i < target_xs.len() && i < target_ys.len() {
+            let dx = finite_or_zero(target_xs[i]) - eff_ox
+            let dy = finite_or_zero(target_ys[i]) - eff_oy
+            dx * dx + dy * dy <= mr_sq
+        } else {
+            true
+        }
+        reachable_flags.push(is_reach)
+        if is_reach {
+            let c = candidates[i]
+            reachable_cands.push(SightlineCandidate {
+                id: c.id.clone(),
+                label: c.label.clone(),
+                base_score: c.base_score,
+                denied: c.denied,
+                rule: c.rule.clone(),
+            })
+        }
+    }
+
+    let scored = score_sightlines_seeded(reachable_cands, seed)
+    let out = Vec.with_capacity<SightlineBranch>(n)
+    let r_idx: u64 = 0
+
+    for i in 0..n {
+        if reachable_flags[i] {
+            let branch = scored[r_idx]
+            r_idx += 1
+            let tier = if branch.status == "denied" { "exact" } else { "model" }
+            out.push(SightlineBranch {
+                id: branch.id.clone(),
+                label: branch.label.clone(),
+                probability: branch.probability,
+                status: branch.status.clone(),
+                seed_nonce: branch.seed_nonce,
+                rule: branch.rule.clone(),
+                evidence_tier: tier,
+                reachable: true,
+            })
+        } else {
+            let c = candidates[i]
+            out.push(SightlineBranch {
+                id: c.id.clone(),
+                label: c.label.clone(),
+                probability: 0.0,
+                status: "unreachable",
+                seed_nonce: 0u64,
+                rule: "unreachable_cone",
+                evidence_tier: "exact",
+                reachable: false,
             })
         }
     }

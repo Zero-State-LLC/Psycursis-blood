@@ -9,6 +9,7 @@
     const VEL_DECAY_BASE = 0.972;
     const ENERGY_EPS = 0.002;
     const ZERO_BIAS_8 = 128.0 / 255.0;
+    const BELTRAMI_K = 18.849556; // 6 * Math.PI
 
     let glRef = null;
     let simW = 160;
@@ -89,6 +90,8 @@
     uniform float u_encoded;
     uniform float u_dtScale;
     uniform float u_decay;
+    uniform float u_time;
+    uniform float u_beltramiK;
     uniform int u_splatCount;
     uniform vec4 u_splatPos[${MAX_SPLATS}];
     uniform vec4 u_splatCol[${MAX_SPLATS}];
@@ -130,6 +133,14 @@
       float gLen = length(grad) + 1e-4;
       vec2 vort = (grad / gLen) * cC * (0.28 * u_dtScale);
       v += vort;
+
+      // Analytical 2D divergence-free Beltrami curl strictly modulated by speed (zero at rest)
+      float spd = length(v);
+      vec2 beltrami = vec2(
+        sin(u_beltramiK * v_uv.y + u_time * 0.6),
+        sin(u_beltramiK * v_uv.x - u_time * 0.6)
+      );
+      v += beltrami * (smoothstep(0.02, 0.35, spd) * 0.018 * u_dtScale);
 
       // Cursor velocity splats
       float aspect = u_texel.y / max(u_texel.x, 1e-6);
@@ -514,6 +525,8 @@
         encoded: gl.getUniformLocation(progVel, 'u_encoded'),
         dtScale: gl.getUniformLocation(progVel, 'u_dtScale'),
         decay: gl.getUniformLocation(progVel, 'u_decay'),
+        time: gl.getUniformLocation(progVel, 'u_time'),
+        beltramiK: gl.getUniformLocation(progVel, 'u_beltramiK'),
         splatCount: gl.getUniformLocation(progVel, 'u_splatCount'),
         splatPos: gl.getUniformLocation(progVel, 'u_splatPos[0]'),
         splatCol: gl.getUniformLocation(progVel, 'u_splatCol[0]'),
@@ -741,6 +754,8 @@
         gl.uniform1f(uVel.encoded, encodedFlag);
         gl.uniform1f(uVel.dtScale, lastDtScale);
         gl.uniform1f(uVel.decay, velDecay);
+        if (uVel.time) gl.uniform1f(uVel.time, simTime);
+        if (uVel.beltramiK) gl.uniform1f(uVel.beltramiK, BELTRAMI_K);
         gl.uniform1i(uVel.splatCount, splatCount);
         if (splatCount > 0) {
           gl.uniform4fv(uVel.splatPos, splatPos);

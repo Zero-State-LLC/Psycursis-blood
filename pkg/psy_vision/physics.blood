@@ -2,6 +2,191 @@ namespace psy_vision
 
 const GOLDEN_ANGLE: f64 = 2.399_963_229_7
 
+/// Shifted, tilted allowed-speed reachability cone for target feasibility pruning.
+@derive(Copy, Eq, Show)
+pub struct ReachabilityCone {
+    pub cx: f64,
+    pub cy: f64,
+    pub drift_x: f64,
+    pub drift_y: f64,
+    pub radius: f64,
+    pub tilt_rad: f64,
+    pub eccentricity: f64,
+}
+
+/// Kerr outer event horizon radius `r_+ = M + sqrt(M^2 - a^2)` with `a = clamp(spin, -0.99, 0.99) * M`.
+pub fn kerr_horizon_radius(m: f64, spin: f64) -> f64 {
+    let m_pos = if m > 0.0 { m } else { 0.0 }
+    let s = spin.clamp(-0.99, 0.99)
+    let a = s * m_pos
+    m_pos + (m_pos * m_pos - a * a).sqrt()
+}
+
+/// Kerr outer ergosphere (static limit) radius `r_E(theta) = M + sqrt(M^2 - a^2 cos^2(theta))`.
+pub fn kerr_ergosphere_radius(m: f64, spin: f64, cos_theta: f64) -> f64 {
+    let m_pos = if m > 0.0 { m } else { 0.0 }
+    let s = spin.clamp(-0.99, 0.99)
+    let a = s * m_pos
+    let ct = cos_theta.clamp(-1.0, 1.0)
+    m_pos + (m_pos * m_pos - a * a * ct * ct).sqrt()
+}
+
+/// Kerr Boyer-Lindquist frame-dragging angular velocity
+/// `omega = 2 M a r / ((r^2 + a^2)^2 - a^2 Delta sin^2(theta))`.
+pub fn kerr_frame_drag_omega(r: f64, m: f64, spin: f64, sin2_theta: f64) -> f64 {
+    let a = spin.clamp(-0.99, 0.99) * m
+    let delta = r * r - 2.0 * m * r + a * a
+    let r2_a2 = r * r + a * a
+    let denom = r2_a2 * r2_a2 - a * a * delta * sin2_theta.clamp(0.0, 1.0)
+    if denom <= 1e-12 {
+        return 0.0
+    }
+    (2.0 * m * a * r) / denom
+}
+
+/// Smooth tangential laminar deflection around a Kerr ergosphere centered at `(hx, hy)`
+/// whose event horizon `r_+` equals `horizon_r` exactly, enforcing hard keep-out `dist >= horizon_r`.
+pub fn kerr_laminar_deflect(
+    px: f64,
+    py: f64,
+    tx: f64,
+    ty: f64,
+    hx: f64,
+    hy: f64,
+    horizon_r: f64,
+    spin_mag: f64,
+) -> (f64, f64) {
+    if horizon_r <= 0.0 {
+        return (px, py)
+    }
+    let a_ratio = spin_mag.clamp(0.0, 0.9)
+    let m = horizon_r / (1.0 + (1.0 - a_ratio * a_ratio).sqrt())
+    let r_ergo = 2.0 * m
+    let dx = px - hx
+    let dy = py - hy
+    let dist = (dx * dx + dy * dy).sqrt()
+    if dist < r_ergo {
+        let cross = dx * (ty - hy) - dy * (tx - hx)
+        let sign = if cross >= 0.0 { 1.0 } else { -1.0 }
+        let tx_dir = if dist >= 1e-6 { -dy / dist } else { 0.0 }
+        let ty_dir = if dist >= 1e-6 { dx / dist } else { 1.0 }
+        let r_eff = if dist > horizon_r { dist } else { horizon_r }
+        let omega = kerr_frame_drag_omega(r_eff, m, a_ratio, 1.0)
+        let omega_h = kerr_frame_drag_omega(horizon_r, m, a_ratio, 1.0)
+        let swirl_frac = if omega_h > 1e-9 { (omega / omega_h).clamp(0.0, 1.0) } else { 0.0 }
+        let tang = swirl_frac * (r_ergo - horizon_r) * 0.45 * sign
+        let nx = px + tx_dir * tang
+        let ny = py + ty_dir * tang
+        let dx_n = nx - hx
+        let dy_n = ny - hy
+        let dist_n = (dx_n * dx_n + dy_n * dy_n).sqrt()
+        if dist_n < horizon_r {
+            if dist_n < 1e-6 {
+                nx = hx + horizon_r
+                ny = hy
+            } else {
+                let s = horizon_r / dist_n
+                nx = hx + dx_n * s
+                ny = hy + dy_n * s
+            }
+        }
+        return (nx, ny)
+    }
+    (px, py)
+}
+
+/// Divergence-free 2D Beltrami curl field for symmetry-breaking swarm lane braiding.
+pub fn beltrami_curl_2d(x: f64, y: f64, lambda: f64) -> (f64, f64) {
+    ((lambda * y).sin(), (lambda * x).sin())
+}
+
+/// Divergence-free 3D Arnold-Beltrami-Childress (ABC) flow (A = B = C = 1).
+/// Satisfies `curl(A) = -lambda * A` and `div(A) = 0`.
+pub fn beltrami_abc_3d(x: f64, y: f64, z: f64, lambda: f64) -> (f64, f64, f64) {
+    (
+        (lambda * y).sin() + (lambda * z).cos(),
+        (lambda * z).sin() + (lambda * x).cos(),
+        (lambda * x).sin() + (lambda * y).cos(),
+    )
+}
+
+/// Compute shifted, tilted allowed-speed reachability cone over `horizon_sec`,
+/// incorporating Kerr tangential frame-drag and eccentricity near an active shield.
+pub fn compute_reachability_cone(
+    x: f64,
+    y: f64,
+    drift_x: f64,
+    drift_y: f64,
+    max_speed: f64,
+    horizon_sec: f64,
+    shield_opt: Option<(f64, f64, f64)>,
+) -> ReachabilityCone {
+    let dt = if horizon_sec > 0.0 { horizon_sec } else { 0.0 }
+    let speed = if max_speed > 0.0 { max_speed } else { 0.0 }
+    let drag_x = 0.0
+    let drag_y = 0.0
+    let tilt_rad = 0.0
+    let eccentricity = 0.0
+
+    if shield_opt is .Some(sh) {
+        let hx = sh.0
+        let hy = sh.1
+        let hr = sh.2
+        if hr > 0.0 {
+            let dx = x - hx
+            let dy = y - hy
+            let dist = (dx * dx + dy * dy).sqrt()
+            let outer_r = hr * 2.2
+            if dist < outer_r {
+                let a_ratio = 0.9
+                let m = hr / (1.0 + (1.0 - a_ratio * a_ratio).sqrt())
+                let r_eff = if dist > hr { dist } else { hr }
+                let omega = kerr_frame_drag_omega(r_eff, m, a_ratio, 1.0)
+                let omega_h = kerr_frame_drag_omega(hr, m, a_ratio, 1.0)
+                let swirl = if omega_h > 1e-9 { (omega / omega_h).clamp(0.0, 1.0) } else { 0.0 }
+                let tx_dir = if dist >= 1e-6 { -dy / dist } else { 0.0 }
+                let ty_dir = if dist >= 1e-6 { dx / dist } else { 1.0 }
+                let drag_mag = swirl * speed * 0.45
+                drag_x = tx_dir * drag_mag
+                drag_y = ty_dir * drag_mag
+                tilt_rad = std.f64.atan2(dx, dy)
+                let prox = (1.0 - (dist / outer_r)).clamp(0.0, 1.0)
+                eccentricity = (prox * 0.65).clamp(0.0, 0.65)
+            }
+        }
+    }
+
+    let total_dx = drift_x + drag_x
+    let total_dy = drift_y + drag_y
+    ReachabilityCone {
+        cx: x + total_dx * dt,
+        cy: y + total_dy * dt,
+        drift_x: total_dx,
+        drift_y: total_dy,
+        radius: speed * dt,
+        tilt_rad,
+        eccentricity,
+    }
+}
+
+/// Test whether target `(tx, ty)` lies within the shifted, tilted allowed-speed ellipse.
+pub fn is_target_reachable(cone: ReachabilityCone, tx: f64, ty: f64) -> bool {
+    let rx = tx - cone.cx
+    let ry = ty - cone.cy
+    if cone.radius <= 0.0 {
+        return (rx * rx + ry * ry).sqrt() <= 1e-6
+    }
+    let c = cone.tilt_rad.cos()
+    let s = cone.tilt_rad.sin()
+    let u = rx * c + ry * s
+    let v = -rx * s + ry * c
+    let ecc = cone.eccentricity.clamp(0.0, 0.65)
+    let semi_major = cone.radius
+    let semi_minor = cone.radius * (1.0 - 0.5 * ecc)
+    let norm = (u * u) / (semi_major * semi_major) + (v * v) / (semi_minor * semi_minor)
+    norm <= 1.0 + 1e-9
+}
+
 /// 64-cursor Boids separation + target seeking + Co-Op Human Bubble deflection + lease clamping.
 pub fn plan_boids_step(
     agents: Vec<BoidsAgent>,
@@ -23,10 +208,15 @@ pub fn plan_boids_step(
         let a = agents[i]
         let dx_t = 0.0
         let dy_t = 0.0
-        if i < targets.len() {
+        let tx = a.x
+        let ty = a.y
+        let has_tgt = i < targets.len()
+        if has_tgt {
             let tgt = targets[i]
-            dx_t = tgt.x - a.x
-            dy_t = tgt.y - a.y
+            tx = tgt.x
+            ty = tgt.y
+            dx_t = tx - a.x
+            dy_t = ty - a.y
         }
 
         // Pairwise inverse-distance Boids separation
@@ -50,6 +240,12 @@ pub fn plan_boids_step(
                     let push = ((rep_r - dist) / rep_r) * (rep_r * 0.55)
                     rx += (dx / dist) * push
                     ry += (dy / dist) * push
+                    if dist < rep_r * 0.35 {
+                        let curl = beltrami_curl_2d(a.x, a.y, 0.045)
+                        let curl_scale = rep_r * 0.14
+                        rx += curl.0 * curl_scale
+                        ry += curl.1 * curl_scale
+                    }
                 }
             }
         }
@@ -69,25 +265,17 @@ pub fn plan_boids_step(
         let nx = a.x + step_x
         let ny = a.y + step_y
 
-        // Hard Co-Op Human Bubble force-field deflection
+        // Hard Co-Op Human Bubble force-field deflection (Kerr ergosphere laminar routing)
         if shield_opt is .Some(shield) {
             let hx = shield.0
             let hy = shield.1
             let hr = shield.2
             if hr > 0.0 {
-                let dx = nx - hx
-                let dy = ny - hy
-                let dist = (dx * dx + dy * dy).sqrt()
-                if dist < hr {
-                    if dist < 1e-3 {
-                        nx = hx + hr
-                        ny = hy
-                    } else {
-                        let s = hr / dist
-                        nx = hx + dx * s
-                        ny = hy + dy * s
-                    }
-                }
+                let tgt_x = if has_tgt { tx } else { nx }
+                let tgt_y = if has_tgt { ty } else { ny }
+                let routed = kerr_laminar_deflect(nx, ny, tgt_x, tgt_y, hx, hy, hr, 0.9)
+                nx = routed.0
+                ny = routed.1
             }
         }
 
@@ -140,15 +328,18 @@ pub fn smooth_trajectory(
             let ay = shield.1
             let ar = shield.2
             if ar > 0.0 && i > 0 && i + 1 < n {
+                let clear_r = ar + 1.5
+                let routed = kerr_laminar_deflect(px, py, to_x, to_y, ax, ay, clear_r, 0.9)
+                px = routed.0
+                py = routed.1
                 let vx = px - ax
                 let vy = py - ay
                 let d = (vx * vx + vy * vy).sqrt()
-                if d < ar {
+                if d < clear_r {
                     let nx = if d > 1e-6 { vx / d } else { perp_x }
                     let ny = if d > 1e-6 { vy / d } else { perp_y }
-                    let push = ar + 1.5
-                    px = ax + nx * push
-                    py = ay + ny * push
+                    px = ax + nx * clear_r
+                    py = ay + ny * clear_r
                 }
             }
         }

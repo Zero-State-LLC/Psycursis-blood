@@ -1,7 +1,7 @@
   /* Psycursis Visual Engine — Stage 2 Effect: Focus Lens (10) */
   (() => {
     const MAX_LENSES = 8;
-    const LENS_STRIDE = 8; // (x, y, radius, strength, r, g, b, alpha)
+    const LENS_STRIDE = 10; // (x, y, radius, strength, r, g, b, alpha, vx, vy)
     const LENS_IDLE_MS = 480;
     const LENS_PROBE_ID = '__psy_lens_disp_map';
     const LENS_SVG_NS = 'http://www.w3.org/2000/svg';
@@ -13,6 +13,9 @@
     const lensDisp = new Float32Array(MAX_LENSES);
     const lensLastX = new Float32Array(MAX_LENSES);
     const lensLastY = new Float32Array(MAX_LENSES);
+    const lensVx = new Float32Array(MAX_LENSES);
+    const lensVy = new Float32Array(MAX_LENSES);
+    const lensFieldData = new Float32Array(MAX_LENSES * 4);
     const lensRad = new Float32Array(MAX_LENSES);
     const lensCol = new Float32Array(MAX_LENSES * 3);
     const lensDomNodes = new Array(MAX_LENSES);
@@ -47,6 +50,8 @@
     let locLensLight = null;
     let locLensTime = null;
     let locLensMode = null;
+    let locLensAll = null;
+    let locLensCount = null;
     let lastTimeSec = 0;
     let lensLayerRef = null;
 
@@ -54,37 +59,87 @@
     layout(location = 0) in vec2 a_corner;
     layout(location = 1) in vec4 a_geom;
     layout(location = 2) in vec4 a_col;
+    layout(location = 3) in vec2 a_vel;
     uniform vec2 u_res;
     out vec2 v_uv;
+    out vec2 v_screenPos;
+    flat out vec2 v_center;
     out float v_rad;
     out float v_str;
     out vec4 v_col;
+    out vec2 v_vel;
     void main() {
       float r = a_geom.z;
-      float pad = r * 1.42 + 6.0;
+      float pad = r * 1.65 + 12.0;
       vec2 pos = a_geom.xy + a_corner * pad;
       vec2 ndc = (pos / u_res) * 2.0 - 1.0;
       gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
       v_uv = a_corner * (pad / max(r, 1.0));
+      v_screenPos = pos;
+      v_center = a_geom.xy;
       v_rad = r;
       v_str = a_geom.w;
       v_col = a_col;
+      v_vel = a_vel;
     }`;
 
     const LENS_FS = `#version 300 es
     precision mediump float;
     in vec2 v_uv;
+    in vec2 v_screenPos;
+    flat in vec2 v_center;
     in float v_rad;
     in float v_str;
     in vec4 v_col;
+    in vec2 v_vel;
     uniform float u_light;
     uniform float u_time;
     uniform float u_backdrop;
+    uniform vec4 u_allLenses[${MAX_LENSES}];
+    uniform int u_lensCount;
     out vec4 outColor;
     void main() {
-      float d = length(v_uv);
-      if (d > 1.42) discard;
-      float ang = atan(v_uv.y, v_uv.x);
+      // Velocity-aligned optical shear (Lambda_Omega L_mu_nu)
+      float vSpeed = length(v_vel);
+      vec2 uvMetric = v_uv;
+      if (vSpeed > 0.01) {
+        vec2 vDir = v_vel / vSpeed;
+        float along = dot(v_uv, vDir);
+        vec2 perp = v_uv - vDir * along;
+        float shear = clamp(vSpeed, 0.0, 1.0) * 0.14;
+        uvMetric = vDir * (along / (1.0 + shear)) + perp * (1.0 + shear * 0.42);
+        uvMetric -= vDir * (shear * 0.16 * smoothstep(0.0, 1.0, length(v_uv)));
+      }
+      float d = length(uvMetric);
+      if (d > 1.55 && length(v_uv) > 1.58) discard;
+
+      // Gordon Polarizable-Vacuum Optical Metric: K(x) = 1 + sum_j alpha_j exp(-d_j^2 / (2 sigma_j^2))
+      float kExcess = 0.0;
+      float otherField = 0.0;
+      bool matchedSelf = false;
+      for (int j = 0; j < ${MAX_LENSES}; j++) {
+        if (j >= u_lensCount) break;
+        vec4 lj = u_allLenses[j];
+        float rj = max(lj.z, 1.0);
+        float ej = lj.w;
+        vec2 dj = v_screenPos - lj.xy;
+        float sig = 0.56 * rj;
+        float term = ej * exp(-dot(dj, dj) / (2.0 * sig * sig));
+        kExcess += term;
+        if (!matchedSelf && dot(lj.xy - v_center, lj.xy - v_center) < 1.0 && abs(rj - v_rad) < 0.75) {
+          matchedSelf = true;
+        } else {
+          otherField += term;
+        }
+      }
+      float K = 1.0 + kExcess;
+      float otherFactor = clamp(otherField * 3.8, 0.0, 1.0);
+      float bridgeCore = smoothstep(0.14, 0.36, kExcess) * smoothstep(0.95, 0.42, kExcess) * smoothstep(0.03, 0.22, otherField);
+      float rimDelta = (kExcess - 0.215) / 0.065;
+      float metricRim = exp(-(rimDelta * rimDelta)) * otherFactor;
+      float clipFade = 1.0 - smoothstep(0.20, 0.52, otherField) * 0.72;
+
+      float ang = atan(uvMetric.y, uvMetric.x);
       float alpha = v_col.a;
       float rimWidth = max(0.055, 2.8 / max(v_rad, 16.0));
 
@@ -104,7 +159,7 @@
 
       // Crisp inner Fresnel sheen (kept low so text inside remains sharp)
       float fresnel = pow(smoothstep(0.55, 1.0, d), 2.4) * smoothstep(1.06, 0.96, d);
-      float outerHalo = exp(-max(d - 1.0, 0.0) * 6.5) * smoothstep(1.42, 0.98, d);
+      float outerHalo = exp(-max(d - 1.0, 0.0) * 6.5) * smoothstep(1.46, 0.98, d);
 
       // Scale down interior sheen when real SVG backdrop refraction is active
       float interiorScale = mix(1.0, 0.35, u_backdrop);
@@ -125,8 +180,11 @@
         float halo = outerHalo * 0.24 * (0.65 + 0.35 * v_str);
         float rimGlow = max(ringR, max(ringG, ringB)) * caustic;
         float glass = fresnel * 0.15 * interiorScale * (0.6 + 0.4 * v_str);
-        col = chroma * (0.85 * caustic) + tint * (halo + glass);
-        outA = clamp((rimGlow * 0.82 + halo + glass) * alpha, 0.0, 0.90);
+        float bridgeGlow = (metricRim * 0.72 + bridgeCore * 0.22) * caustic;
+        float kIndexBoost = clamp((K - 1.0) * 0.22, 0.0, 0.28);
+        vec3 bridgeTint = mix(cobalt, teal, 0.52 + 0.35 * sin(u_time * 1.8 + kExcess * 8.0));
+        col = chroma * (0.85 * caustic * clipFade) + tint * (halo + glass) + bridgeTint * bridgeGlow * (0.85 + kIndexBoost);
+        outA = clamp((rimGlow * 0.82 * clipFade + halo + glass + bridgeGlow * 0.82) * alpha, 0.0, 0.90);
         col = min(col * alpha, vec3(outA));
       } else {
         // Daylight light mode: graphite-rimmed Focus Lens (#0D1520 outer bevel, white inner specular)
@@ -136,9 +194,13 @@
         float outerRim = (ringR * 0.35 + ringG * 0.55 + ringB * 0.35) * (0.62 + 0.38 * caustic);
         float glass = fresnel * 0.08 * interiorScale;
         float edgeShade = outerHalo * 0.11;
-        outA = clamp((outerRim * 0.68 + innerSpec * 0.52 + glass + edgeShade) * alpha, 0.0, 0.64);
+        float bridgeBevel = metricRim * 0.58 * (0.65 + 0.35 * caustic);
+        float bridgeGlass = bridgeCore * 0.10 * interiorScale;
+        float specDelta = (kExcess - 0.275) / 0.032;
+        float bridgeSpec = exp(-(specDelta * specDelta)) * otherFactor * 0.42;
+        outA = clamp((outerRim * 0.68 * clipFade + innerSpec * 0.52 * clipFade + glass + edgeShade + bridgeBevel + bridgeGlass + bridgeSpec) * alpha, 0.0, 0.64);
         vec3 rimCol = mix(graphite, cobalt, lobe1 * 0.30);
-        vec3 finalCol = mix(rimCol, vec3(1.0), clamp(innerSpec * 0.85, 0.0, 1.0));
+        vec3 finalCol = mix(rimCol, vec3(1.0), clamp((innerSpec * clipFade + bridgeSpec) * 0.85, 0.0, 1.0));
         col = finalCol * outA;
       }
 
@@ -427,6 +489,9 @@
       glRef.enableVertexAttribArray(2);
       glRef.vertexAttribPointer(2, 4, glRef.FLOAT, false, bstride, 16);
       glRef.vertexAttribDivisor(2, 1);
+      glRef.enableVertexAttribArray(3);
+      glRef.vertexAttribPointer(3, 2, glRef.FLOAT, false, bstride, 32);
+      glRef.vertexAttribDivisor(3, 1);
 
       glRef.bindVertexArray(null);
 
@@ -434,6 +499,8 @@
       locLensLight = glRef.getUniformLocation(progLens, 'u_light');
       locLensTime = glRef.getUniformLocation(progLens, 'u_time');
       locLensMode = glRef.getUniformLocation(progLens, 'u_backdrop');
+      locLensAll = glRef.getUniformLocation(progLens, 'u_allLenses[0]');
+      locLensCount = glRef.getUniformLocation(progLens, 'u_lensCount');
       return true;
     }
 
@@ -452,6 +519,8 @@
       locLensLight = null;
       locLensTime = null;
       locLensMode = null;
+      locLensAll = null;
+      locLensCount = null;
       glRef = null;
     }
 
@@ -474,6 +543,8 @@
               hideAllDomLenses();
               for (let i = 0; i < MAX_LENSES; i++) {
                 lensEnergy[i] = 0;
+                lensVx[i] = 0;
+                lensVy[i] = 0;
                 slotByPid[i] = -1;
               }
               activeSlotCount = 0;
@@ -489,6 +560,8 @@
               hideAllDomLenses();
               for (let i = 0; i < MAX_LENSES; i++) {
                 lensEnergy[i] = 0;
+                lensVx[i] = 0;
+                lensVy[i] = 0;
                 slotByPid[i] = -1;
               }
               activeSlotCount = 0;
@@ -570,6 +643,8 @@
             slotByPid[slot] = pid;
             lensLastX[slot] = c.rx;
             lensLastY[slot] = c.ry;
+            lensVx[slot] = 0;
+            lensVy[slot] = 0;
           }
           matchedMask |= (1 << slot);
 
@@ -579,8 +654,24 @@
           const unc = Math.max(0, Math.min(1, 1.0 - (c.sigConfidence == null ? 1 : c.sigConfidence))) + (c.sigHealMode ? 0.35 : 0);
           const targetR = (c.isPrime ? 44 : 34) + speedNorm * 22 + (hasFocus ? 12 * Math.min(1, unc + 0.35) : 0);
           lensDisp[slot] = hasFocus ? Math.min(1, 0.14 + unc * 0.9) : Math.min(1, 0.25 + speedNorm * 0.55);
-          lensLastX[slot] += (c.rx - lensLastX[slot]) * 0.45;
-          lensLastY[slot] += (c.ry - lensLastY[slot]) * 0.45;
+          const prevX = lensLastX[slot];
+          const prevY = lensLastY[slot];
+          const nextX = prevX + (c.rx - prevX) * 0.45;
+          const nextY = prevY + (c.ry - prevY) * 0.45;
+          lensLastX[slot] = nextX;
+          lensLastY[slot] = nextY;
+          const invDt = 1.0 / Math.max(dt * 0.001, 0.008);
+          const rawVx = (nextX - prevX) * invDt;
+          const rawVy = (nextY - prevY) * invDt;
+          const cvx = c.vx || 0;
+          const cvy = c.vy || 0;
+          const targetVx = Math.abs(rawVx) > Math.abs(cvx) * 0.35 ? rawVx : cvx;
+          const targetVy = Math.abs(rawVy) > Math.abs(cvy) * 0.35 ? rawVy : cvy;
+          const velBlend = Math.min(1, dt * 0.018);
+          lensVx[slot] += (targetVx - lensVx[slot]) * velBlend;
+          lensVy[slot] += (targetVy - lensVy[slot]) * velBlend;
+          if (Math.abs(lensVx[slot]) < 0.5) lensVx[slot] = 0;
+          if (Math.abs(lensVy[slot]) < 0.5) lensVy[slot] = 0;
           if (lensEnergy[slot] < 0.02) {
             lensRad[slot] = targetR;
           } else {
@@ -599,12 +690,19 @@
         let count = 0;
         let keepAlive = false;
         const useBackdrop = lensMode === 'svg-backdrop';
+        const velDecay = Math.pow(0.78, dt / 16.7);
 
         for (let s = 0; s < MAX_LENSES; s++) {
           if ((matchedMask & (1 << s)) === 0) {
             lensEnergy[s] *= fadeOutRate;
+            lensVx[s] *= velDecay;
+            lensVy[s] *= velDecay;
+            if (Math.abs(lensVx[s]) < 0.5) lensVx[s] = 0;
+            if (Math.abs(lensVy[s]) < 0.5) lensVy[s] = 0;
             if (lensEnergy[s] < 0.008) {
               lensEnergy[s] = 0;
+              lensVx[s] = 0;
+              lensVy[s] = 0;
               slotByPid[s] = -1;
             }
           }
@@ -614,6 +712,8 @@
             const r = lensRad[s];
             const co = s * 3;
             const off = count * LENS_STRIDE;
+            const vmag = Math.hypot(lensVx[s], lensVy[s]);
+            const vScale = vmag > 1e-3 ? Math.min(1.0, vmag / 420.0) / vmag : 0.0;
             lensData[off] = lensLastX[s];
             lensData[off + 1] = lensLastY[s];
             lensData[off + 2] = r;
@@ -622,6 +722,13 @@
             lensData[off + 5] = lensCol[co + 1];
             lensData[off + 6] = lensCol[co + 2];
             lensData[off + 7] = e;
+            lensData[off + 8] = lensVx[s] * vScale;
+            lensData[off + 9] = lensVy[s] * vScale;
+            const fOff = count * 4;
+            lensFieldData[fOff] = lensLastX[s];
+            lensFieldData[fOff + 1] = lensLastY[s];
+            lensFieldData[fOff + 2] = r;
+            lensFieldData[fOff + 3] = e;
             count++;
 
             if (useBackdrop) {
@@ -655,10 +762,12 @@
         const isBackdrop = lensMode === 'svg-backdrop' ? 1.0 : 0.0;
 
         g.useProgram(progLens);
-        g.uniform2f(locLensRes, ctx.width, ctx.height);
-        g.uniform1f(locLensLight, isLight);
-        g.uniform1f(locLensTime, lastTimeSec);
-        g.uniform1f(locLensMode, isBackdrop);
+        if (locLensRes) g.uniform2f(locLensRes, ctx.width, ctx.height);
+        if (locLensLight) g.uniform1f(locLensLight, isLight);
+        if (locLensTime) g.uniform1f(locLensTime, lastTimeSec);
+        if (locLensMode) g.uniform1f(locLensMode, isBackdrop);
+        if (locLensAll) g.uniform4fv(locLensAll, lensFieldData);
+        if (locLensCount) g.uniform1i(locLensCount, activeSlotCount);
 
         g.bindVertexArray(vaoLens);
         g.bindBuffer(g.ARRAY_BUFFER, bufLensInst);
@@ -698,6 +807,8 @@
         activeSlotCount = 0;
         for (let i = 0; i < MAX_LENSES; i++) {
           lensEnergy[i] = 0;
+          lensVx[i] = 0;
+          lensVy[i] = 0;
           slotByPid[i] = -1;
         }
       },

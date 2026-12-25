@@ -451,3 +451,115 @@ test "encode_ppm and rgba_to_ppm emit valid P6 headers and payloads" {
     // Transparent pixel composites to backdrop (4, 8, 18)
     assert comp_ppm[11] == 4 && comp_ppm[12] == 8 && comp_ppm[13] == 18
 }
+
+test "kerr benchmark at M=1.0 spin=0.9 matches analytical horizon, ergosphere, and frame drag" {
+    let m = 1.0
+    let spin = 0.9
+    let r_plus = kerr_horizon_radius(m, spin)
+    assert (r_plus - 1.4359).abs() < 1e-3
+
+    let r_ergo_eq = kerr_ergosphere_radius(m, spin, 0.0)
+    assert (r_ergo_eq - 2.0).abs() < 1e-9
+
+    let r_ergo_pole = kerr_ergosphere_radius(m, spin, 1.0)
+    assert (r_ergo_pole - r_plus).abs() < 1e-9
+
+    assert (kerr_frame_drag_omega(8.0, m, spin, 1.0) - 0.00346).abs() < 1e-3
+    assert (kerr_frame_drag_omega(4.0, m, spin, 1.0) - 0.02614).abs() < 1e-3
+    assert (kerr_frame_drag_omega(2.0, m, spin, 1.0) - 0.16014).abs() < 1e-3
+    assert (kerr_frame_drag_omega(r_plus, m, spin, 1.0) - 0.3134).abs() < 1e-3
+
+    // Degenerate/negative inputs stay safe
+    assert kerr_horizon_radius(-5.0, 0.9) == 0.0
+    assert kerr_ergosphere_radius(-5.0, 0.9, 0.5) == 0.0
+    assert kerr_frame_drag_omega(0.0, 0.0, 0.9, 1.0) == 0.0
+}
+
+test "kerr laminar deflection never breaches yield horizon" (seed: u64) {
+    let hx = 250.0
+    let hy = 200.0
+    let hr = 48.0
+    let s = seed
+    for _ in 0..64 {
+        s = next_rand(s)
+        let px = hx + (((s >> 32) % 240).to_f64() - 120.0)
+        s = next_rand(s)
+        let py = hy + (((s >> 32) % 240).to_f64() - 120.0)
+        s = next_rand(s)
+        let tx = hx + (((s >> 32) % 240).to_f64() - 120.0)
+        s = next_rand(s)
+        let ty = hy + (((s >> 32) % 240).to_f64() - 120.0)
+        let out = kerr_laminar_deflect(px, py, tx, ty, hx, hy, hr, 0.9)
+        let dx = out.0 - hx
+        let dy = out.1 - hy
+        let dist = (dx * dx + dy * dy).sqrt()
+        assert dist >= hr - 1e-6
+    }
+
+    // Head-on agent aimed straight through shield center acquires non-zero tangential displacement
+    let head_on = kerr_laminar_deflect(hx + hr * 0.5, hy, hx - 100.0, hy, hx, hy, hr, 0.9)
+    let d_ho = ((head_on.0 - hx) * (head_on.0 - hx) + (head_on.1 - hy) * (head_on.1 - hy)).sqrt()
+    assert d_ho >= hr - 1e-6
+    assert (head_on.1 - hy).abs() > 1.0
+
+    // Non-positive horizon returns unchanged position
+    let pass = kerr_laminar_deflect(12.0, 34.0, 56.0, 78.0, hx, hy, 0.0, 0.9)
+    assert pass.0 == 12.0 && pass.1 == 34.0
+}
+
+test "beltrami 3d ABC flow satisfies curl equals lambda A and zero divergence" (seed: u64) {
+    let eps = 1e-5
+    let tol = 1e-4
+    let lambda = 1.35
+    let s = seed
+    for _ in 0..32 {
+        s = next_rand(s)
+        let x = (((s >> 32) % 1000).to_f64() / 100.0) - 5.0
+        s = next_rand(s)
+        let y = (((s >> 32) % 1000).to_f64() / 100.0) - 5.0
+        s = next_rand(s)
+        let z = (((s >> 32) % 1000).to_f64() / 100.0) - 5.0
+
+        let a = beltrami_abc_3d(x, y, z, lambda)
+        let xp = beltrami_abc_3d(x + eps, y, z, lambda)
+        let xm = beltrami_abc_3d(x - eps, y, z, lambda)
+        let yp = beltrami_abc_3d(x, y + eps, z, lambda)
+        let ym = beltrami_abc_3d(x, y - eps, z, lambda)
+        let zp = beltrami_abc_3d(x, y, z + eps, lambda)
+        let zm = beltrami_abc_3d(x, y, z - eps, lambda)
+
+        let inv2e = 0.5 / eps
+        let dux_dx = (xp.0 - xm.0) * inv2e
+        let duy_dy = (yp.1 - ym.1) * inv2e
+        let duz_dz = (zp.2 - zm.2) * inv2e
+        let div = dux_dx + duy_dy + duz_dz
+        assert div.abs() < tol
+
+        let curl_x = (yp.2 - ym.2) * inv2e - (zp.1 - zm.1) * inv2e
+        let curl_y = (zp.0 - zm.0) * inv2e - (xp.2 - xm.2) * inv2e
+        let curl_z = (xp.1 - xm.1) * inv2e - (yp.0 - ym.0) * inv2e
+        // For A = (sin(ly)+cos(lz), sin(lz)+cos(lx), sin(lx)+cos(ly)), curl(A) = -lambda * A
+        assert (curl_x + lambda * a.0).abs() < tol
+        assert (curl_y + lambda * a.1).abs() < tol
+        assert (curl_z + lambda * a.2).abs() < tol
+    }
+}
+
+test "reachability cone accepts in-cone targets, prunes out-of-cone, and bends near shield" {
+    let open = compute_reachability_cone(100.0, 100.0, 20.0, 0.0, 40.0, 2.0, .None)
+    assert (open.cx - 140.0).abs() < 1e-9
+    assert (open.cy - 100.0).abs() < 1e-9
+    assert (open.radius - 80.0).abs() < 1e-9
+    assert open.eccentricity == 0.0
+    assert is_target_reachable(open, 140.0, 100.0)
+    assert is_target_reachable(open, 210.0, 100.0)
+    assert !is_target_reachable(open, 230.0, 100.0)
+    assert !is_target_reachable(open, 10.0, 100.0)
+
+    let shielded = compute_reachability_cone(150.0, 100.0, 0.0, 0.0, 50.0, 1.0, .Some((100.0, 100.0, 40.0)))
+    assert shielded.eccentricity > 0.0
+    assert shielded.eccentricity <= 0.65
+    assert shielded.drift_y.abs() > 0.0
+    assert is_target_reachable(shielded, shielded.cx, shielded.cy)
+    assert !is_target_reachable(shielded, shielded.cx + 200.0, shielded.cy)
+}

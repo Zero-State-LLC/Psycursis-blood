@@ -400,6 +400,11 @@ test "overlay js compactor and watch ui zero unsafe sinks" {
     assert html.contains("id=\"pause-btn\"")
     assert html.contains("id=\"motion-toggle\"")
     assert html.contains("id=\"strata-reset\"")
+    assert html.contains("probedCursorId")
+    assert html.contains("EXACT")
+    assert html.contains("MODEL")
+    assert html.contains("OPEN")
+    assert html.contains("tier-pill")
     assert html.contains("/control/telemetry")
     assert html.contains("/control/webmcp")
     assert html.contains("/control/act")
@@ -469,4 +474,43 @@ test "seeded sightlines scoring is deterministic" (seed: u64) {
     assert winners == 1
     assert r1[1].status == "denied" && r1[1].probability == 0.0
     assert r1[2].status == "selected"
+}
+
+test "classify_evidence_tier maps all three tiers" {
+    assert classify_evidence_tier(true, true) == "exact"
+    assert classify_evidence_tier(true, false) == "exact"
+    assert classify_evidence_tier(false, true) == "model"
+    assert classify_evidence_tier(false, false) == "open"
+}
+
+test "score_sightlines_with_reachability prunes unreachable cone" {
+    let cands: Vec<SightlineCandidate> = [
+        SightlineCandidate { id: "far", label: "Far Button", base_score: 0.99, denied: false, rule: "" },
+        SightlineCandidate { id: "deny", label: "Delete", base_score: 0.95, denied: true, rule: "destructive" },
+        SightlineCandidate { id: "near", label: "Confirm", base_score: 0.75, denied: false, rule: "" },
+    ]
+    let tx: Vec<f64> = [400.0, 110.0, 120.0]
+    let ty: Vec<f64> = [400.0, 100.0, 105.0]
+    let out = score_sightlines_with_reachability(cands, 100.0, 100.0, tx, ty, 10.0, 0.0, 40.0, 42u64)
+    assert out.len() == 3
+
+    assert out[0].id == "far"
+    assert !out[0].reachable
+    assert out[0].status == "unreachable"
+    assert out[0].evidence_tier == "exact"
+    assert out[0].probability == 0.0
+    assert out[0].seed_nonce == 0u64
+    assert out[0].rule == "unreachable_cone"
+
+    assert out[1].id == "deny"
+    assert out[1].reachable
+    assert out[1].status == "denied"
+    assert out[1].evidence_tier == "exact"
+    assert out[1].probability == 0.0
+
+    assert out[2].id == "near"
+    assert out[2].reachable
+    assert out[2].status == "selected"
+    assert out[2].evidence_tier == "model"
+    assert out[2].probability > 0.0
 }
