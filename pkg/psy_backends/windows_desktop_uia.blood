@@ -1,0 +1,715 @@
+namespace psy_backends
+
+// ---------------------------------------------------------------------------
+// Optional Windows native COM / UI Automation / DWM desktop adapter
+// ---------------------------------------------------------------------------
+
+pub const WINDOWS_UIA_MAX_LANES: u64 = 16
+pub const WINDOWS_UIA_BACKEND_NAME: str = "windows_desktop_uia"
+pub const WINDOWS_UIA_UNAVAILABLE_MSG: str = "Windows UI Automation is unavailable on this host"
+
+/// Supported `desktop_windows` operation modes.
+@derive(Eq, Show)
+pub enum DesktopWindowsMode {
+    Run,
+    Watch,
+    Read,
+    Wall,
+    Arrange,
+    Restore,
+}
+
+pub fn DesktopWindowsMode.as_str(mode: DesktopWindowsMode) -> str {
+    match mode {
+        .Run => "run",
+        .Watch => "watch",
+        .Read => "read",
+        .Wall => "wall",
+        .Arrange => "arrange",
+        .Restore => "restore",
+    }
+}
+
+pub fn parse_desktop_windows_mode(raw: str) -> DesktopWindowsMode fails { psy_types.PsyError } {
+    let m = psy_domain.ascii_lower(raw.trim())
+    if m.is_empty() || m == "run" {
+        return .Run
+    }
+    if m == "watch" {
+        return .Watch
+    }
+    if m == "read" {
+        return .Read
+    }
+    if m == "wall" {
+        return .Wall
+    }
+    if m == "arrange" {
+        return .Arrange
+    }
+    if m == "restore" {
+        return .Restore
+    }
+    fail psy_types.PsyError.invalid(
+        "unknown desktop_windows mode '$raw' (expected one of: run, watch, read, wall, arrange, restore)"
+    )
+}
+
+// ---------------------------------------------------------------------------
+// PowerShell string escaping & injection defense
+// ---------------------------------------------------------------------------
+
+/// Strip ASCII control characters except tab (0x09), LF (0x0A), and CR (0x0D).
+pub fn ps_strip_control_chars(value: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(value.len())
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b == 9u8 || b == 10u8 || b == 13u8 || (b >= 32u8 && b != 127u8) {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// True if UTF-8 sequence starting at `idx` is a Unicode single-quote delimiter
+/// that PowerShell's parser accepts as closing a `'...'` literal:
+/// U+2018 (`E2 80 98`), U+2019 (`E2 80 99`), U+201A (`E2 80 9A`), U+201B (`E2 80 9B`).
+priv fn is_ps_unicode_single_quote_at(s: str, idx: u64) -> bool {
+    if idx + 2 >= s.len() {
+        return false
+    }
+    let b0 = s.byte(idx)
+    let b1 = s.byte(idx + 1)
+    let b2 = s.byte(idx + 2)
+    b0 == 0xE2u8 && b1 == 0x80u8 && b2 >= 0x98u8 && b2 <= 0x9Bu8
+}
+
+/// Escape an untrusted string into a safe single-line PowerShell single-quoted expression.
+///
+/// Defenses:
+/// - Wraps content in single quotes so `$var`, `$(...)`, backticks, `;`, `|`, and `"` stay literal.
+/// - Doubles ASCII single quotes (`'` -> `''`).
+/// - Neutralizes PowerShell Unicode single-quote delimiters (`U+2018..U+201B` -> `''`).
+/// - Emits CR, LF, and TAB via `' + [char]N + '` so scripts remain strictly single-line
+///   while preserving the exact runtime string value.
+/// - Strips NUL and all other ASCII control characters (`0x00..0x08`, `0x0B`, `0x0C`, `0x0E..0x1F`, `0x7F`).
+pub fn ps_escape_single_quoted(value: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(value.len() + 2)
+    out.push_byte(39u8)
+    let i: u64 = 0
+    let n = value.len()
+    while i < n {
+        if is_ps_unicode_single_quote_at(value, i) {
+            out.push_byte(39u8)
+            out.push_byte(39u8)
+            i = i + 3
+            continue
+        }
+        let b = value.byte(i)
+        if b == 39u8 {
+            out.push_byte(39u8)
+            out.push_byte(39u8)
+        } else if b == 9u8 {
+            out.push_str("' + [char]9 + '")
+        } else if b == 10u8 {
+            out.push_str("' + [char]10 + '")
+        } else if b == 13u8 {
+            out.push_str("' + [char]13 + '")
+        } else if b >= 32u8 && b != 127u8 {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    out.push_byte(39u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Format a slice of strings as a safely escaped PowerShell array literal `@('a', 'b')`.
+pub fn ps_escape_str_array(items: [str]) -> str {
+    if items.len() == 0 {
+        return "@()"
+    }
+    let parts: Vec<str> = []
+    for i in 0..items.len() {
+        parts.push(ps_escape_single_quoted(items[i]))
+    }
+    "@(${std.text.join(parts, ", ")})"
+}
+
+// ---------------------------------------------------------------------------
+// UIA element & step safety guards
+// ---------------------------------------------------------------------------
+
+/// Observed UI Automation element metadata inspected before any action runs.
+@derive(Eq, Show, std.Json)
+pub struct UiaElementSnapshot {
+    pub name: str = "",
+    pub automation_id: str = "",
+    pub control_type: str = "",
+    pub is_password: bool = false,
+    pub is_enabled: bool = true,
+    pub is_offscreen: bool = false,
+    pub has_modal_blocker: bool = false,
+    pub modal_title: str = "",
+}
+
+/// Structured result of evaluating password, disabled, modal, and destructive guards.
+@derive(Eq, Show, std.Json)
+pub struct UiaGuardDecision {
+    pub allowed: bool,
+    pub reason_code: str,
+    pub message: str,
+}
+
+priv fn guard_allow() -> UiaGuardDecision {
+    UiaGuardDecision {
+        allowed: true,
+        reason_code: "ok",
+        message: "",
+    }
+}
+
+priv fn guard_deny(code: str, message: str) -> UiaGuardDecision {
+    UiaGuardDecision {
+        allowed: false,
+        reason_code: code.clone(),
+        message: message.clone(),
+    }
+}
+
+priv fn is_password_label(label: str) -> bool {
+    let low = psy_domain.ascii_lower(psy_domain.collapse_ws(psy_domain.strip_invisible_unicode(label)))
+    if low.is_empty() {
+        return false
+    }
+    low.contains("password")
+        || low.contains("passwd")
+        || low.contains("passphrase")
+        || low.contains("secret key")
+        || low.contains("api key")
+        || low.contains("one-time code")
+}
+
+/// Evaluate password, disabled, modal, and destructive guards on a UIA element snapshot.
+pub fn check_uia_element_safety(
+    elem: UiaElementSnapshot,
+    action_kind: str,
+    allow_destructive: bool,
+    allow_modal: bool,
+) -> UiaGuardDecision {
+    let kind = psy_domain.ascii_lower(action_kind.trim())
+    let is_write = kind == "write"
+    let is_read = kind == "read"
+    let is_press = kind == "press"
+    let is_wait = kind == "wait_for" || kind == "wait_gone"
+    let ct_low = psy_domain.ascii_lower(elem.control_type.trim())
+
+    // 1. Password guard: never read, write, or invoke password controls.
+    if elem.is_password || ct_low == "passwordbox" {
+        return guard_deny(
+            "password_field_blocked",
+            "Refusing to act on password-protected UIA control '${elem.name}'",
+        )
+    }
+    if (is_write || is_read) && (is_password_label(elem.name) || is_password_label(elem.automation_id)) {
+        return guard_deny(
+            "password_field_blocked",
+            "Refusing to $kind sensitive/password UIA control '${elem.name}'",
+        )
+    }
+
+    // 2. Disabled guard: never invoke or type into disabled controls.
+    if !elem.is_enabled && (is_press || is_write) {
+        return guard_deny(
+            "element_disabled",
+            "Refusing to $kind disabled UIA control '${elem.name}'",
+        )
+    }
+
+    // 3. Modal blocker guard: refuse acting behind an active modal dialog unless opted in.
+    if elem.has_modal_blocker && !allow_modal && !is_wait {
+        let title_note = if elem.modal_title.trim().is_empty() {
+            ""
+        } else {
+            " ('${elem.modal_title}')"
+        }
+        return guard_deny(
+            "modal_blocked",
+            "Refusing to $kind UIA control '${elem.name}' while modal dialog$title_note blocks interaction",
+        )
+    }
+
+    // 4. Destructive guard: block destructive invoke targets unless explicitly allowed.
+    if !allow_destructive && (is_press || (!is_read && !is_wait && !is_write)) {
+        if psy_domain.is_destructive_text(elem.name) || psy_domain.is_destructive_text(elem.automation_id) {
+            return guard_deny(
+                "destructive_blocked",
+                "Refusing destructive UIA action on '${elem.name}' (pass allow_destructive=true to override)",
+            )
+        }
+    }
+
+    guard_allow()
+}
+
+/// Pre-flight guard evaluated on declarative `DesktopLaneStep` entries before dispatch.
+pub fn check_uia_step_safety(
+    step: psy_domain.DesktopLaneStep,
+    allow_destructive: bool,
+) -> UiaGuardDecision {
+    let kind = psy_domain.ascii_lower(step.kind.trim())
+    if kind == "write" && is_password_label(step.into) {
+        return guard_deny(
+            "password_field_blocked",
+            "Refusing to write into password-like field '${step.into}'",
+        )
+    }
+    if kind == "read" && is_password_label(step.text) {
+        return guard_deny(
+            "password_field_blocked",
+            "Refusing to read from password-like control '${step.text}'",
+        )
+    }
+    if kind == "press" && !allow_destructive && psy_domain.is_destructive_text(step.text) {
+        return guard_deny(
+            "destructive_blocked",
+            "Refusing destructive lane step press '${step.text}' (pass allow_destructive=true to override)",
+        )
+    }
+    guard_allow()
+}
+
+// ---------------------------------------------------------------------------
+// Request types for all 6 `desktop_windows` modes
+// ---------------------------------------------------------------------------
+
+/// Target rectangle for `arrange` mode.
+@derive(Eq, Show, std.Json)
+pub struct DesktopWindowsTileRect {
+    pub window: str,
+    pub x: i64 = 0,
+    pub y: i64 = 0,
+    pub width: i64 = 800,
+    pub height: i64 = 600,
+}
+
+/// Unified request accepted by `WindowsDesktopUiaAdapter`.
+@derive(Eq, Show, std.Json)
+pub struct DesktopWindowsRequest {
+    pub mode: str = "run",
+    pub windows: Vec<str> = [],
+    pub lanes: Vec<psy_domain.DesktopWindowLane> = [],
+    pub controls: Vec<str> = [],
+    pub tiles: Vec<DesktopWindowsTileRect> = [],
+    pub duration_ms: u64 = 1000,
+    pub poll_ms: u64 = 250,
+    pub allow_destructive: bool = false,
+    pub allow_modal: bool = false,
+    pub include_offscreen: bool = false,
+}
+
+// ---------------------------------------------------------------------------
+// PowerShell UIA / DWM script builders (all 6 modes)
+// ---------------------------------------------------------------------------
+
+priv fn ps_join(parts: Vec<str>) -> str {
+    std.text.join(parts, "")
+}
+
+priv fn ps_preamble(allow_destructive: bool, allow_modal: bool) -> str {
+    let ad = if allow_destructive { r#"$true"# } else { r#"$false"# }
+    let am = if allow_modal { r#"$true"# } else { r#"$false"# }
+    let lines: Vec<str> = [
+        r#"Set-StrictMode -Version Latest"#,
+        r#"$ErrorActionPreference = 'Stop'"#,
+        r#"Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes"#,
+        ps_join([r#"$PsyAllowDestructive = "#, ad]),
+        ps_join([r#"$PsyAllowModal = "#, am]),
+        r#"function Find-PsyWindow([string]$Title) {"#,
+        r#"  $root = [System.Windows.Automation.AutomationElement]::RootElement"#,
+        r#"  $cond = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)"#,
+        r#"  $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)"#,
+        r#"  foreach ($win in $wins) { if ($win.Current.Name -like ('*' + $Title + '*')) { return $win } }"#,
+        r#"  return $null"#,
+        r#"}"#,
+        r#"function Test-PsyModalBlocked($Win) {"#,
+        r#"  if ($PsyAllowModal) { return $false }"#,
+        r#"  $wp = $null"#,
+        r#"  if ($Win.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern, [ref]$wp)) {"#,
+        r#"    return $wp.Current.WindowInteractionState -eq [System.Windows.Automation.WindowInteractionState]::BlockedByModalWindow"#,
+        r#"  }"#,
+        r#"  return $false"#,
+        r#"}"#,
+        r#"function Assert-PsyElementSafe($El, [string]$Kind) {"#,
+        r#"  if ($El.Current.IsPassword) { throw 'password_field_blocked' }"#,
+        r#"  if (-not $El.Current.IsEnabled -and ($Kind -eq 'press' -or $Kind -eq 'write')) { throw 'element_disabled' }"#,
+        r#"  if (-not $PsyAllowDestructive -and $Kind -eq 'press' -and $El.Current.Name -match '(?i)\b(delete|remove|destroy|wipe|purge|erase|drop|purchase|checkout|pay|buy|send|publish|deploy|transfer|wire|logout|revoke|terminate)\b') { throw 'destructive_blocked' }"#,
+        r#"}"#,
+    ]
+    std.text.join(lines, "\n")
+}
+
+priv fn ps_win32_dwm_types() -> str {
+    let lines: Vec<str> = [
+        r#"if (-not ([System.Management.Automation.PSTypeName]'PsyWin32').Type) {"#,
+        r#"  Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public struct PSY_RECT { public int Left; public int Top; public int Right; public int Bottom; } public static class PsyWin32 { [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int X, int Y, int cx, int cy, uint flags); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out PSY_RECT rect); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd); [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr, out PSY_RECT rect, int size); }'"#,
+        r#"}"#,
+    ]
+    std.text.join(lines, "\n")
+}
+
+priv fn build_run_script(req: DesktopWindowsRequest, allow_destr: bool, allow_modal: bool) -> str {
+    let lines: Vec<str> = [
+        ps_preamble(allow_destr, allow_modal),
+        r#"$PsyVars = @{}"#,
+        r#"$PsyResults = @()"#,
+    ]
+    for li in 0..req.lanes.len() {
+        let lane = req.lanes[li]
+        let win_esc = ps_escape_single_quoted(lane.window)
+        lines.push(ps_join([r#"$win = Find-PsyWindow "#, win_esc]))
+        lines.push(ps_join([r#"if ($null -eq $win) { $PsyResults += @{ lane = "#, "$li", r#"; ok = $false; error = 'window_not_found' }; continue }"#]))
+        lines.push(ps_join([r#"if (Test-PsyModalBlocked $win) { $PsyResults += @{ lane = "#, "$li", r#"; ok = $false; error = 'modal_blocked' }; continue }"#]))
+        for si in 0..lane.steps.len() {
+            let st = lane.steps[si]
+            let kind = psy_domain.ascii_lower(st.kind.trim())
+            let txt_esc = ps_escape_single_quoted(st.text)
+            let into_esc = ps_escape_single_quoted(st.into)
+            let save_esc = ps_escape_single_quoted(st.save_as)
+            let kind_esc = ps_escape_single_quoted(kind)
+            if kind == "press" {
+                lines.push(ps_join([r#"$c = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "#, txt_esc, ")"]))
+                lines.push(r#"$el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)"#)
+                lines.push(ps_join([r#"if ($null -ne $el) { Assert-PsyElementSafe $el "#, kind_esc, r#"; $ip = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern); $ip.Invoke() }"#]))
+            } else if kind == "write" {
+                lines.push(ps_join([r#"$c = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "#, into_esc, ")"]))
+                lines.push(r#"$el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)"#)
+                lines.push(ps_join([r#"if ($null -ne $el) { Assert-PsyElementSafe $el "#, kind_esc, r#"; $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); $vp.SetValue("#, txt_esc, ") }"]))
+            } else if kind == "read" {
+                lines.push(ps_join([r#"$c = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "#, txt_esc, ")"]))
+                lines.push(r#"$el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)"#)
+                lines.push(ps_join([r#"if ($null -ne $el) { Assert-PsyElementSafe $el "#, kind_esc, r#"; $val = $el.Current.Name; if ("#, save_esc.clone(), r#" -ne '') { $PsyVars["#, save_esc, r#"] = $val } }"#]))
+            } else if kind == "wait_for" || kind == "wait_gone" {
+                let want_present = if kind == "wait_for" { r#"$true"# } else { r#"$false"# }
+                let timeout_clamped = if st.timeout_s < 0.1 { 0.1 } else if st.timeout_s > 600.0 { 600.0 } else { st.timeout_s }
+                lines.push(ps_join([r#"$c = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "#, txt_esc, ")"]))
+                lines.push(ps_join([r#"$deadline = [DateTime]::UtcNow.AddSeconds("#, "$timeout_clamped", ")"]))
+                lines.push(ps_join([r#"while ([DateTime]::UtcNow -lt $deadline) { $el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c); if (($null -ne $el) -eq "#, want_present, r#") { break }; Start-Sleep -Milliseconds 100 }"#]))
+            }
+        }
+    }
+    lines.push(r#"@{ ok = $true; mode = 'run'; results = $PsyResults; vars = $PsyVars } | ConvertTo-Json -Compress -Depth 6"#)
+    std.text.join(lines, "\n")
+}
+
+priv fn build_watch_script(req: DesktopWindowsRequest, allow_destr: bool, allow_modal: bool) -> str {
+    let wins_arr = ps_escape_str_array(req.windows.view_of())
+    let dur = if req.duration_ms > 60000 { 60000 } else { req.duration_ms }
+    let poll = if req.poll_ms < 50 { 50 } else { req.poll_ms }
+    let lines: Vec<str> = [
+        ps_preamble(allow_destr, allow_modal),
+        ps_join([r#"$Targets = "#, wins_arr]),
+        r#"$Samples = @()"#,
+        ps_join([r#"$EndAt = [DateTime]::UtcNow.AddMilliseconds("#, "$dur", ")"]),
+        r#"while ([DateTime]::UtcNow -lt $EndAt) {"#,
+        r#"  foreach ($t in $Targets) {"#,
+        r#"    $win = Find-PsyWindow $t"#,
+        r#"    if ($null -ne $win) { $Samples += @{ window = $t; name = $win.Current.Name; enabled = $win.Current.IsEnabled; modal_blocked = (Test-PsyModalBlocked $win) } }"#,
+        r#"  }"#,
+        ps_join([r#"  Start-Sleep -Milliseconds "#, "$poll"]),
+        r#"}"#,
+        r#"@{ ok = $true; mode = 'watch'; samples = $Samples } | ConvertTo-Json -Compress -Depth 6"#,
+    ]
+    std.text.join(lines, "\n")
+}
+
+priv fn build_read_script(req: DesktopWindowsRequest, allow_destr: bool, allow_modal: bool) -> str {
+    let wins_arr = ps_escape_str_array(req.windows.view_of())
+    let ctrls_arr = ps_escape_str_array(req.controls.view_of())
+    let lines: Vec<str> = [
+        ps_preamble(allow_destr, allow_modal),
+        ps_join([r#"$Targets = "#, wins_arr]),
+        ps_join([r#"$Controls = "#, ctrls_arr]),
+        r#"$Values = @()"#,
+        r#"foreach ($t in $Targets) {"#,
+        r#"  $win = Find-PsyWindow $t"#,
+        r#"  if ($null -eq $win) { $Values += @{ window = $t; ok = $false; error = 'window_not_found' }; continue }"#,
+        r#"  if (Test-PsyModalBlocked $win) { $Values += @{ window = $t; ok = $false; error = 'modal_blocked' }; continue }"#,
+        r#"  foreach ($cn in $Controls) {"#,
+        r#"    $c = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $cn)"#,
+        r#"    $el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)"#,
+        r#"    if ($null -eq $el) { continue }"#,
+        r#"    if ($el.Current.IsPassword) { $Values += @{ window = $t; control = $cn; ok = $false; error = 'password_field_blocked'; value = '[REDACTED]' }; continue }"#,
+        r#"    $Values += @{ window = $t; control = $cn; ok = $true; value = $el.Current.Name; enabled = $el.Current.IsEnabled }"#,
+        r#"  }"#,
+        r#"}"#,
+        r#"@{ ok = $true; mode = 'read'; values = $Values } | ConvertTo-Json -Compress -Depth 6"#,
+    ]
+    std.text.join(lines, "\n")
+}
+
+priv fn build_wall_script(req: DesktopWindowsRequest, allow_destr: bool, allow_modal: bool) -> str {
+    let wins_arr = ps_escape_str_array(req.windows.view_of())
+    let include_off = if req.include_offscreen { r#"$true"# } else { r#"$false"# }
+    let lines: Vec<str> = [
+        ps_preamble(allow_destr, allow_modal),
+        ps_win32_dwm_types(),
+        ps_join([r#"$Targets = "#, wins_arr]),
+        ps_join([r#"$IncludeOffscreen = "#, include_off]),
+        r#"$Tiles = @()"#,
+        r#"foreach ($t in $Targets) {"#,
+        r#"  $win = Find-PsyWindow $t"#,
+        r#"  if ($null -eq $win) { continue }"#,
+        r#"  if (-not $IncludeOffscreen -and $win.Current.IsOffscreen) { continue }"#,
+        r#"  $h = [IntPtr]$win.Current.NativeWindowHandle"#,
+        r#"  $r = New-Object PSY_RECT"#,
+        r#"  $dwm = [PsyWin32]::DwmGetWindowAttribute($h, 9, [ref]$r, [System.Runtime.InteropServices.Marshal]::SizeOf([type][PSY_RECT]))"#,
+        r#"  if ($dwm -ne 0) { [void][PsyWin32]::GetWindowRect($h, [ref]$r) }"#,
+        r#"  $Tiles += @{ window = $t; name = $win.Current.Name; hwnd = $h.ToInt64(); left = $r.Left; top = $r.Top; right = $r.Right; bottom = $r.Bottom; modal_blocked = (Test-PsyModalBlocked $win) }"#,
+        r#"}"#,
+        r#"@{ ok = $true; mode = 'wall'; tiles = $Tiles } | ConvertTo-Json -Compress -Depth 6"#,
+    ]
+    std.text.join(lines, "\n")
+}
+
+priv fn build_arrange_script(req: DesktopWindowsRequest, allow_destr: bool, allow_modal: bool) -> str {
+    let lines: Vec<str> = [
+        ps_preamble(allow_destr, allow_modal),
+        ps_win32_dwm_types(),
+        r#"$SavedBounds = @()"#,
+        r#"$Arranged = @()"#,
+    ]
+    for i in 0..req.tiles.len() {
+        let tile = req.tiles[i]
+        let win_esc = ps_escape_single_quoted(tile.window)
+        let tw = if tile.width < 100 { 100 } else if tile.width > 16384 { 16384 } else { tile.width }
+        let th = if tile.height < 100 { 100 } else if tile.height > 16384 { 16384 } else { tile.height }
+        lines.push(ps_join([r#"$win = Find-PsyWindow "#, win_esc.clone()]))
+        lines.push(r#"if ($null -ne $win -and -not (Test-PsyModalBlocked $win)) {"#)
+        lines.push(r#"  $hwnd = [IntPtr]$win.Current.NativeWindowHandle"#)
+        lines.push(r#"  $prev = New-Object PSY_RECT; [void][PsyWin32]::GetWindowRect($hwnd, [ref]$prev)"#)
+        lines.push(ps_join([r#"  $SavedBounds += @{ window = "#, win_esc.clone(), r#"; hwnd = $hwnd.ToInt64(); x = $prev.Left; y = $prev.Top; width = ($prev.Right - $prev.Left); height = ($prev.Bottom - $prev.Top) }"#]))
+        lines.push(ps_join([r#"  [void][PsyWin32]::SetWindowPos($hwnd, [IntPtr]::Zero, "#, "${tile.x}, ${tile.y}, $tw, $th, 0x0014)"]))
+        lines.push(ps_join([r#"  $Arranged += @{ window = "#, win_esc, "; x = ${tile.x}; y = ${tile.y}; width = $tw; height = $th }"]))
+        lines.push(r#"}"#)
+    }
+    lines.push(r#"@{ ok = $true; mode = 'arrange'; saved_bounds = $SavedBounds; arranged = $Arranged } | ConvertTo-Json -Compress -Depth 6"#)
+    std.text.join(lines, "\n")
+}
+
+priv fn build_restore_script(req: DesktopWindowsRequest, allow_destr: bool, allow_modal: bool) -> str {
+    let lines: Vec<str> = [
+        ps_preamble(allow_destr, allow_modal),
+        ps_win32_dwm_types(),
+        r#"$Restored = @()"#,
+    ]
+    if req.tiles.len() > 0 {
+        for i in 0..req.tiles.len() {
+            let tile = req.tiles[i]
+            let win_esc = ps_escape_single_quoted(tile.window)
+            let tw = if tile.width < 100 { 100 } else if tile.width > 16384 { 16384 } else { tile.width }
+            let th = if tile.height < 100 { 100 } else if tile.height > 16384 { 16384 } else { tile.height }
+            lines.push(ps_join([r#"$win = Find-PsyWindow "#, win_esc.clone()]))
+            lines.push(ps_join([r#"if ($null -ne $win) { $hwnd = [IntPtr]$win.Current.NativeWindowHandle; [void][PsyWin32]::ShowWindow($hwnd, 9); [void][PsyWin32]::SetWindowPos($hwnd, [IntPtr]::Zero, "#, "${tile.x}, ${tile.y}, $tw, $th, 0x0014); ", r#"$Restored += @{ window = "#, win_esc, "; x = ${tile.x}; y = ${tile.y}; width = $tw; height = $th } }"]))
+        }
+    } else {
+        let wins_arr = ps_escape_str_array(req.windows.view_of())
+        lines.push(ps_join([r#"$Targets = "#, wins_arr]))
+        lines.push(r#"foreach ($t in $Targets) { $win = Find-PsyWindow $t; if ($null -ne $win) { $hwnd = [IntPtr]$win.Current.NativeWindowHandle; [void][PsyWin32]::ShowWindow($hwnd, 9); $Restored += @{ window = $t; restored = $true } } }"#)
+    }
+    lines.push(r#"@{ ok = $true; mode = 'restore'; restored = $Restored } | ConvertTo-Json -Compress -Depth 6"#)
+    std.text.join(lines, "\n")
+}
+
+// ---------------------------------------------------------------------------
+// WindowsDesktopUiaAdapter
+// ---------------------------------------------------------------------------
+
+/// Optional Windows native COM / UI Automation / DWM desktop adapter backing
+/// `desktop_windows` (`run`, `watch`, `read`, `wall`, `arrange`, `restore`).
+///
+/// On non-Windows hosts or when PowerShell/UIA is unavailable, every method
+/// reports an honest `background_unavailable` result and never fakes success.
+pub struct WindowsDesktopUiaAdapter {
+    pub os_override: Option<str> = .None,
+    pub powershell_bin: str = "pwsh",
+    pub timeout_ms: u64 = 15000,
+    pub allow_destructive: bool = false,
+    pub allow_modal: bool = false,
+}
+
+pub fn WindowsDesktopUiaAdapter.new(
+    powershell_bin: str,
+    timeout_ms: u64,
+) -> WindowsDesktopUiaAdapter {
+    let bin = if powershell_bin.trim().is_empty() {
+        "pwsh"
+    } else {
+        powershell_bin.trim()
+    }
+    let clamped_timeout = if timeout_ms < 500 {
+        500
+    } else if timeout_ms > 300000 {
+        300000
+    } else {
+        timeout_ms
+    }
+    WindowsDesktopUiaAdapter {
+        powershell_bin: bin,
+        timeout_ms: clamped_timeout,
+    }
+}
+
+pub fn WindowsDesktopUiaAdapter.default() -> WindowsDesktopUiaAdapter {
+    WindowsDesktopUiaAdapter {}
+}
+
+pub fn WindowsDesktopUiaAdapter.name(adapter: WindowsDesktopUiaAdapter) -> str {
+    WINDOWS_UIA_BACKEND_NAME
+}
+
+/// True only when running on a Windows host (or `os_override` selects Windows).
+pub fn WindowsDesktopUiaAdapter.is_windows_host(
+    adapter: WindowsDesktopUiaAdapter,
+) -> bool needs { std.sys.Env } {
+    if adapter.os_override is .Some(ov) {
+        let low = psy_domain.ascii_lower(ov.trim())
+        return low == "win32" || low == "windows" || low == "windows_nt"
+    }
+    if std.sys.Env.var("OS") is .Some(os_val) {
+        let low = psy_domain.ascii_lower(os_val.trim())
+        if low == "windows_nt" || low == "win32" || low == "windows" {
+            return true
+        }
+    }
+    false
+}
+
+/// Discover PowerShell executable (`powershell_bin`, `powershell.exe`, or `powershell`).
+pub fn WindowsDesktopUiaAdapter.resolve_powershell(
+    adapter: WindowsDesktopUiaAdapter,
+) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if find_executable_in_path(adapter.powershell_bin) is .Some(p) {
+        return .Some(p)
+    }
+    if adapter.powershell_bin != "powershell.exe" {
+        if find_executable_in_path("powershell.exe") is .Some(p) {
+            return .Some(p)
+        }
+    }
+    if adapter.powershell_bin != "powershell" {
+        if find_executable_in_path("powershell") is .Some(p) {
+            return .Some(p)
+        }
+    }
+    .None
+}
+
+/// Honest availability check: requires a Windows host AND a discoverable PowerShell binary.
+pub fn WindowsDesktopUiaAdapter.is_available(
+    adapter: WindowsDesktopUiaAdapter,
+) -> bool needs { std.sys.Env, std.sys.Fs } {
+    adapter.is_windows_host() && adapter.resolve_powershell().is_some()
+}
+
+pub fn WindowsDesktopUiaAdapter.status_result(
+    adapter: WindowsDesktopUiaAdapter,
+) -> ActionResult needs { std.sys.Env, std.sys.Fs } {
+    if adapter.is_available() {
+        let bin = match adapter.resolve_powershell() {
+            .Some(p) => psy_domain.escape_json_str(p),
+            .None => psy_domain.escape_json_str(adapter.powershell_bin),
+        }
+        ActionResult.ok_mode(
+            WINDOWS_UIA_BACKEND_NAME,
+            "{\"backend\":\"windows_desktop_uia\",\"available\":true,\"powershell\":\"$bin\",\"modes\":[\"run\",\"watch\",\"read\",\"wall\",\"arrange\",\"restore\"]}",
+        )
+    } else {
+        ActionResult.unavailable(
+            "background_unavailable",
+            WINDOWS_UIA_UNAVAILABLE_MSG,
+            "{\"backend\":\"windows_desktop_uia\",\"available\":false,\"error\":\"background_unavailable\",\"modes\":[\"run\",\"watch\",\"read\",\"wall\",\"arrange\",\"restore\"]}",
+        )
+    }
+}
+
+/// Build the argv vector for launching an escaped UIA/DWM script via PowerShell.
+pub fn WindowsDesktopUiaAdapter.build_powershell_command(
+    adapter: WindowsDesktopUiaAdapter,
+    script: str,
+) -> Vec<str> {
+    [
+        adapter.powershell_bin.clone(),
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        script.clone(),
+    ]
+}
+
+/// Validate request and generate the escaped PowerShell UIA/DWM script for any of the 6 modes.
+pub fn WindowsDesktopUiaAdapter.build_script(
+    adapter: WindowsDesktopUiaAdapter,
+    req: DesktopWindowsRequest,
+) -> str fails { psy_types.PsyError } {
+    let mode = parse_desktop_windows_mode(req.mode)?
+    let allow_destr = adapter.allow_destructive || req.allow_destructive
+    let allow_modal = adapter.allow_modal || req.allow_modal
+    match mode {
+        .Run => {
+            let _ = psy_domain.plan_desktop_window_lanes(req.lanes)?
+            build_run_script(req, allow_destr, allow_modal)
+        },
+        .Watch => build_watch_script(req, allow_destr, allow_modal),
+        .Read => build_read_script(req, allow_destr, allow_modal),
+        .Wall => build_wall_script(req, allow_destr, allow_modal),
+        .Arrange => build_arrange_script(req, allow_destr, allow_modal),
+        .Restore => build_restore_script(req, allow_destr, allow_modal),
+    }
+}
+
+/// Validate, run pre-flight safety guards, and return an honest structured JSON response.
+///
+/// - Rejects unknown modes and invalid lane DAGs with `PsyError.invalid`.
+/// - Blocks unsafe `run` steps (`password_field_blocked`, `destructive_blocked`).
+/// - On non-Windows hosts or when PowerShell/UIA isn't available (or live COM dispatch
+///   is not attached), returns honest `background_unavailable` JSON — never fakes success.
+pub fn WindowsDesktopUiaAdapter.execute(
+    adapter: WindowsDesktopUiaAdapter,
+    req: DesktopWindowsRequest,
+) -> str needs { std.sys.Env, std.sys.Fs } fails { psy_types.PsyError } {
+    let mode = parse_desktop_windows_mode(req.mode)?
+    let mode_str = mode.as_str()
+    let allow_destr = adapter.allow_destructive || req.allow_destructive
+    let plan_json = "null"
+
+    if mode == .Run {
+        let plan = psy_domain.plan_desktop_window_lanes(req.lanes)?
+        plan_json = std.json.encode(plan)
+        for li in 0..req.lanes.len() {
+            let lane = req.lanes[li]
+            for si in 0..lane.steps.len() {
+                let decision = check_uia_step_safety(lane.steps[si], allow_destr)
+                if !decision.allowed {
+                    let msg_esc = psy_domain.escape_json_str(decision.message)
+                    let code_esc = psy_domain.escape_json_str(decision.reason_code)
+                    let win_esc = psy_domain.escape_json_str(lane.window)
+                    return "{\"ok\":false,\"error\":\"safety_guard_blocked\",\"reason_code\":\"$code_esc\",\"backend\":\"windows_desktop_uia\",\"mode\":\"$mode_str\",\"window\":\"$win_esc\",\"message\":\"$msg_esc\",\"plan\":$plan_json}"
+                }
+            }
+        }
+    }
+
+    let script = adapter.build_script(req)?
+    let avail = adapter.is_available()
+    let guards_json = "{\"password\":true,\"destructive\":${!allow_destr},\"disabled\":true,\"modal\":${!(adapter.allow_modal || req.allow_modal)}}"
+    let msg = if avail {
+        "Windows UI Automation live COM apartment execution is not attached in this build"
+    } else {
+        WINDOWS_UIA_UNAVAILABLE_MSG
+    }
+    let msg_esc = psy_domain.escape_json_str(msg)
+    "{\"ok\":false,\"error\":\"background_unavailable\",\"backend\":\"windows_desktop_uia\",\"mode\":\"$mode_str\",\"available\":$avail,\"message\":\"$msg_esc\",\"plan\":$plan_json,\"script_bytes\":${script.len()},\"guards\":$guards_json}"
+}

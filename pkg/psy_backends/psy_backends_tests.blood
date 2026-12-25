@@ -421,3 +421,174 @@ test "adapter honest availability and clean fallbacks" {
         assert host_cap.parallel_drag_mode == "serialized_fallback"
     }
 }
+
+test "WindowsDesktopUiaAdapter PowerShell escaping defends quotes, newlines, controls, and injection" {
+    assert ps_escape_single_quoted("Calc") == "'Calc'"
+    assert ps_escape_single_quoted("it's") == "'it''s'"
+    assert ps_escape_single_quoted("'; Remove-Item -Recurse C:\\; '") == "'''; Remove-Item -Recurse C:\\; '''"
+    assert ps_escape_single_quoted(r#"$(whoami); `id` | $env:PATH"#) == r#"'$(whoami); `id` | $env:PATH'"#
+    assert ps_escape_single_quoted("a\nb\rc\td") == "'a' + [char]10 + 'b' + [char]13 + 'c' + [char]9 + 'd'"
+    assert ps_escape_single_quoted("x\u{0000}y\u{001b}z\u{007f}") == "'xyz'"
+    assert ps_escape_single_quoted("it’s") == "'it''s'"
+    assert ps_escape_single_quoted("it‘s") == "'it''s'"
+
+    let arr = ps_escape_str_array(["App'One", "Two\nThree"])
+    assert arr == "@('App''One', 'Two' + [char]10 + 'Three')"
+    let empty_arr = ps_escape_str_array([])
+    assert empty_arr == "@()"
+}
+
+test "WindowsDesktopUiaAdapter generates escaped scripts for all 6 modes" {
+    let adapter = WindowsDesktopUiaAdapter.default()
+    assert adapter.name() == "windows_desktop_uia"
+
+    let lanes: Vec<psy_domain.DesktopWindowLane> = [
+        psy_domain.DesktopWindowLane {
+            window: "Calc's Window",
+            steps: [
+                psy_domain.DesktopLaneStep { kind: "read", text: "Display", save_as: "total" },
+                psy_domain.DesktopLaneStep { kind: "press", text: "Equals" },
+                psy_domain.DesktopLaneStep { kind: "wait_for", text: "Done", timeout_s: 5.0 },
+            ],
+        },
+        psy_domain.DesktopWindowLane {
+            window: "Sheet",
+            steps: [
+                psy_domain.DesktopLaneStep { kind: "write", text: "{{total}}'; calc.exe", into: "A1" },
+            ],
+        },
+    ]
+    let run_s = adapter.build_script(DesktopWindowsRequest { mode: "run", lanes })?
+    assert run_s.contains("mode = 'run'")
+    assert run_s.contains("'Calc''s Window'")
+    assert run_s.contains("'{{total}}''; calc.exe'")
+    assert run_s.contains("InvokePattern")
+    assert run_s.contains("ValuePattern")
+    assert run_s.contains("Assert-PsyElementSafe")
+
+    let watch_s = adapter.build_script(DesktopWindowsRequest {
+        mode: "watch",
+        windows: ["Editor", "Calc"],
+        duration_ms: 500,
+        poll_ms: 100,
+    })?
+    assert watch_s.contains("mode = 'watch'")
+    assert watch_s.contains("@('Editor', 'Calc')")
+    assert watch_s.contains("Test-PsyModalBlocked")
+
+    let read_s = adapter.build_script(DesktopWindowsRequest {
+        mode: "read",
+        windows: ["Notepad"],
+        controls: ["Document", "Secret Box"],
+    })?
+    assert read_s.contains("mode = 'read'")
+    assert read_s.contains("password_field_blocked")
+    assert read_s.contains("[REDACTED]")
+
+    let wall_s = adapter.build_script(DesktopWindowsRequest {
+        mode: "wall",
+        windows: ["Browser"],
+        include_offscreen: true,
+    })?
+    assert wall_s.contains("mode = 'wall'")
+    assert wall_s.contains("DwmGetWindowAttribute")
+    assert wall_s.contains(r#"$IncludeOffscreen = $true"#)
+
+    let arrange_s = adapter.build_script(DesktopWindowsRequest {
+        mode: "arrange",
+        tiles: [
+            DesktopWindowsTileRect { window: "Left'Pane", x: 0, y: 0, width: 960, height: 1080 },
+        ],
+    })?
+    assert arrange_s.contains("mode = 'arrange'")
+    assert arrange_s.contains("SetWindowPos")
+    assert arrange_s.contains("GetWindowRect")
+    assert arrange_s.contains("'Left''Pane'")
+
+    let restore_s = adapter.build_script(DesktopWindowsRequest {
+        mode: "restore",
+        tiles: [
+            DesktopWindowsTileRect { window: "Left'Pane", x: 10, y: 20, width: 800, height: 600 },
+        ],
+    })?
+    assert restore_s.contains("mode = 'restore'")
+    assert restore_s.contains(r#"ShowWindow($hwnd, 9)"#)
+    assert restore_s.contains("'Left''Pane'")
+
+    let bad_mode = try {
+        let _ = adapter.build_script(DesktopWindowsRequest { mode: "teleport" })?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .InvalidInput,
+    }
+    assert bad_mode
+
+    let cmd = adapter.build_powershell_command(read_s)
+    assert cmd.len() == 7 && cmd[0] == "pwsh" && cmd[5] == "-Command"
+}
+
+test "WindowsDesktopUiaAdapter enforces password, destructive, disabled, and modal guards" {
+    let safe_btn = UiaElementSnapshot { name: "Save Draft", control_type: "Button", is_enabled: true }
+    assert check_uia_element_safety(safe_btn, "press", false, false).allowed
+
+    let pw_box = UiaElementSnapshot { name: "Enter value", control_type: "Edit", is_password: true }
+    let d_pw_write = check_uia_element_safety(pw_box, "write", true, true)
+    assert !d_pw_write.allowed && d_pw_write.reason_code == "password_field_blocked"
+    let d_pw_read = check_uia_element_safety(pw_box, "read", true, true)
+    assert !d_pw_read.allowed && d_pw_read.reason_code == "password_field_blocked"
+
+    let pw_label = UiaElementSnapshot { name: "Account Password", control_type: "Edit", is_password: false }
+    let d_pw_lbl = check_uia_element_safety(pw_label, "write", true, true)
+    assert !d_pw_lbl.allowed && d_pw_lbl.reason_code == "password_field_blocked"
+
+    let disabled_btn = UiaElementSnapshot { name: "Submit", control_type: "Button", is_enabled: false }
+    let d_dis = check_uia_element_safety(disabled_btn, "press", true, true)
+    assert !d_dis.allowed && d_dis.reason_code == "element_disabled"
+
+    let modal_btn = UiaElementSnapshot { name: "Next", control_type: "Button", has_modal_blocker: true, modal_title: "Confirm" }
+    let d_modal = check_uia_element_safety(modal_btn, "press", true, false)
+    assert !d_modal.allowed && d_modal.reason_code == "modal_blocked"
+    assert d_modal.message.contains("Confirm")
+    assert check_uia_element_safety(modal_btn, "press", true, true).allowed
+
+    let del_btn = UiaElementSnapshot { name: "Delete Account", control_type: "Button", is_enabled: true }
+    let d_del = check_uia_element_safety(del_btn, "press", false, false)
+    assert !d_del.allowed && d_del.reason_code == "destructive_blocked"
+    assert check_uia_element_safety(del_btn, "press", true, false).allowed
+
+    // Step-level preflight guards
+    let pw_step = psy_domain.DesktopLaneStep { kind: "write", text: "hunter2", into: "Password" }
+    assert check_uia_step_safety(pw_step, true).reason_code == "password_field_blocked"
+    let del_step = psy_domain.DesktopLaneStep { kind: "press", text: "Delete All" }
+    assert check_uia_step_safety(del_step, false).reason_code == "destructive_blocked"
+    assert check_uia_step_safety(del_step, true).allowed
+}
+
+test "WindowsDesktopUiaAdapter reports honest background_unavailable on non-Windows host" {
+    provide { std.sys.Host } {
+        let adapter = WindowsDesktopUiaAdapter { os_override: .Some("linux"), powershell_bin: "nonexistent-pwsh-bin" }
+        assert !adapter.is_windows_host()
+        assert !adapter.is_available()
+        let st = adapter.status_result()
+        assert !st.ok && st.mode == "background_unavailable"
+
+        let out_watch = adapter.execute(DesktopWindowsRequest { mode: "watch", windows: ["Calc"] })?
+        assert out_watch.contains("\"ok\":false")
+        assert out_watch.contains("\"error\":\"background_unavailable\"")
+        assert out_watch.contains("\"mode\":\"watch\"")
+        assert out_watch.contains("Windows UI Automation is unavailable on this host")
+
+        let blocked_run = adapter.execute(DesktopWindowsRequest {
+            mode: "run",
+            lanes: [
+                psy_domain.DesktopWindowLane {
+                    window: "Settings",
+                    steps: [psy_domain.DesktopLaneStep { kind: "press", text: "Delete Account" }],
+                },
+            ],
+        })?
+        assert blocked_run.contains("\"ok\":false")
+        assert blocked_run.contains("\"error\":\"safety_guard_blocked\"")
+        assert blocked_run.contains("\"reason_code\":\"destructive_blocked\"")
+    }
+}

@@ -807,7 +807,22 @@ priv fn handle_desktop_sort_action(
     fail psy_types.PsyError.invalid("unknown desktop_sort mode '$mode'")
 }
 
-priv fn handle_desktop_windows_action(item: str) -> str fails { psy_types.PsyError } {
+priv fn handle_desktop_windows_action(item: str) -> str needs { std.sys.Env, std.sys.Fs } fails { psy_types.PsyError } {
+    let mode = json_str(item, "mode", "run")
+    let windows = json_str_array(item, "windows")
+    let controls = json_str_array(item, "controls")
+    let raw_tiles = json_raw_array(item, "tiles")
+    let tiles: Vec<psy_backends.DesktopWindowsTileRect> = []
+    for ti in 0..raw_tiles.len() {
+        let tj = raw_tiles[ti]
+        tiles.push(psy_backends.DesktopWindowsTileRect {
+            window: json_str(tj, "window", ""),
+            x: json_i64(tj, "x", 0),
+            y: json_i64(tj, "y", 0),
+            width: json_i64(tj, "width", 800),
+            height: json_i64(tj, "height", 600),
+        })
+    }
     let raw_lanes = json_raw_array(item, "lanes")
     let lanes: Vec<psy_domain.DesktopWindowLane> = []
     for li in 0..raw_lanes.len() {
@@ -836,8 +851,20 @@ priv fn handle_desktop_windows_action(item: str) -> str fails { psy_types.PsyErr
         }
         lanes.push(psy_domain.DesktopWindowLane { window: win, steps })
     }
-    let plan = psy_domain.plan_desktop_window_lanes(lanes)?
-    "{\"ok\":false,\"error\":\"background_unavailable\",\"message\":\"Windows UI Automation is unavailable on this host\",\"plan\":${std.json.encode(plan)}}"
+    let req = psy_backends.DesktopWindowsRequest {
+        mode,
+        windows,
+        lanes,
+        controls,
+        tiles,
+        duration_ms: json_u64(item, "duration_ms", 1000),
+        poll_ms: json_u64(item, "poll_ms", 250),
+        allow_destructive: json_bool(item, "allow_destructive", false),
+        allow_modal: json_bool(item, "allow_modal", false),
+        include_offscreen: json_bool(item, "include_offscreen", false),
+    }
+    let adapter = psy_backends.WindowsDesktopUiaAdapter.default()
+    adapter.execute(req)?
 }
 
 pub fn tool_cursor_batch(
