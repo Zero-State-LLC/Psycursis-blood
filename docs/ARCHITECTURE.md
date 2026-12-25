@@ -82,7 +82,7 @@ Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `p
 
 ## Companion Reference
 
-Maintains parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) (`v8.6.0`, [PR #39](https://github.com/Zero-State-LLC/Psycursis/pull/39), PR #40 pure desktop sort/lanes planning, PR #41 closed CDP tab fail-fast, and LiveFrames pushed screencast `?after=`/`X-Frame`).
+Maintains bidirectional **v9.0.0** parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) ([PR #42](https://github.com/Zero-State-LLC/Psycursis/pull/42), [PR #39](https://github.com/Zero-State-LLC/Psycursis/pull/39), PR #40 pure desktop sort/lanes planning, PR #41 closed CDP tab fail-fast, and LiveFrames pushed screencast `?after=`/`X-Frame`).
 
 ## Current Platform Limits
 
