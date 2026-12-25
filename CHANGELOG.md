@@ -2,6 +2,15 @@
 
 All notable changes to `Psycursis-blood` are documented in this file.
 
+## v9.2.1 — Performance & Parity Pass
+
+### Performance
+- **Cached Playbook Count & Coherence (`pkg/psy_coord/coord.blood`, `pkg/psy_coord/coord_swarm.blood`):** Cached `playbook_count` (invalidated on `save`, `delete`, and `trace_compile_playbook`) and cursor-position-keyed `coherence` JSON in `tool_mission_control_status` (`0.240 ms → 0.085 ms`, **2.82× faster**), lifting MCP stdio throughput from `7,653 → 9,986 ops/s` (`+30.5%`).
+- **`std.sys.Poll`-Backed HTTP/1.1 Keep-Alive & Cached `/watch` Bytes (`pkg/psy_net/http.blood`, `pkg/psy_mcp/http_server.blood`, `app/psycursis/main.blood`):** Replaced per-connection teardown with an OS-native `epoll`/`kqueue`/`WSAPoll` keep-alive loop (`MAX_KEEPALIVE_REQS = 128`, 25 ms idle timeout, zero sleep penalty) and pre-encoded `/watch` HTML bytes once at startup. `GET /watch` improved `4,128 → 4,941 req/s` (`0.224 → 0.149 ms`), `POST /mcp` improved `2,901 → 3,529 req/s` per-req (`0.338 → 0.208 ms`) and **`3,813 req/s`** on persistent keep-alive.
+- **Flat `SweepRect` Sort (`pkg/psy_vision/physics.blood`):** Replaced indirect index-closure sorting in `find_overlaps` with a flat `@derive(Copy)` struct sort and simplified y-overlap test, cutting `psy_vision.bench_psy_sweep_line_500` from `83.74 µs → 50.43 µs` (**1.66× faster**).
+- **Conditional Overlay Toggle (`pkg/psy_net/cdp.blood`):** Tracked `overlay_injected` so `capture_screenshot_png` skips unnecessary overlay hide/show CDP round-trips when no overlay has been injected.
+- Added keep-alive pipelining & playbook-count cache tests (`129/129` passing).
+
 ## v9.2.0 — Total Backlog, 4-OS Releases & Live Windows CI
 
 - **Live-Frame Smoothness & Real Viewport Scaling (#10):** `GET /stream/<cursor>?after=<n>&unchanged=204`, `X-Psycursis-Viewport`, off-thread `createImageBitmap` decoding, single active frame loop, dynamic letterboxed click/cursor mapping, and updated docs (`126/126`).

@@ -1,6 +1,6 @@
 Package {
     name: "psy_domain"
-    version: "9.2.0"
+    version: "9.2.1"
     caps: []
     deps: [
         Dep { name: "psy_types", caps: [] }

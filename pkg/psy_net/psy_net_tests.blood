@@ -558,3 +558,50 @@ test "parse_ax_tree_nodes and merge_ax_into_dom enrich DOM with AX semantics" {
     let snap = psy_domain.format_ax_snapshot(merged.view_of(), false, true, .None, 20u64, "http://local", "Test")
     assert snap.ax_text.contains("Approve")
 }
+
+test "HttpRequest.wants_keep_alive and HttpResponse.set_connection handle keep-alive headers" {
+    let raw_ka = std.bytes.of_str("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+    let parsed_ka = parse_http_request(raw_ka.view_of())?
+    let .Some((req_ka, _)) = parsed_ka else { fail psy_types.PsyError.malformed("expected request") }
+    assert req_ka.wants_keep_alive()
+
+    let raw_cl = std.bytes.of_str("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    let parsed_cl = parse_http_request(raw_cl.view_of())?
+    let .Some((req_cl, _)) = parsed_cl else { fail psy_types.PsyError.malformed("expected request") }
+    assert !req_cl.wants_keep_alive()
+
+    let resp = HttpResponse.ok_json("{\"ok\":true}")
+    resp.set_connection(true)
+    assert resp.header("connection") == .Some("keep-alive")
+    resp.set_connection(false)
+    assert resp.header("connection") == .Some("close")
+}
+
+test "read_http_request_buffered parses pipelined requests from a reusable buffer" {
+    provide { std.sys.Host } {
+        let listener = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0),
+            std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 4 },
+        )?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let client = tcp_connect("127.0.0.1", port, 2000)?
+        defer std.sys.Net.close_quiet(move client)
+        let server = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move server)
+
+        let wire = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        send_all_bytes(client, std.bytes.of_str(wire).view_of())?
+
+        let rx_buf = std.bytes.Bytes.with_capacity(512)
+        let r1 = read_http_request_buffered(server, mut rx_buf, 65536, 0)?
+        let .Some(req1) = r1 else { fail psy_types.PsyError.malformed("expected first pipelined request") }
+        assert req1.path == "/health"
+        assert req1.wants_keep_alive()
+
+        let r2 = read_http_request_buffered(server, mut rx_buf, 65536, 50)?
+        let .Some(req2) = r2 else { fail psy_types.PsyError.malformed("expected second pipelined request") }
+        assert req2.path == "/metrics"
+        assert !req2.wants_keep_alive()
+    }
+}

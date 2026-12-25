@@ -351,6 +351,7 @@ pub linear struct CdpSession {
     pub fault_rules: Vec<CdpFaultRule>,
     pub pending_fetch_pauses: Vec<(str, str)>,
     pub overlay_visible: bool,
+    pub overlay_injected: bool,
     pub closed: bool,
     pub close_reason: str,
     pub screencast_active: bool,
@@ -379,6 +380,7 @@ pub fn CdpSession.mark_closed(mut s: CdpSession, reason: str) {
     s.fault_rules = []
     s.pending_fetch_pauses = []
     s.overlay_visible = false
+    s.overlay_injected = false
 }
 
 /// Process a single asynchronous CDP event message.
@@ -407,6 +409,7 @@ pub fn CdpSession.connect(
         fault_rules: [],
         pending_fetch_pauses: [],
         overlay_visible: true,
+        overlay_injected: false,
         closed: false,
         close_reason: "",
         screencast_active: false,
@@ -1090,7 +1093,8 @@ pub fn CdpSession.capture_screenshot_png(
     mut s: CdpSession,
     hide_overlay: bool,
 ) -> Vec<u8> needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    if hide_overlay {
+    let toggle_overlay = hide_overlay && s.overlay_injected
+    if toggle_overlay {
         match try s.set_overlay_visible(false) {
             .Ok(_) => {},
             .Err(err) => record_cdp_error(mut s, "capture_screenshot hide_overlay", err),
@@ -1098,7 +1102,7 @@ pub fn CdpSession.capture_screenshot_png(
     }
     let res = s.send_command("Page.captureScreenshot", "{\"format\":\"png\"}") catch {
         err => {
-            if hide_overlay {
+            if toggle_overlay {
                 match try s.set_overlay_visible(true) {
                     .Ok(_) => {},
                     .Err(rerr) => record_cdp_error(mut s, "capture_screenshot restore_overlay", rerr),
@@ -1107,7 +1111,7 @@ pub fn CdpSession.capture_screenshot_png(
             fail err
         }
     }
-    if hide_overlay {
+    if toggle_overlay {
         match try s.set_overlay_visible(true) {
             .Ok(_) => {},
             .Err(rerr) => record_cdp_error(mut s, "capture_screenshot restore_overlay", rerr),
@@ -1223,6 +1227,7 @@ pub fn CdpSession.inject_overlay(
     overlay_js: str,
 ) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let _ = s.evaluate_js(overlay_js, false)?
+    s.overlay_injected = true
     s.overlay_visible = true
     true
 }

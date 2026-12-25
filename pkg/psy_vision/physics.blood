@@ -362,6 +362,15 @@ fn cmp_pair_asc(p1: OverlapPair, p2: OverlapPair) -> std.Ordering {
     }
 }
 
+@derive(Copy)
+priv struct SweepRect {
+    x: f64,
+    right: f64,
+    y: f64,
+    bottom: f64,
+    id: u64,
+}
+
 /// O(n log n) sweep-line spatial rectangle overlap detector.
 /// Returns canonical pairs `(a, b)` with `a < b` sorted ascending.
 pub fn find_overlaps(rects: Vec<psy_types.RegionBounds>) -> Vec<OverlapPair> {
@@ -370,20 +379,31 @@ pub fn find_overlaps(rects: Vec<psy_types.RegionBounds>) -> Vec<OverlapPair> {
         return Vec.new<OverlapPair>()
     }
 
-    let order = Vec.with_capacity<u64>(n)
+    let items = Vec.with_capacity<SweepRect>(n)
     for i in 0..n {
-        order.push(i)
+        let r = rects[i]
+        if r.width > 0.0 && r.height > 0.0 {
+            items.push(SweepRect {
+                x: r.x,
+                right: r.x + r.width,
+                y: r.y,
+                bottom: r.y + r.height,
+                id: i,
+            })
+        }
     }
-    order.sort_by { ia, ib =>
-        let xa = rects[ia].x
-        let xb = rects[ib].x
-        if xa < xb {
+    let m = items.len()
+    if m < 2 {
+        return Vec.new<OverlapPair>()
+    }
+    items.sort_by { a, b =>
+        if a.x < b.x {
             .Less
-        } else if xa > xb {
+        } else if a.x > b.x {
             .Greater
-        } else if ia < ib {
+        } else if a.id < b.id {
             .Less
-        } else if ia > ib {
+        } else if a.id > b.id {
             .Greater
         } else {
             .Equal
@@ -391,30 +411,19 @@ pub fn find_overlaps(rects: Vec<psy_types.RegionBounds>) -> Vec<OverlapPair> {
     }
 
     let pairs = Vec.new<OverlapPair>()
-    for pos in 0..n {
-        let ia = order[pos]
-        let a = rects[ia]
-        if a.width <= 0.0 || a.height <= 0.0 {
-            continue
-        }
-        let a_right = a.x + a.width
-        let a_bottom = a.y + a.height
-        for q in (pos + 1)..n {
-            let ib = order[q]
-            let b = rects[ib]
+    for pos in 0..m {
+        let a = items[pos]
+        let a_right = a.right
+        let a_y = a.y
+        let a_bottom = a.bottom
+        let ia = a.id
+        for q in (pos + 1)..m {
+            let b = items[q]
             if b.x >= a_right {
                 break
             }
-            if b.width <= 0.0 || b.height <= 0.0 {
-                continue
-            }
-            let b_right = b.x + b.width
-            let b_bottom = b.y + b.height
-            let min_r = if a_right < b_right { a_right } else { b_right }
-            let max_l = if a.x > b.x { a.x } else { b.x }
-            let min_b = if a_bottom < b_bottom { a_bottom } else { b_bottom }
-            let max_t = if a.y > b.y { a.y } else { b.y }
-            if (min_r - max_l) > 0.0 && (min_b - max_t) > 0.0 {
+            if a_y < b.bottom && b.y < a_bottom {
+                let ib = b.id
                 let lo = if ia < ib { ia } else { ib }
                 let hi = if ia < ib { ib } else { ia }
                 pairs.push(OverlapPair { a: lo, b: hi })
