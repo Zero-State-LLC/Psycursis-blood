@@ -1,4 +1,3 @@
-  /* Psycursis Visual Engine — Closed ShadowRoot, WebGL2 Instanced Core & Canvas2D Fallback */
   const prevFx = window.__psycursis_fx_prev || (window.__psycursis && typeof window.__psycursis.snapshot !== 'function' ? window.__psycursis : null);
   const existingHost = document.getElementById('__psycursis_overlay');
   if (existingHost && prevFx) {
@@ -14,223 +13,7 @@
   const TRAIL_TTL_MS = 520;
   const IDLE_CONVERGE_MS = 950;
 
-  const OVERLAY_CSS = `
-    :host {
-      all: initial;
-      position: fixed !important;
-      inset: 0 !important;
-      width: 100vw !important;
-      height: 100vh !important;
-      pointer-events: none !important;
-      z-index: 2147483647 !important;
-      overflow: hidden !important;
-      display: block !important;
-    }
-    .psy-layer {
-      position: fixed;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
-    }
-    #__psycursis_hud {
-      position: fixed;
-      right: 12px;
-      bottom: 62px;
-      width: 300px;
-      max-width: calc(100vw - 24px);
-      box-sizing: border-box;
-      background: rgba(11, 16, 24, 0.92);
-      backdrop-filter: blur(10px);
-      border: 1px solid rgba(232, 238, 247, 0.22);
-      border-radius: 2px;
-      color: #e8eef7;
-      font: 11px/1.35 system-ui, Inter, -apple-system, sans-serif;
-      padding: 8px 10px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
-      pointer-events: auto;
-      z-index: 2147483647;
-    }
-    #__psycursis_hud.psy-light {
-      background: #ffffff;
-      border: 1px solid #0d1520;
-      color: #0d1520;
-      box-shadow: 0 4px 14px rgba(13, 21, 32, 0.12);
-    }
-    #__psycursis_hud.psy-line,
-    #__psy_pawl_card.psy-line {
-      backdrop-filter: none;
-      box-shadow: none;
-    }
-    .psy-hud-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-weight: 700;
-      font-size: 10px;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      margin-bottom: 6px;
-      cursor: pointer;
-    }
-    .psy-bar {
-      height: 5px;
-      border-radius: 0px;
-      background: rgba(143, 160, 184, 0.25);
-      overflow: hidden;
-      display: flex;
-      margin: 4px 0 6px;
-    }
-    .psy-bar-s1 { background: linear-gradient(90deg, #2e74ff, #10b981); transition: width 0.2s; }
-    .psy-bar-s2 { background: #f59e0b; transition: width 0.2s; }
-    .psy-light .psy-bar-s1 { background: linear-gradient(90deg, #1b5cff, #059669); }
-    .psy-light .psy-bar-s2 { background: #d97706; }
-    .psy-ticker {
-      font: 10px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-variant-numeric: tabular-nums;
-      color: #8fa0b8;
-      max-height: 66px;
-      overflow: hidden;
-      border-top: 1px solid rgba(232, 238, 247, 0.16);
-      padding-top: 4px;
-      margin-top: 4px;
-    }
-    .psy-light .psy-ticker {
-      color: #4a5568;
-      border-top-color: rgba(13, 21, 32, 0.16);
-    }
-    .psy-cand-box {
-      position: fixed;
-      border-radius: 2px;
-      pointer-events: none;
-      box-sizing: border-box;
-      transition: opacity 0.35s ease-out;
-    }
-    .psy-human-bubble {
-      position: fixed;
-      border-radius: 50%;
-      pointer-events: none;
-      border: 2px dashed rgba(46, 116, 255, 0.85);
-      background: radial-gradient(circle, rgba(245, 158, 11, 0.16), rgba(45, 212, 191, 0.04));
-      box-shadow: 0 0 18px rgba(46, 116, 255, 0.26);
-      display: grid;
-      place-items: start center;
-    }
-    .psy-human-bubble.psy-light {
-      border: 2px dashed #1b5cff;
-      background: radial-gradient(circle, rgba(217, 119, 6, 0.16), rgba(217, 119, 6, 0.05));
-      box-shadow: none;
-    }
-    .psy-human-bubble.psy-line {
-      box-shadow: none;
-      background: rgba(217, 119, 6, 0.08);
-    }
-    .psy-human-tag {
-      margin-top: -10px;
-      background: rgba(11, 16, 24, 0.90);
-      border: 1px solid #2e74ff;
-      color: #e8eef7;
-      font: 800 9px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
-      letter-spacing: 0.08em;
-      padding: 2px 6px;
-      border-radius: 2px;
-      white-space: nowrap;
-    }
-    .psy-human-bubble.psy-light .psy-human-tag {
-      background: #ffffff;
-      border: 1px solid #0d1520;
-      color: #0d1520;
-    }
-    .psy-packet {
-      position: fixed;
-      transform: translate(-50%, -50%);
-      font: 800 9px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
-      padding: 3px 6px;
-      border-radius: 2px;
-      pointer-events: none;
-      transition: left 0.48s cubic-bezier(0.22, 1, 0.36, 1), top 0.48s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.48s;
-    }
-    #__psy_pawl_card {
-      position: fixed;
-      left: 12px;
-      bottom: 62px;
-      width: 316px;
-      max-width: calc(100vw - 24px);
-      box-sizing: border-box;
-      background: rgba(11, 16, 24, 0.94);
-      backdrop-filter: blur(10px);
-      border: 1.5px solid #ef4444;
-      border-radius: 2px;
-      color: #fee2e2;
-      font: 11px/1.38 system-ui, Inter, -apple-system, sans-serif;
-      padding: 9px 11px;
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.50);
-      pointer-events: auto;
-      z-index: 2147483647;
-    }
-    #__psy_pawl_card.psy-pass {
-      background: rgba(11, 16, 24, 0.94);
-      border-color: #10b981;
-      color: #d1fae5;
-    }
-    #__psy_pawl_card.psy-light {
-      background: #ffffff;
-      border: 1.5px solid #dc2626;
-      color: #7f1d1d;
-      box-shadow: 0 4px 14px rgba(13, 21, 32, 0.14);
-    }
-    #__psy_pawl_card.psy-light.psy-pass {
-      border-color: #059669;
-      color: #064e3b;
-    }
-    .psy-pawl-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-weight: 800;
-      font-size: 10px;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      margin-bottom: 5px;
-    }
-    .psy-pawl-close {
-      background: transparent;
-      border: none;
-      color: inherit;
-      font-size: 14px;
-      line-height: 1;
-      cursor: pointer;
-      padding: 0 4px;
-      opacity: 0.8;
-    }
-    .psy-pawl-rule {
-      font: 700 10px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-variant-numeric: tabular-nums;
-      padding: 3px 6px;
-      border-radius: 2px;
-      background: rgba(239, 68, 68, 0.14);
-      border: 1px solid rgba(239, 68, 68, 0.42);
-      margin-top: 4px;
-      word-break: break-word;
-    }
-    .psy-light .psy-pawl-rule {
-      background: rgba(220, 38, 38, 0.08);
-      border-color: rgba(220, 38, 38, 0.35);
-    }
-    .psy-pass .psy-pawl-rule {
-      background: rgba(16, 185, 129, 0.14);
-      border-color: rgba(16, 185, 129, 0.42);
-    }
-    .psy-light.psy-pass .psy-pawl-rule {
-      background: rgba(5, 150, 105, 0.08);
-      border-color: rgba(5, 150, 105, 0.35);
-    }
-    .psy-pawl-next {
-      margin-top: 5px;
-      font: 600 10px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
-      opacity: 0.88;
-    }
-  `;
+  const OVERLAY_CSS = `:host{all:initial;position:fixed !important;inset:0 !important;width:100vw !important;height:100vh !important;pointer-events:none !important;z-index:2147483647 !important;overflow:hidden !important;display:block !important}.psy-layer{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}#__psycursis_hud{position:fixed;right:12px;bottom:62px;width:300px;max-width:calc(100vw - 24px);box-sizing:border-box;background:rgba(11,16,24,0.92);backdrop-filter:blur(10px);border:1px solid rgba(232,238,247,0.22);border-radius:2px;color:#e8eef7;font:11px/1.35 system-ui,Inter,-apple-system,sans-serif;padding:8px 10px;box-shadow:0 8px 24px rgba(0,0,0,0.42);pointer-events:auto;z-index:2147483647}#__psycursis_hud.psy-light{background:#ffffff;border:1px solid #0d1520;color:#0d1520;box-shadow:0 4px 14px rgba(13,21,32,0.12)}#__psycursis_hud.psy-line,#__psy_pawl_card.psy-line{backdrop-filter:none;box-shadow:none}.psy-hud-head{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:10px;letter-spacing:0.08em;text-transform:uppercase;margin-bottom:6px;cursor:pointer}.psy-bar{height:5px;border-radius:0px;background:rgba(143,160,184,0.25);overflow:hidden;display:flex;margin:4px 0 6px}.psy-bar-s1{background:linear-gradient(90deg,#2e74ff,#10b981);transition:width 0.2s}.psy-bar-s2{background:#f59e0b;transition:width 0.2s}.psy-light .psy-bar-s1{background:linear-gradient(90deg,#1b5cff,#059669)}.psy-light .psy-bar-s2{background:#d97706}.psy-ticker{font:10px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums;color:#8fa0b8;max-height:66px;overflow:hidden;border-top:1px solid rgba(232,238,247,0.16);padding-top:4px;margin-top:4px}.psy-light .psy-ticker{color:#4a5568;border-top-color:rgba(13,21,32,0.16)}.psy-cand-box{position:fixed;border-radius:2px;pointer-events:none;box-sizing:border-box;transition:opacity 0.35s ease-out}.psy-human-bubble{position:fixed;border-radius:50%;pointer-events:none;border:2px dashed rgba(46,116,255,0.85);background:radial-gradient(circle,rgba(245,158,11,0.16),rgba(45,212,191,0.04));box-shadow:0 0 18px rgba(46,116,255,0.26);display:grid;place-items:start center}.psy-human-bubble.psy-light{border:2px dashed #1b5cff;background:radial-gradient(circle,rgba(217,119,6,0.16),rgba(217,119,6,0.05));box-shadow:none}.psy-human-bubble.psy-line{box-shadow:none;background:rgba(217,119,6,0.08)}.psy-human-tag{margin-top:-10px;background:rgba(11,16,24,0.90);border:1px solid #2e74ff;color:#e8eef7;font:800 9px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.08em;padding:2px 6px;border-radius:2px;white-space:nowrap}.psy-human-bubble.psy-light .psy-human-tag{background:#ffffff;border:1px solid #0d1520;color:#0d1520}.psy-packet{position:fixed;transform:translate(-50%,-50%);font:800 9px/1 ui-monospace,SFMono-Regular,Menlo,monospace;padding:3px 6px;border-radius:2px;pointer-events:none;transition:left 0.48s cubic-bezier(0.22,1,0.36,1),top 0.48s cubic-bezier(0.22,1,0.36,1),opacity 0.48s}#__psy_pawl_card{position:fixed;left:12px;bottom:62px;width:316px;max-width:calc(100vw - 24px);box-sizing:border-box;background:rgba(11,16,24,0.94);backdrop-filter:blur(10px);border:1.5px solid #ef4444;border-radius:2px;color:#fee2e2;font:11px/1.38 system-ui,Inter,-apple-system,sans-serif;padding:9px 11px;box-shadow:0 10px 28px rgba(0,0,0,0.50);pointer-events:auto;z-index:2147483647}#__psy_pawl_card.psy-pass{background:rgba(11,16,24,0.94);border-color:#10b981;color:#d1fae5}#__psy_pawl_card.psy-light{background:#ffffff;border:1.5px solid #dc2626;color:#7f1d1d;box-shadow:0 4px 14px rgba(13,21,32,0.14)}#__psy_pawl_card.psy-light.psy-pass{border-color:#059669;color:#064e3b}.psy-pawl-head{display:flex;justify-content:space-between;align-items:center;font-weight:800;font-size:10px;letter-spacing:0.08em;text-transform:uppercase;margin-bottom:5px}.psy-pawl-close{background:transparent;border:none;color:inherit;font-size:14px;line-height:1;cursor:pointer;padding:0 4px;opacity:0.8}.psy-pawl-rule{font:700 10px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums;padding:3px 6px;border-radius:2px;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.42);margin-top:4px;word-break:break-word}.psy-light .psy-pawl-rule{background:rgba(220,38,38,0.08);border-color:rgba(220,38,38,0.35)}.psy-pass .psy-pawl-rule{background:rgba(16,185,129,0.14);border-color:rgba(16,185,129,0.42)}.psy-light.psy-pass .psy-pawl-rule{background:rgba(5,150,105,0.08);border-color:rgba(5,150,105,0.35)}.psy-pawl-next{margin-top:5px;font:600 10px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;opacity:0.88}`;
 
   const container = document.createElement('div');
   container.id = '__psycursis_overlay';
@@ -292,7 +75,7 @@
   let canvasH = Math.max(1, window.innerHeight || 720);
   let canvasDpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
 
-  // Preallocated state stores (zero per-frame heap allocs in hot loop)
+
   const cursors = new Map();
   const captures = new Map();
   const ripples = [];
@@ -331,7 +114,7 @@
   let trailCtx = null;
   let glRendererName = 'none';
 
-  // Color parser cache (avoids regex work in hot loop)
+
   const colorCache = new Map();
   function parseHexColor(hex, outArr, offset) {
     let cached = colorCache.get(hex);
@@ -357,7 +140,7 @@
       if (colorCache.size < 128) colorCache.set(hex, cached);
     }
     const isLight = __psyGovernor.getTheme() === 'light';
-    // In light ("ink") mode, deepen bright neon pigments so they read crisply on white.
+
     if (isLight) {
       outArr[offset] = cached[0] * 0.72;
       outArr[offset + 1] = cached[1] * 0.72;
@@ -369,7 +152,7 @@
     }
   }
 
-  // Shared math helpers
+
   function minJerk(t) {
     const c = t < 0 ? 0 : (t > 1 ? 1 : t);
     return c * c * c * (10 - 15 * c + 6 * c * c);
@@ -384,7 +167,7 @@
     return 3 * u * u * (p1 - p0) + 6 * u * s * (p2 - p1) + 3 * s * s * (p3 - p2);
   }
 
-  // WebGL2 shaders & resources
+
   let progRibbon = null;
   let progCircle = null;
   let progCursor = null;
@@ -400,23 +183,23 @@
   let locCursorRes = null, locCursorLight = null;
   let locLabelRes = null, locLabelAtlas = null;
 
-  // Preallocated GPU instance buffers
-  // Ribbon: MAX_CURSORS * (RIBBON_LEN - 1) segments x 10 floats:
-  //   (x0, y0, x1, y1, w0, w1, r, g, b, a)
+
+
+
   const MAX_RIBBON_SEGS = MAX_CURSORS * (RIBBON_LEN - 1);
   const RIBBON_STRIDE = 10;
   const ribbonData = new Float32Array(MAX_RIBBON_SEGS * RIBBON_STRIDE);
 
-  // Circle / Ripple / Spark: 8 floats: (x, y, radius, thickness, r, g, b, a)
+
   const MAX_CIRCLE_INST = 256;
   const CIRCLE_STRIDE = 8;
   const circleData = new Float32Array(MAX_CIRCLE_INST * CIRCLE_STRIDE);
 
-  // Cursor arrow: 9 floats: (x, y, scale, tiltRad, r, g, b, a, flags)
+
   const CURSOR_STRIDE = 9;
   const cursorData = new Float32Array(MAX_CURSORS * CURSOR_STRIDE);
 
-  // Labels via 2D offscreen glyph atlas: 9 floats: (x, y, w, h, u0, v0, u1, v1, a)
+
   const LABEL_STRIDE = 9;
   const labelData = new Float32Array(MAX_CURSORS * LABEL_STRIDE);
   const atlasCanvas = document.createElement('canvas');
@@ -425,12 +208,12 @@
   const atlasCtx = atlasCanvas.getContext('2d');
   let atlasTex = null;
   let atlasDirty = true;
-  const labelSlots = new Map(); // key -> { u0, v0, u1, v1, w, h }
+  const labelSlots = new Map();
   let atlasCursorX = 2;
   let atlasCursorY = 2;
   let atlasRowH = 0;
 
-  // Preallocated cached rect array for Swarm Light (zero per-frame layout reads)
+
   const cachedRects = [];
   let cachedRectsAt = 0;
   function refreshCachedRects() {
@@ -484,173 +267,170 @@
   }
 
   const RIBBON_VS = `#version 300 es
-  layout(location = 0) in vec2 a_corner;
-  layout(location = 1) in vec4 a_seg;
-  layout(location = 2) in vec2 a_widths;
-  layout(location = 3) in vec4 a_col;
-  uniform vec2 u_res;
-  out float v_edge;
-  out vec4 v_col;
-  void main() {
-    vec2 p0 = a_seg.xy;
-    vec2 p1 = a_seg.zw;
-    vec2 dir = p1 - p0;
-    float len = max(length(dir), 0.0001);
-    vec2 nrm = vec2(-dir.y, dir.x) / len;
-    float t = a_corner.x * 0.5 + 0.5;
-    float w = mix(a_widths.x, a_widths.y, t) * 0.5;
-    vec2 pos = mix(p0, p1, t) + nrm * (a_corner.y * w);
-    vec2 ndc = (pos / u_res) * 2.0 - 1.0;
-    gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
-    v_edge = a_corner.y;
-    v_col = a_col;
-  }`;
+layout(location=0)in vec2 a_corner;
+layout(location=1)in vec4 a_seg;
+layout(location=2)in vec2 a_widths;
+layout(location=3)in vec4 a_col;
+uniform vec2 u_res;
+out float v_edge;
+out vec4 v_col;
+void main(){
+vec2 p0=a_seg.xy;
+vec2 p1=a_seg.zw;
+vec2 dir=p1-p0;
+float len=max(length(dir),0.0001);
+vec2 nrm=vec2(-dir.y,dir.x)/len;
+float t=a_corner.x*0.5+0.5;
+float w=mix(a_widths.x,a_widths.y,t)*0.5;
+vec2 pos=mix(p0,p1,t)+nrm*(a_corner.y*w);
+vec2 ndc=(pos/u_res)*2.0-1.0;
+gl_Position=vec4(ndc.x,-ndc.y,0.0,1.0);
+v_edge=a_corner.y;
+v_col=a_col;
+}`;
 
   const RIBBON_FS = `#version 300 es
-  precision mediump float;
-  in float v_edge;
-  in vec4 v_col;
-  uniform float u_light;
-  out vec4 outColor;
-  void main() {
-    float d = abs(v_edge);
-    float body = smoothstep(1.0, 0.25, d);
-    float core = smoothstep(0.45, 0.0, d);
-    // Daylight: deep #0D1520 Wake ink + crisp #1B5CFF cobalt core
-    vec3 inkCol = mix(vec3(0.051, 0.082, 0.125), vec3(0.106, 0.361, 1.0), core * 0.78);
-    // Obsidian: luminous optical Wake with cobalt/cyan energy core
-    vec3 optCol = mix(v_col.rgb, vec3(0.910, 0.933, 0.969), core * 0.55);
-    vec3 col = mix(optCol, inkCol, u_light);
-    float a = v_col.a * body * mix(1.0, 0.72, u_light);
-    outColor = vec4(col * a, a);
-  }`;
+precision mediump float;
+in float v_edge;
+in vec4 v_col;
+uniform float u_light;
+out vec4 outColor;
+void main(){
+float d=abs(v_edge);
+float body=smoothstep(1.0,0.25,d);
+float core=smoothstep(0.45,0.0,d);
+vec3 inkCol=mix(vec3(0.051,0.082,0.125),vec3(0.106,0.361,1.0),core*0.78);
+vec3 optCol=mix(v_col.rgb,vec3(0.910,0.933,0.969),core*0.55);
+vec3 col=mix(optCol,inkCol,u_light);
+float a=v_col.a*body*mix(1.0,0.72,u_light);
+outColor=vec4(col*a,a);
+}`;
 
   const CIRCLE_VS = `#version 300 es
-  layout(location = 0) in vec2 a_corner;
-  layout(location = 1) in vec4 a_geom;
-  layout(location = 2) in vec4 a_col;
-  uniform vec2 u_res;
-  out vec2 v_uv;
-  out vec2 v_param;
-  out vec4 v_col;
-  void main() {
-    float r = a_geom.z + a_geom.w + 2.0;
-    vec2 pos = a_geom.xy + a_corner * r;
-    vec2 ndc = (pos / u_res) * 2.0 - 1.0;
-    gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
-    v_uv = a_corner * r;
-    v_param = a_geom.zw;
-    v_col = a_col;
-  }`;
+layout(location=0)in vec2 a_corner;
+layout(location=1)in vec4 a_geom;
+layout(location=2)in vec4 a_col;
+uniform vec2 u_res;
+out vec2 v_uv;
+out vec2 v_param;
+out vec4 v_col;
+void main(){
+float r=a_geom.z+a_geom.w+2.0;
+vec2 pos=a_geom.xy+a_corner*r;
+vec2 ndc=(pos/u_res)*2.0-1.0;
+gl_Position=vec4(ndc.x,-ndc.y,0.0,1.0);
+v_uv=a_corner*r;
+v_param=a_geom.zw;
+v_col=a_col;
+}`;
 
   const CIRCLE_FS = `#version 300 es
-  precision mediump float;
-  in vec2 v_uv;
-  in vec2 v_param;
-  in vec4 v_col;
-  uniform float u_light;
-  out vec4 outColor;
-  void main() {
-    float dist = length(v_uv);
-    float r = v_param.x;
-    float thick = v_param.y;
-    float a = 0.0;
-    if (thick < 0.0) {
-      a = smoothstep(r + 1.2, r * 0.15, dist) * v_col.a;
-    } else {
-      float ring = abs(dist - r) - thick * 0.5;
-      a = smoothstep(1.4, -0.5, ring) * v_col.a;
-    }
-    if (a < 0.005) discard;
-    outColor = vec4(v_col.rgb * a, a);
-  }`;
+precision mediump float;
+in vec2 v_uv;
+in vec2 v_param;
+in vec4 v_col;
+uniform float u_light;
+out vec4 outColor;
+void main(){
+float dist=length(v_uv);
+float r=v_param.x;
+float thick=v_param.y;
+float a=0.0;
+if(thick<0.0){
+a=smoothstep(r+1.2,r*0.15,dist)*v_col.a;
+}else{
+float ring=abs(dist-r)-thick*0.5;
+a=smoothstep(1.4,-0.5,ring)*v_col.a;
+}
+if(a<0.005)discard;
+outColor=vec4(v_col.rgb*a,a);
+}`;
 
   const CURSOR_VS = `#version 300 es
-  layout(location = 0) in vec2 a_corner;
-  layout(location = 1) in vec4 a_xf;
-  layout(location = 2) in vec4 a_col;
-  layout(location = 3) in float a_flags;
-  uniform vec2 u_res;
-  out vec2 v_local;
-  out vec4 v_col;
-  out float v_flags;
-  void main() {
-    float s = a_xf.z;
-    float ang = a_xf.w;
-    float ca = cos(ang), sa = sin(ang);
-    vec2 local = (a_corner * 0.5 + 0.5) * 26.0 - vec2(4.0, 4.0);
-    vec2 rot = vec2(local.x * ca - local.y * sa, local.x * sa + local.y * ca) * s;
-    vec2 pos = a_xf.xy + rot;
-    vec2 ndc = (pos / u_res) * 2.0 - 1.0;
-    gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
-    v_local = local;
-    v_col = a_col;
-    v_flags = a_flags;
-  }`;
+layout(location=0)in vec2 a_corner;
+layout(location=1)in vec4 a_xf;
+layout(location=2)in vec4 a_col;
+layout(location=3)in float a_flags;
+uniform vec2 u_res;
+out vec2 v_local;
+out vec4 v_col;
+out float v_flags;
+void main(){
+float s=a_xf.z;
+float ang=a_xf.w;
+float ca=cos(ang),sa=sin(ang);
+vec2 local=(a_corner*0.5+0.5)*26.0-vec2(4.0,4.0);
+vec2 rot=vec2(local.x*ca-local.y*sa,local.x*sa+local.y*ca)*s;
+vec2 pos=a_xf.xy+rot;
+vec2 ndc=(pos/u_res)*2.0-1.0;
+gl_Position=vec4(ndc.x,-ndc.y,0.0,1.0);
+v_local=local;
+v_col=a_col;
+v_flags=a_flags;
+}`;
 
   const CURSOR_FS = `#version 300 es
-  precision mediump float;
-  in vec2 v_local;
-  in vec4 v_col;
-  in float v_flags;
-  uniform float u_light;
-  out vec4 outColor;
-  float sdTri(vec2 p, vec2 a, vec2 b, vec2 c) {
-    vec2 e0 = b - a, e1 = c - b, e2 = a - c;
-    vec2 v0 = p - a, v1 = p - b, v2 = p - c;
-    vec2 pq0 = v0 - e0 * clamp(dot(v0, e0) / dot(e0, e0), 0.0, 1.0);
-    vec2 pq1 = v1 - e1 * clamp(dot(v1, e1) / dot(e1, e1), 0.0, 1.0);
-    vec2 pq2 = v2 - e2 * clamp(dot(v2, e2) / dot(e2, e2), 0.0, 1.0);
-    float s = sign(e0.x * e2.y - e0.y * e2.x);
-    vec2 d = min(min(vec2(dot(pq0, pq0), s * (v0.x * e0.y - v0.y * e0.x)),
-                     vec2(dot(pq1, pq1), s * (v1.x * e1.y - v1.y * e1.x))),
-                     vec2(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x)));
-    return -sqrt(d.x) * sign(d.y);
-  }
-  void main() {
-    float d1 = sdTri(v_local, vec2(0.0, 0.0), vec2(15.0, 6.2), vec2(6.5, 9.2));
-    float d2 = sdTri(v_local, vec2(0.0, 0.0), vec2(6.5, 9.2), vec2(5.2, 16.5));
-    float d = min(d1, d2);
-    float fill = smoothstep(0.6, -0.6, d);
-    float border = smoothstep(1.9, 0.5, d) - fill;
-    float halo = exp(-max(d, 0.0) * 0.42) * mix(0.28, 0.08, u_light);
-    // Light mode uses crisp #0D1520 graphite border; dark mode uses #E8EEF7 light rim
-    vec3 rimCol = mix(vec3(0.910, 0.933, 0.969), vec3(0.051, 0.082, 0.125), u_light);
-    vec3 col = v_col.rgb * fill + rimCol * border + v_col.rgb * halo;
-    float a = clamp(fill + border + halo, 0.0, 1.0) * v_col.a;
-    if (a < 0.005) discard;
-    outColor = vec4(col * a, a);
-  }`;
+precision mediump float;
+in vec2 v_local;
+in vec4 v_col;
+in float v_flags;
+uniform float u_light;
+out vec4 outColor;
+float sdTri(vec2 p,vec2 a,vec2 b,vec2 c){
+vec2 e0=b-a,e1=c-b,e2=a-c;
+vec2 v0=p-a,v1=p-b,v2=p-c;
+vec2 pq0=v0-e0*clamp(dot(v0,e0)/dot(e0,e0),0.0,1.0);
+vec2 pq1=v1-e1*clamp(dot(v1,e1)/dot(e1,e1),0.0,1.0);
+vec2 pq2=v2-e2*clamp(dot(v2,e2)/dot(e2,e2),0.0,1.0);
+float s=sign(e0.x*e2.y-e0.y*e2.x);
+vec2 d=min(min(vec2(dot(pq0,pq0),s*(v0.x*e0.y-v0.y*e0.x)),
+vec2(dot(pq1,pq1),s*(v1.x*e1.y-v1.y*e1.x))),
+vec2(dot(pq2,pq2),s*(v2.x*e2.y-v2.y*e2.x)));
+return-sqrt(d.x)*sign(d.y);
+}
+void main(){
+float d1=sdTri(v_local,vec2(0.0,0.0),vec2(15.0,6.2),vec2(6.5,9.2));
+float d2=sdTri(v_local,vec2(0.0,0.0),vec2(6.5,9.2),vec2(5.2,16.5));
+float d=min(d1,d2);
+float fill=smoothstep(0.6,-0.6,d);
+float border=smoothstep(1.9,0.5,d)-fill;
+float halo=exp(-max(d,0.0)*0.42)*mix(0.28,0.08,u_light);
+vec3 rimCol=mix(vec3(0.910,0.933,0.969),vec3(0.051,0.082,0.125),u_light);
+vec3 col=v_col.rgb*fill+rimCol*border+v_col.rgb*halo;
+float a=clamp(fill+border+halo,0.0,1.0)*v_col.a;
+if(a<0.005)discard;
+outColor=vec4(col*a,a);
+}`;
 
   const LABEL_VS = `#version 300 es
-  layout(location = 0) in vec2 a_corner;
-  layout(location = 1) in vec4 a_rect;
-  layout(location = 2) in vec4 a_uv;
-  layout(location = 3) in float a_alpha;
-  uniform vec2 u_res;
-  out vec2 v_uv;
-  out float v_alpha;
-  void main() {
-    vec2 t = a_corner * 0.5 + 0.5;
-    vec2 pos = a_rect.xy + t * a_rect.zw;
-    vec2 ndc = (pos / u_res) * 2.0 - 1.0;
-    gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
-    v_uv = mix(a_uv.xy, a_uv.zw, t);
-    v_alpha = a_alpha;
-  }`;
+layout(location=0)in vec2 a_corner;
+layout(location=1)in vec4 a_rect;
+layout(location=2)in vec4 a_uv;
+layout(location=3)in float a_alpha;
+uniform vec2 u_res;
+out vec2 v_uv;
+out float v_alpha;
+void main(){
+vec2 t=a_corner*0.5+0.5;
+vec2 pos=a_rect.xy+t*a_rect.zw;
+vec2 ndc=(pos/u_res)*2.0-1.0;
+gl_Position=vec4(ndc.x,-ndc.y,0.0,1.0);
+v_uv=mix(a_uv.xy,a_uv.zw,t);
+v_alpha=a_alpha;
+}`;
 
   const LABEL_FS = `#version 300 es
-  precision mediump float;
-  in vec2 v_uv;
-  in float v_alpha;
-  uniform sampler2D u_atlas;
-  out vec4 outColor;
-  void main() {
-    vec4 s = texture(u_atlas, v_uv);
-    float a = s.a * v_alpha;
-    if (a < 0.01) discard;
-    outColor = vec4(s.rgb * a, a);
-  }`;
+precision mediump float;
+in vec2 v_uv;
+in float v_alpha;
+uniform sampler2D u_atlas;
+out vec4 outColor;
+void main(){
+vec4 s=texture(u_atlas,v_uv);
+float a=s.a*v_alpha;
+if(a<0.01)discard;
+outColor=vec4(s.rgb*a,a);
+}`;
 
   function ensureLabelSlot(text, bgColor) {
     const clean = String(text || '').slice(0, 28);
@@ -670,7 +450,7 @@
       atlasRowH = 0;
     }
     if (atlasCursorY + ph + 2 >= atlasCanvas.height) {
-      // Reset atlas cleanly when full
+
       atlasCtx.clearRect(0, 0, atlasCanvas.width, atlasCanvas.height);
       labelSlots.clear();
       atlasCursorX = 2;
@@ -682,8 +462,8 @@
     atlasCursorX += pw + 2;
     if (ph > atlasRowH) atlasRowH = ph;
 
-    // Dual-polarity tag pill: crisp solid #FFFFFF + 1px #0D1520 in light mode,
-    // translucent obsidian #0B1018 glass + #E8EEF7 ink in dark mode.
+
+
     const isLight = curTheme === 'light';
     const r = curFinish === 'line' ? 1 : 2;
     atlasCtx.save();
@@ -703,7 +483,7 @@
     atlasCtx.strokeStyle = isLight ? '#0d1520' : (bgColor || '#2e74ff');
     atlasCtx.lineWidth = 1;
     atlasCtx.stroke();
-    // Accent status dot preserves agent/verdict identity (incl. crimson/emerald safety)
+
     atlasCtx.fillStyle = bgColor || (isLight ? '#1b5cff' : '#2e74ff');
     atlasCtx.fillRect(x + 5, y + 6, 4, 8);
     atlasCtx.fillStyle = isLight ? '#0d1520' : '#e8eef7';
@@ -812,7 +592,7 @@
     glCanvas.style.display = 'block';
     trailCanvas.style.display = 'none';
 
-    // Initialize registered effects
+
     for (let i = 0; i < registeredEffects.length; i++) {
       const eff = registeredEffects[i];
       if (!eff._inited) {
@@ -899,7 +679,7 @@
     }
   }
 
-  // Shared context passed to registered Stage 2 effects
+
   const engineCtx = {
     get gl() { return gl; },
     get width() { return canvasW; },
@@ -941,7 +721,7 @@
     return true;
   }
 
-  // Canvas2D fallback vortex renderer (also preserved for existing tests/compat)
+
   function drawSpinningWormhole(ctx, x, y, radius, now, color, label, alpha, spinSign = 1) {
     if (!ctx || alpha <= 0.01 || radius <= 1) return;
     const t = now * 0.0022 * spinSign;
@@ -1029,7 +809,7 @@
       metaText: '',
       state: isPrime ? 'active' : 'dormant',
       anim: null,
-      // Fixed-size ring buffer for trail history (zero alloc per frame)
+
       rxHist: new Float32Array(RIBBON_LEN),
       ryHist: new Float32Array(RIBBON_LEN),
       rtHist: new Float64Array(RIBBON_LEN),
@@ -1169,7 +949,7 @@
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
-    // 1. Registered Stage 2 effects (underlay order: light, ink, lens, mitosis, futures)
+
     effectActiveIds.length = 0;
     for (let i = 0; i < registeredEffects.length; i++) {
       const eff = registeredEffects[i];
@@ -1182,13 +962,13 @@
     }
     engineCtx.restoreBlending();
 
-    // 2. Pack instanced ribbons + circles + cursors + labels into preallocated Float32Arrays
+
     let ribbonCount = 0;
     let circleCount = 0;
     let cursorCount = 0;
     let labelCount = 0;
 
-    // Expanding ripples
+
     for (let i = ripples.length - 1; i >= 0; i--) {
       const rp = ripples[i];
       const age = now - rp.born;
@@ -1206,7 +986,7 @@
       }
     }
 
-    // Relay Bridge packet arcs (Aperture 3+)
+
     const apertureNow = __psyGovernor.getAperture();
     const isLineFinish = __psyGovernor.getFinish() === 'line';
     for (let i = packetArcs.length - 1; i >= 0; i--) {
@@ -1245,7 +1025,7 @@
       }
     }
 
-    // Mitosis tethers (Aperture 1+)
+
     for (let i = tethers.length - 1; i >= 0; i--) {
       const te = tethers[i];
       const age = now - te.born;
@@ -1262,7 +1042,7 @@
       ribbonCount++;
     }
 
-    // Relay Bridge nexus & transient portals (Aperture 3+)
+
     if (apertureNow >= 3 && wormholeNexus.scale > 0.02 && circleCount + 3 < MAX_CIRCLE_INST) {
       const rBase = 30 * wormholeNexus.scale + Math.min(14, state.activeSatCount * 1.4);
       for (let ring = 0; ring < 3; ring++) {
@@ -1295,7 +1075,7 @@
       }
     }
 
-    // Cursors, tapered ribbons & glyph-atlas labels
+
     for (const c of cursors.values()) {
       const isVis = c.isPrime ? c.state === 'active' : c.state !== 'dormant';
       if (!isVis) continue;
@@ -1356,7 +1136,7 @@
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.vertexAttribDivisor(0, 0);
 
-    // Draw instanced ribbons (1 draw call)
+
     if (ribbonCount > 0) {
       gl.useProgram(progRibbon);
       gl.uniform2f(locRibbonRes, canvasW, canvasH);
@@ -1371,7 +1151,7 @@
       drawCalls++;
     }
 
-    // Draw instanced circles/ripples/vortex (1 draw call)
+
     if (circleCount > 0) {
       gl.useProgram(progCircle);
       gl.uniform2f(locCircleRes, canvasW, canvasH);
@@ -1386,7 +1166,7 @@
       drawCalls++;
     }
 
-    // Draw instanced SDF cursors (1 draw call)
+
     if (cursorCount > 0) {
       gl.useProgram(progCursor);
       gl.uniform2f(locCursorRes, canvasW, canvasH);
@@ -1401,7 +1181,7 @@
       drawCalls++;
     }
 
-    // Draw instanced glyph atlas labels (1 draw call)
+
     if (labelCount > 0 && atlasTex) {
       if (atlasDirty) {
         gl.activeTexture(gl.TEXTURE0);
@@ -1461,7 +1241,7 @@
           ctx.stroke();
         }
       }
-      // Simple arrow + dual-polarity architectural tag pill
+
       ctx.globalCompositeOperation = 'source-over';
       ctx.globalAlpha = c.opacity;
       ctx.save();
@@ -1622,7 +1402,7 @@
         keepAlive = true;
       }
 
-      // Prune expired ribbon ring entries
+
       while (c.histCount > 0) {
         const oldest = (c.histHead - c.histCount + RIBBON_LEN) % RIBBON_LEN;
         if (now - c.rtHist[oldest] > ttl) c.histCount--;
@@ -1636,7 +1416,7 @@
       }
     }
 
-    // Wormhole auto-nexus when >= 4 satellites are active
+
     const shouldAutoNexus = activeSatCount >= 4;
     if (wormholeNexus.manual || shouldAutoNexus) {
       if (!wormholeNexus.active) { wormholeNexus.active = true; wormholeNexus.born = now; }
@@ -1661,7 +1441,7 @@
       }
     }
 
-    // Sync live wells to optional PsyWebGL demo shader (fixed: c.state === 'active')
+
     if (
       wormholeNexus.scale > 0.05 &&
       now - lastWebglWellPush >= 50 &&
@@ -1692,7 +1472,7 @@
       semanticWorld.faultUntil = 0;
     }
 
-    // Update registered effects
+
     for (let i = 0; i < registeredEffects.length; i++) {
       const eff = registeredEffects[i];
       if (!eff._inited || !__psyGovernor.isEffectAllowed(eff)) continue;
@@ -1703,8 +1483,8 @@
       }
     }
 
-    // Prune expired transient lists before checking keepAlive and branching
-    // between WebGL2 and Canvas2D so fallback never leaks infinite idle rAF.
+
+
     for (let i = ripples.length - 1; i >= 0; i--) {
       if (now - ripples[i].born >= ripples[i].dur) ripples.splice(i, 1);
     }

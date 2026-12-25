@@ -1,4 +1,3 @@
-  /* Psycursis Visual Engine — Adaptive Governor, Theme & Accessibility */
   const __psyGovernor = (() => {
     const WINDOW_LEN = 32;
     const frameTimes = new Float32Array(WINDOW_LEN);
@@ -7,13 +6,13 @@
     let tier = 3;
     let maxTier = 3;
     let minTier = 0;
-    let profile = 'auto'; // 'auto' | 'off' | 'minimal' | 'standard' | 'spectacle'
-    let aperture = 2; // 0 (Quiet) | 1 (Working) | 2 (Forecast) | 3 (Full)
-    let finish = 'glass'; // 'line' | 'glass' | 'optic'
-    let polarity = 'auto'; // 'auto' | 'light' | 'dark'
+    let profile = 'auto';
+    let aperture = 2;
+    let finish = 'glass';
+    let polarity = 'auto';
     let apertureExplicit = false;
     let finishExplicit = false;
-    let themeOverride = null; // null | 'dark' | 'light'
+    let themeOverride = null;
     let theme = 'dark';
     let reducedMotion = false;
     const GPU_WIN_LEN = 16;
@@ -28,7 +27,7 @@
     let gpuIsSoftware = false;
     let lastTierChangeAt = 0;
     let flashTimestamps = [];
-    const MAX_FLASHES_PER_SEC = 3; // WCAG 2.3.1 limit
+    const MAX_FLASHES_PER_SEC = 3;
     const effectOverrides = Object.create(null);
 
     try {
@@ -85,7 +84,7 @@
           theme = 'dark';
           return theme;
         }
-        // Default unstyled web pages render on white canvas in Chromium.
+
         theme = 'light';
       } catch (_) {
         theme = 'dark';
@@ -119,12 +118,12 @@
     function finishMaxTier() {
       if (finish === 'line') return 0;
       if (finish === 'glass') return 2;
-      return 3; // 'optic'
+      return 3;
     }
 
     function isAllowedByAperture(effect) {
       const id = effect.id;
-      if (id === 'ratchet') return true; // Safety always on (Aperture 0+)
+      if (id === 'ratchet') return true;
       if (id === 'mitosis') return aperture >= 1;
       if (id === 'futures' || id === 'lens' || id === 'light') return aperture >= 2;
       if (id === 'ink') return aperture >= 3;
@@ -155,8 +154,9 @@
           finishExplicit = true;
         }
       }
-      if (opts.polarity === 'auto' || opts.polarity === 'light' || opts.polarity === 'dark') {
-        polarity = opts.polarity;
+      const pNorm = opts.polarity === 'day' ? 'light' : (opts.polarity === 'night' ? 'dark' : opts.polarity);
+      if (pNorm === 'auto' || pNorm === 'light' || pNorm === 'dark') {
+        polarity = pNorm;
         themeOverride = polarity === 'auto' ? null : polarity;
         detectTheme();
       }
@@ -190,7 +190,7 @@
         const rend = String(dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER) || '').toLowerCase();
         gpuIsSoftware = rend.indexOf('llvmpipe') !== -1 || rend.indexOf('swiftshader') !== -1 || rend.indexOf('software') !== -1 || rend.indexOf('lavapipe') !== -1;
         if (profile === 'auto' && gpuIsSoftware && tier > 1) {
-          tier = 1; // Keep software rasterizers fast & responsive by default.
+          tier = 1;
         }
         const ext = gl.getExtension('EXT_disjoint_timer_query_webgl2');
         if (ext && !gpuIsSoftware) {
@@ -305,7 +305,7 @@
       }
       if (!isAllowedByAperture(effect)) return false;
       if (finish === 'line') {
-        // Line finish disables heavy shader passes; keep safety Pawl Catch cue active
+
         return effect.id === 'ratchet';
       }
       const effectiveTier = Math.min(tier, finishMaxTier());

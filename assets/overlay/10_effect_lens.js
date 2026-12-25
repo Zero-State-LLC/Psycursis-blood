@@ -1,7 +1,6 @@
-  /* Psycursis Visual Engine — Stage 2 Effect: Focus Lens (10) */
   (() => {
     const MAX_LENSES = 8;
-    const LENS_STRIDE = 10; // (x, y, radius, strength, r, g, b, alpha, vx, vy)
+    const LENS_STRIDE = 10;
     const LENS_IDLE_MS = 480;
     const LENS_PROBE_ID = '__psy_lens_disp_map';
     const LENS_SVG_NS = 'http://www.w3.org/2000/svg';
@@ -21,7 +20,7 @@
     const lensDomNodes = new Array(MAX_LENSES);
     const lensRgbTmp = new Float32Array(3);
 
-    // Map cursor id -> persistent lens slot so energies smoothly decay per cursor
+
     const slotByPid = new Int16Array(MAX_LENSES);
     for (let i = 0; i < MAX_LENSES; i++) {
       slotByPid[i] = -1;
@@ -30,7 +29,7 @@
     }
 
     let activeSlotCount = 0;
-    let lensMode = 'shader'; // 'shader' | 'svg-backdrop'
+    let lensMode = 'shader';
     let probeDone = false;
     let probeFailed = false;
     let probeCspBlocked = false;
@@ -56,157 +55,139 @@
     let lensLayerRef = null;
 
     const LENS_VS = `#version 300 es
-    layout(location = 0) in vec2 a_corner;
-    layout(location = 1) in vec4 a_geom;
-    layout(location = 2) in vec4 a_col;
-    layout(location = 3) in vec2 a_vel;
-    uniform vec2 u_res;
-    out vec2 v_uv;
-    out vec2 v_screenPos;
-    flat out vec2 v_center;
-    out float v_rad;
-    out float v_str;
-    out vec4 v_col;
-    out vec2 v_vel;
-    void main() {
-      float r = a_geom.z;
-      float pad = r * 1.65 + 12.0;
-      vec2 pos = a_geom.xy + a_corner * pad;
-      vec2 ndc = (pos / u_res) * 2.0 - 1.0;
-      gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
-      v_uv = a_corner * (pad / max(r, 1.0));
-      v_screenPos = pos;
-      v_center = a_geom.xy;
-      v_rad = r;
-      v_str = a_geom.w;
-      v_col = a_col;
-      v_vel = a_vel;
-    }`;
+layout(location=0)in vec2 a_corner;
+layout(location=1)in vec4 a_geom;
+layout(location=2)in vec4 a_col;
+layout(location=3)in vec2 a_vel;
+uniform vec2 u_res;
+out vec2 v_uv;
+out vec2 v_screenPos;
+flat out vec2 v_center;
+out float v_rad;
+out float v_str;
+out vec4 v_col;
+out vec2 v_vel;
+void main(){
+float r=a_geom.z;
+float pad=r*1.65+12.0;
+vec2 pos=a_geom.xy+a_corner*pad;
+vec2 ndc=(pos/u_res)*2.0-1.0;
+gl_Position=vec4(ndc.x,-ndc.y,0.0,1.0);
+v_uv=a_corner*(pad/max(r,1.0));
+v_screenPos=pos;
+v_center=a_geom.xy;
+v_rad=r;
+v_str=a_geom.w;
+v_col=a_col;
+v_vel=a_vel;
+}`;
 
     const LENS_FS = `#version 300 es
-    precision mediump float;
-    in vec2 v_uv;
-    in vec2 v_screenPos;
-    flat in vec2 v_center;
-    in float v_rad;
-    in float v_str;
-    in vec4 v_col;
-    in vec2 v_vel;
-    uniform float u_light;
-    uniform float u_time;
-    uniform float u_backdrop;
-    uniform vec4 u_allLenses[${MAX_LENSES}];
-    uniform int u_lensCount;
-    out vec4 outColor;
-    void main() {
-      // Velocity-aligned optical shear (Lambda_Omega L_mu_nu)
-      float vSpeed = length(v_vel);
-      vec2 uvMetric = v_uv;
-      if (vSpeed > 0.01) {
-        vec2 vDir = v_vel / vSpeed;
-        float along = dot(v_uv, vDir);
-        vec2 perp = v_uv - vDir * along;
-        float shear = clamp(vSpeed, 0.0, 1.0) * 0.14;
-        uvMetric = vDir * (along / (1.0 + shear)) + perp * (1.0 + shear * 0.42);
-        uvMetric -= vDir * (shear * 0.16 * smoothstep(0.0, 1.0, length(v_uv)));
-      }
-      float d = length(uvMetric);
-      if (d > 1.55 && length(v_uv) > 1.58) discard;
-
-      // Gordon Polarizable-Vacuum Optical Metric: K(x) = 1 + sum_j alpha_j exp(-d_j^2 / (2 sigma_j^2))
-      float kExcess = 0.0;
-      float otherField = 0.0;
-      bool matchedSelf = false;
-      for (int j = 0; j < ${MAX_LENSES}; j++) {
-        if (j >= u_lensCount) break;
-        vec4 lj = u_allLenses[j];
-        float rj = max(lj.z, 1.0);
-        float ej = lj.w;
-        vec2 dj = v_screenPos - lj.xy;
-        float sig = 0.56 * rj;
-        float term = ej * exp(-dot(dj, dj) / (2.0 * sig * sig));
-        kExcess += term;
-        if (!matchedSelf && dot(lj.xy - v_center, lj.xy - v_center) < 1.0 && abs(rj - v_rad) < 0.75) {
-          matchedSelf = true;
-        } else {
-          otherField += term;
-        }
-      }
-      float K = 1.0 + kExcess;
-      float otherFactor = clamp(otherField * 3.8, 0.0, 1.0);
-      float bridgeCore = smoothstep(0.14, 0.36, kExcess) * smoothstep(0.95, 0.42, kExcess) * smoothstep(0.03, 0.22, otherField);
-      float rimDelta = (kExcess - 0.215) / 0.065;
-      float metricRim = exp(-(rimDelta * rimDelta)) * otherFactor;
-      float clipFade = 1.0 - smoothstep(0.20, 0.52, otherField) * 0.72;
-
-      float ang = atan(uvMetric.y, uvMetric.x);
-      float alpha = v_col.a;
-      float rimWidth = max(0.055, 2.8 / max(v_rad, 16.0));
-
-      // Chromatic radial ring offsets (subtle RGB dispersion)
-      float dr = abs(d - (0.985 + 0.022 * v_str)) - rimWidth * 0.52;
-      float dg = abs(d - 1.0) - rimWidth * 0.48;
-      float db = abs(d - (1.015 - 0.022 * v_str)) - rimWidth * 0.52;
-
-      float ringR = smoothstep(rimWidth * 0.9, -rimWidth * 0.25, dr);
-      float ringG = smoothstep(rimWidth * 0.85, -rimWidth * 0.25, dg);
-      float ringB = smoothstep(rimWidth * 0.9, -rimWidth * 0.25, db);
-
-      // Travelling caustic arc lobes (slow, serene rotation)
-      float lobe1 = 0.5 + 0.5 * sin(ang * 2.0 - u_time * 1.45 + v_rad * 0.07);
-      float lobe2 = 0.5 + 0.5 * cos(ang * 3.0 + u_time * 1.10);
-      float caustic = mix(0.42, 1.0, lobe1 * 0.65 + lobe2 * 0.35);
-
-      // Crisp inner Fresnel sheen (kept low so text inside remains sharp)
-      float fresnel = pow(smoothstep(0.55, 1.0, d), 2.4) * smoothstep(1.06, 0.96, d);
-      float outerHalo = exp(-max(d - 1.0, 0.0) * 6.5) * smoothstep(1.46, 0.98, d);
-
-      // Scale down interior sheen when real SVG backdrop refraction is active
-      float interiorScale = mix(1.0, 0.35, u_backdrop);
-
-      vec3 col = vec3(0.0);
-      float outA = 0.0;
-
-      if (u_light < 0.5) {
-        // Obsidian dark mode: cool refractive cobalt/cyan glass with chromatic rim
-        vec3 cobalt = vec3(0.180, 0.455, 1.000);
-        vec3 teal = vec3(0.176, 0.831, 0.749);
-        vec3 tint = mix(cobalt, teal, lobe1 * 0.58 + 0.12);
-        vec3 chroma = vec3(
-          ringR * (cobalt.r * 0.70 + v_col.r * 0.30),
-          ringG * (teal.g * 0.72 + v_col.g * 0.28),
-          ringB * (cobalt.b * 0.60 + teal.b * 0.40)
-        );
-        float halo = outerHalo * 0.24 * (0.65 + 0.35 * v_str);
-        float rimGlow = max(ringR, max(ringG, ringB)) * caustic;
-        float glass = fresnel * 0.15 * interiorScale * (0.6 + 0.4 * v_str);
-        float bridgeGlow = (metricRim * 0.72 + bridgeCore * 0.22) * caustic;
-        float kIndexBoost = clamp((K - 1.0) * 0.22, 0.0, 0.28);
-        vec3 bridgeTint = mix(cobalt, teal, 0.52 + 0.35 * sin(u_time * 1.8 + kExcess * 8.0));
-        col = chroma * (0.85 * caustic * clipFade) + tint * (halo + glass) + bridgeTint * bridgeGlow * (0.85 + kIndexBoost);
-        outA = clamp((rimGlow * 0.82 * clipFade + halo + glass + bridgeGlow * 0.82) * alpha, 0.0, 0.90);
-        col = min(col * alpha, vec3(outA));
-      } else {
-        // Daylight light mode: graphite-rimmed Focus Lens (#0D1520 outer bevel, white inner specular)
-        vec3 graphite = vec3(0.051, 0.082, 0.125);
-        vec3 cobalt = vec3(0.106, 0.361, 1.000);
-        float innerSpec = smoothstep(0.025, 0.0, abs(d - 0.945)) * smoothstep(1.0, 0.88, d);
-        float outerRim = (ringR * 0.35 + ringG * 0.55 + ringB * 0.35) * (0.62 + 0.38 * caustic);
-        float glass = fresnel * 0.08 * interiorScale;
-        float edgeShade = outerHalo * 0.11;
-        float bridgeBevel = metricRim * 0.58 * (0.65 + 0.35 * caustic);
-        float bridgeGlass = bridgeCore * 0.10 * interiorScale;
-        float specDelta = (kExcess - 0.275) / 0.032;
-        float bridgeSpec = exp(-(specDelta * specDelta)) * otherFactor * 0.42;
-        outA = clamp((outerRim * 0.68 * clipFade + innerSpec * 0.52 * clipFade + glass + edgeShade + bridgeBevel + bridgeGlass + bridgeSpec) * alpha, 0.0, 0.64);
-        vec3 rimCol = mix(graphite, cobalt, lobe1 * 0.30);
-        vec3 finalCol = mix(rimCol, vec3(1.0), clamp((innerSpec * clipFade + bridgeSpec) * 0.85, 0.0, 1.0));
-        col = finalCol * outA;
-      }
-
-      if (outA < 0.004) discard;
-      outColor = vec4(col, outA);
-    }`;
+precision mediump float;
+in vec2 v_uv;
+in vec2 v_screenPos;
+flat in vec2 v_center;
+in float v_rad;
+in float v_str;
+in vec4 v_col;
+in vec2 v_vel;
+uniform float u_light;
+uniform float u_time;
+uniform float u_backdrop;
+uniform vec4 u_allLenses[${MAX_LENSES}];
+uniform int u_lensCount;
+out vec4 outColor;
+void main(){
+float vSpeed=length(v_vel);
+vec2 uvMetric=v_uv;
+if(vSpeed>0.01){
+vec2 vDir=v_vel/vSpeed;
+float along=dot(v_uv,vDir);
+vec2 perp=v_uv-vDir*along;
+float shear=clamp(vSpeed,0.0,1.0)*0.14;
+uvMetric=vDir*(along/(1.0+shear))+perp*(1.0+shear*0.42);
+uvMetric-=vDir*(shear*0.16*smoothstep(0.0,1.0,length(v_uv)));
+}
+float d=length(uvMetric);
+if(d>1.55&&length(v_uv)>1.58)discard;
+float kExcess=0.0;
+float otherField=0.0;
+bool matchedSelf=false;
+for(int j=0;j<${MAX_LENSES};j++){
+if(j>=u_lensCount)break;
+vec4 lj=u_allLenses[j];
+float rj=max(lj.z,1.0);
+float ej=lj.w;
+vec2 dj=v_screenPos-lj.xy;
+float sig=0.56*rj;
+float term=ej*exp(-dot(dj,dj)/(2.0*sig*sig));
+kExcess+=term;
+if(!matchedSelf&&dot(lj.xy-v_center,lj.xy-v_center)<1.0&&abs(rj-v_rad)<0.75){
+matchedSelf=true;
+}else{
+otherField+=term;
+}
+}
+float K=1.0+kExcess;
+float otherFactor=clamp(otherField*3.8,0.0,1.0);
+float bridgeCore=smoothstep(0.14,0.36,kExcess)*smoothstep(0.95,0.42,kExcess)*smoothstep(0.03,0.22,otherField);
+float rimDelta=(kExcess-0.215)/0.065;
+float metricRim=exp(-(rimDelta*rimDelta))*otherFactor;
+float clipFade=1.0-smoothstep(0.20,0.52,otherField)*0.72;
+float ang=atan(uvMetric.y,uvMetric.x);
+float alpha=v_col.a;
+float rimWidth=max(0.055,2.8/max(v_rad,16.0));
+float dr=abs(d-(0.985+0.022*v_str))-rimWidth*0.52;
+float dg=abs(d-1.0)-rimWidth*0.48;
+float db=abs(d-(1.015-0.022*v_str))-rimWidth*0.52;
+float ringR=smoothstep(rimWidth*0.9,-rimWidth*0.25,dr);
+float ringG=smoothstep(rimWidth*0.85,-rimWidth*0.25,dg);
+float ringB=smoothstep(rimWidth*0.9,-rimWidth*0.25,db);
+float lobe1=0.5+0.5*sin(ang*2.0-u_time*1.45+v_rad*0.07);
+float lobe2=0.5+0.5*cos(ang*3.0+u_time*1.10);
+float caustic=mix(0.42,1.0,lobe1*0.65+lobe2*0.35);
+float fresnel=pow(smoothstep(0.55,1.0,d),2.4)*smoothstep(1.06,0.96,d);
+float outerHalo=exp(-max(d-1.0,0.0)*6.5)*smoothstep(1.46,0.98,d);
+float interiorScale=mix(1.0,0.35,u_backdrop);
+vec3 col=vec3(0.0);
+float outA=0.0;
+if(u_light<0.5){
+vec3 cobalt=vec3(0.180,0.455,1.000);
+vec3 teal=vec3(0.176,0.831,0.749);
+vec3 tint=mix(cobalt,teal,lobe1*0.58+0.12);
+vec3 chroma=vec3(
+ringR*(cobalt.r*0.70+v_col.r*0.30),
+ringG*(teal.g*0.72+v_col.g*0.28),
+ringB*(cobalt.b*0.60+teal.b*0.40)
+);
+float halo=outerHalo*0.24*(0.65+0.35*v_str);
+float rimGlow=max(ringR,max(ringG,ringB))*caustic;
+float glass=fresnel*0.15*interiorScale*(0.6+0.4*v_str);
+float bridgeGlow=(metricRim*0.72+bridgeCore*0.22)*caustic;
+float kIndexBoost=clamp((K-1.0)*0.22,0.0,0.28);
+vec3 bridgeTint=mix(cobalt,teal,0.52+0.35*sin(u_time*1.8+kExcess*8.0));
+col=chroma*(0.85*caustic*clipFade)+tint*(halo+glass)+bridgeTint*bridgeGlow*(0.85+kIndexBoost);
+outA=clamp((rimGlow*0.82*clipFade+halo+glass+bridgeGlow*0.82)*alpha,0.0,0.90);
+col=min(col*alpha,vec3(outA));
+}else{
+vec3 graphite=vec3(0.051,0.082,0.125);
+vec3 cobalt=vec3(0.106,0.361,1.000);
+float innerSpec=smoothstep(0.025,0.0,abs(d-0.945))*smoothstep(1.0,0.88,d);
+float outerRim=(ringR*0.35+ringG*0.55+ringB*0.35)*(0.62+0.38*caustic);
+float glass=fresnel*0.08*interiorScale;
+float edgeShade=outerHalo*0.11;
+float bridgeBevel=metricRim*0.58*(0.65+0.35*caustic);
+float bridgeGlass=bridgeCore*0.10*interiorScale;
+float specDelta=(kExcess-0.275)/0.032;
+float bridgeSpec=exp(-(specDelta*specDelta))*otherFactor*0.42;
+outA=clamp((outerRim*0.68*clipFade+innerSpec*0.52*clipFade+glass+edgeShade+bridgeBevel+bridgeGlass+bridgeSpec)*alpha,0.0,0.64);
+vec3 rimCol=mix(graphite,cobalt,lobe1*0.30);
+vec3 finalCol=mix(rimCol,vec3(1.0),clamp((innerSpec*clipFade+bridgeSpec)*0.85,0.0,1.0));
+col=finalCol*outA;
+}
+if(outA<0.004)discard;
+outColor=vec4(col,outA);
+}`;
 
     function setLensMode(mode, ctx) {
       lensMode = mode;
@@ -277,7 +258,7 @@
             let dx = 0;
             let dy = 0;
             if (r > 0.001 && r < 1.0) {
-              // Smooth gravitational pinch-bulge profile (zero at rim & center)
+
               const rim = Math.sin(r * Math.PI);
               const strength = rim * rim * (0.45 + 0.55 * r);
               dx = (-nx / r) * strength;
@@ -317,7 +298,7 @@
       probeDone = true;
       setLensMode('shader', ctx);
 
-      // 1. Feature check (fast reject for browsers without SVG url() backdrop-filter)
+
       if (
         typeof CSS === 'undefined' ||
         typeof CSS.supports !== 'function' ||
@@ -341,7 +322,7 @@
         return;
       }
 
-      // 2. Listen for CSP violations targeting data: images / default-src / style-src
+
       probeCspBlocked = false;
       cspListener = (ev) => {
         const uri = String((ev && ev.blockedURI) || '');
@@ -361,7 +342,7 @@
       };
       document.addEventListener('securitypolicyviolation', cspListener, true);
 
-      // 3. Quick computed-style + real SVG filter probe mounted inside closed shadow root
+
       try {
         svgEl = document.createElementNS(LENS_SVG_NS, 'svg');
         svgEl.setAttribute('width', '0');
@@ -396,7 +377,7 @@
         svgEl.appendChild(defs);
         lensLayerRef.appendChild(svgEl);
 
-        // Verify computed style actually accepts url(...) backdrop-filter
+
         probeBoxEl = document.createElement('div');
         probeBoxEl.setAttribute('aria-hidden', 'true');
         probeBoxEl.style.cssText =
@@ -421,7 +402,7 @@
         return;
       }
 
-      // 4. Verify data: URI image actually decodes under the page's CSP
+
       try {
         probeImg = new Image();
         probeImg.onload = () => {
@@ -431,7 +412,7 @@
             setLensMode('shader', ctx);
             removeSvgFilterAndLenses();
           }
-          // Keep CSP listener briefly to catch late async violations, then clean up
+
           if (probeBoxEl) { probeBoxEl.remove(); probeBoxEl = null; }
           if (probeImg) { probeImg.onload = null; probeImg.onerror = null; probeImg = null; }
           probeTimer = setTimeout(() => {
@@ -446,7 +427,7 @@
         };
         probeImg.src = dataUrl;
 
-        // Safety timeout: if browser neither loads nor errors quickly, stay in shader mode
+
         probeTimer = setTimeout(() => {
           if (lensMode !== 'svg-backdrop') {
             probeFailed = true;
@@ -534,40 +515,20 @@
         const ok = initGlResources(ctx);
         if (!probeDone) runBackdropProbe(ctx);
 
-        // Hook setVisualConfig & setView once (preserving exact shape/return) to hide DOM lenses immediately if gated off
+        const clearIfGated = () => {
+          if (!__psyGovernor.isEffectAllowed(lensEffect) || __psyGovernor.getTier() < 2) {
+            hideAllDomLenses();
+            for (let i = 0; i < MAX_LENSES; i++) { lensEnergy[i] = 0; lensVx[i] = 0; lensVy[i] = 0; slotByPid[i] = -1; }
+            activeSlotCount = 0;
+          }
+        };
         if (!origSetVisualConfig && window.__psycursis && typeof window.__psycursis.setVisualConfig === 'function') {
           origSetVisualConfig = window.__psycursis.setVisualConfig;
-          window.__psycursis.setVisualConfig = function (opts) {
-            const res = origSetVisualConfig.call(this, opts);
-            if (!__psyGovernor.isEffectAllowed(lensEffect) || __psyGovernor.getTier() < 2) {
-              hideAllDomLenses();
-              for (let i = 0; i < MAX_LENSES; i++) {
-                lensEnergy[i] = 0;
-                lensVx[i] = 0;
-                lensVy[i] = 0;
-                slotByPid[i] = -1;
-              }
-              activeSlotCount = 0;
-            }
-            return res;
-          };
+          window.__psycursis.setVisualConfig = function (opts) { const r = origSetVisualConfig.call(this, opts); clearIfGated(); return r; };
         }
         if (!origSetView && window.__psycursis && typeof window.__psycursis.setView === 'function') {
           origSetView = window.__psycursis.setView;
-          window.__psycursis.setView = function (opts) {
-            const res = origSetView.call(this, opts);
-            if (!__psyGovernor.isEffectAllowed(lensEffect) || __psyGovernor.getTier() < 2) {
-              hideAllDomLenses();
-              for (let i = 0; i < MAX_LENSES; i++) {
-                lensEnergy[i] = 0;
-                lensVx[i] = 0;
-                lensVy[i] = 0;
-                slotByPid[i] = -1;
-              }
-              activeSlotCount = 0;
-            }
-            return res;
-          };
+          window.__psycursis.setView = function (opts) { const r = origSetView.call(this, opts); clearIfGated(); return r; };
         }
         return ok;
       },
@@ -584,7 +545,7 @@
         const fadeOutRate = Math.pow(0.84, dt / 16.7);
         lastTimeSec = nowMs * 0.001;
 
-        // 1. Select up to 8 fastest non-dormant cursors without allocating
+
         let picked = 0;
         for (let i = 0; i < MAX_LENSES; i++) {
           lensCursors[i] = null;
@@ -623,7 +584,7 @@
           }
         }
 
-        // 2. Match picked cursors to persistent slots so fade-outs don't pop
+
         let matchedMask = 0;
         for (let p = 0; p < picked; p++) {
           const c = lensCursors[p];
@@ -633,7 +594,7 @@
             if (slotByPid[s] === pid) { slot = s; break; }
           }
           if (slot === -1) {
-            // Find lowest-energy free slot
+
             let bestE = 2.0;
             for (let s = 0; s < MAX_LENSES; s++) {
               if ((matchedMask & (1 << s)) !== 0) continue;
@@ -686,7 +647,7 @@
           lensCol[co + 2] = lensRgbTmp[2];
         }
 
-        // 3. Decay unmatched slots & pack active instances into Float32Array
+
         let count = 0;
         let keepAlive = false;
         const useBackdrop = lensMode === 'svg-backdrop';
@@ -778,7 +739,7 @@
       },
 
       onResize() {
-        // Lens positions/radii use CSS viewport coordinates updated per frame.
+
       },
 
       onContextLost() {
