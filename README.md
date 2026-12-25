@@ -39,14 +39,16 @@ blood bench pkg/psy_vision -k psy_
 - **Stdio MCP (default):** `./psycursis --backend auto --tool-profile full` (clean NDJSON JSON-RPC 2.0 on stdout; diagnostics strictly on stderr).
 - **Streamable HTTP/SSE MCP:** `./psycursis --transport http --host 127.0.0.1 --port 8790 --auth-token <secret>`
   - Public liveness: `GET /health`
-  - Bearer-authenticated routes (`Authorization: Bearer <token>` header only — query-string `?token=` is rejected with `401`): `POST /mcp` (`Mcp-Session-Id`, `404` on forged/unknown session), `DELETE /mcp`, `GET /`, `GET /metrics`, `GET /watch` (Hallmark v2.0.0 Wayfind UI, `sloplint`: `0 FAIL, 0 WARN`, 0 unsafe DOM sinks, 0 CDNs), `GET /events` (`?format=ag-ui`), `GET /events/recent`, `POST /ag-ui`, `GET /stream`, `GET /stream/<cursor_id>`, `GET /stream/<cursor_id>/mjpeg`, `GET/POST /control/*` (profile-enforced `403` for disabled tools), and optional static decks at `/decks/*` (`--serve-decks`).
+  - Bearer-authenticated routes (`Authorization: Bearer <token>` header only — query-string `?token=` is rejected with `401`): `POST /mcp` (`Mcp-Session-Id`, `404` on forged/unknown session), `DELETE /mcp`, `GET /`, `GET /metrics`, `GET /watch` (**Swarmsight** dual-polarity Wayfind UI with `Aperture × Finish × Polarity`, `0` unsafe DOM sinks, `0` CDNs), `GET /events` (`?format=ag-ui`), `GET /events/recent`, `POST /ag-ui`, `GET /stream`, `GET /stream/<cursor_id>`, `GET /stream/<cursor_id>/mjpeg`, `GET/POST /control/*` (profile-enforced `403` for disabled tools), and optional static decks at `/decks/*` (`--serve-decks`).
   - Refuses non-loopback binds without `--auth-token` unless explicitly overridden, and exits `2` on unknown CLI flags.
 
-## Wayfind `/watch` Mission Control
+## Swarmsight (`/watch`) & Layered Optical Overlay
 
-- **Daylight signage theme:** Hallmark v2.0.0 **Wayfind** (`platform` colourway, `app` scope) — cool grey paper, blue-black ink, cobalt live/primary control, amber departure-board numerals, and square `2px` ink borders.
-- **Three live views:** `Viewport` (uniform `640×360` contain projection with per-cursor RGB PNG markers matching table swatches and Shift+click human safety bubble), `2D Map` (data-driven proportional sector map), and `3D Strata` (drag-to-orbit isometric stack with `Pause motion` / `Reset view` and `prefers-reduced-motion`).
-- **Live operational wiring:** Smart-Act command bar (`cursor_id` + `intent`, honest `"ok":false` status tone), `Cursors` table, `WebMCP tools` table (`tool_name` invocation), and `AG-UI 1.0 stream` polling `/events/recent` with UTC `HH:MM:SS` times and `lastEventSeq` deduplication.
+- **Dual-polarity theme:** Hallmark v2.0.0 **Wayfind** Daylight (`#ECEFF3`, `#0D1520`, `#1B5CFF`, `#D97706`) and Obsidian Night (`#0B1018`, `#E8EEF7`, `#2E74FF`, `#F59E0B`), with automatic host-surface luminance adaptation (`>= 0.52` daylight ink vs. `< 0.52` obsidian optical glass) and invariant crimson/emerald **Pawl Catch** / **Ratchet 12** accents.
+- **Independent controls (zero hidden features):** **Aperture** (`0 Quiet` · `1 Working` · `2 Forecast` · `3 Full`), **Finish** (`Line` · `Glass` · `Optic`), and **Polarity** (`Day` · `Night` · `Auto`).
+- **Three live views:** `Viewport` (uniform `640×360` contain projection with per-cursor RGB PNG markers and Shift+click **Yield Field**), `2D Map` (data-driven proportional sector map), and `3D Strata` (`PAGE`, `PAGE TOOLS`, `STREAM`, `PAWL CATCH` isometric stack with `Pause motion` / `Reset view` and `prefers-reduced-motion`).
+- **Live operational wiring:** **Direct** command bar (`cursor_id` + `intent`, honest `"ok":false` status tone), `Cursors` table, `Page Tools` table (`tool_name` invocation), `Clearance` strip (`PURE`, `PAGE`, `NET`), and `Stream` (`AG-UI 1.0`) polling `/events/recent`.
+- **Ratchet & tamper guard (`pawl-blood`):** Configured via [`pawl.toml`](./pawl.toml), [`PAWL_DEBT.md`](./PAWL_DEBT.md), and `sh scripts/gates/g10_pawl_blood.sh` targeting [`Zero-State-LLC/pawl-blood`](https://github.com/Zero-State-LLC/pawl-blood) (`v0.4.0`, requires LLVM 18 `llc-18`/`clang-18` to compile its native binary).
 
 ## Companion Python/Rust Repo
 

@@ -150,6 +150,20 @@
       }
       return { ok: true, visible: overlayVisible };
     },
+    setView(opts = {}) {
+      const view = __psyGovernor.setView(opts);
+      syncHudTheme();
+      if (__psyGovernor.getProfile() === 'off' || !overlayVisible) {
+        stopFrames();
+        isIdle = true;
+      } else {
+        scheduleFrame();
+      }
+      return view;
+    },
+    getView() {
+      return __psyGovernor.getView();
+    },
     setVisualConfig(opts = {}) {
       __psyGovernor.configure(opts);
       syncHudTheme();
@@ -170,6 +184,9 @@
         gl_renderer: glRendererName,
         tier: __psyGovernor.getTier(),
         profile: __psyGovernor.getProfile(),
+        aperture: __psyGovernor.getAperture(),
+        finish: __psyGovernor.getFinish(),
+        polarity: __psyGovernor.getPolarity(),
         theme: __psyGovernor.getTheme(),
         reduced_motion: __psyGovernor.isReducedMotion(),
         raf_count: rafCount,
@@ -346,15 +363,15 @@
       const pid = Number(verdict.pointer_id) || PRIME_PID;
       const effRes = typeof __psyOnPawlGate === 'function' ? __psyOnPawlGate(verdict) : { locked: blocked, status, pointer_id: pid };
 
-      // Update target cursor badge to reflect Pawl verdict truthfully
+      // Update target cursor badge to reflect Pawl Catch verdict truthfully
       const c = cursors.get(pid);
       if (c) {
         c.metaText = blocked ? 'pawl_lock' : 'pawl_pass';
-        c.badgeBg = blocked ? '#dc2626' : '#059669';
-        c.badgeText = blocked ? `${c.label} · PAWL LOCK` : `${c.label} · RATCHET ✓`;
+        c.badgeBg = blocked ? (__psyGovernor.getTheme() === 'light' ? '#dc2626' : '#ef4444') : (__psyGovernor.getTheme() === 'light' ? '#059669' : '#10b981');
+        c.badgeText = blocked ? `${c.label} · PAWL CATCH` : `${c.label} · RATCHET 12 ✓`;
       }
 
-      // Render/update closed-ShadowRoot Pawl Ratchet Card (zero HTML string injection)
+      // Render/update closed-ShadowRoot Pawl Catch Card (zero HTML string injection)
       if (!pawlCardEl) {
         pawlCardEl = document.createElement('div');
         pawlCardEl.id = '__psy_pawl_card';
@@ -363,18 +380,19 @@
       while (pawlCardEl.firstChild) pawlCardEl.removeChild(pawlCardEl.firstChild);
       pawlCardEl.classList.toggle('psy-pass', !blocked);
       pawlCardEl.classList.toggle('psy-light', __psyGovernor.getTheme() === 'light');
+      pawlCardEl.classList.toggle('psy-line', __psyGovernor.getFinish() === 'line');
 
       const head = document.createElement('div');
       head.className = 'psy-pawl-head';
       const title = document.createElement('span');
       const kindTag = String(verdict.kind || 'check').toUpperCase();
       title.textContent = blocked
-        ? `PAWL ${kindTag} · BLOCKED`
-        : (verdict.tightened ? `PAWL ${kindTag} · RATCHET TIGHTENED ✓` : `PAWL ${kindTag} · PASS ✓`);
+        ? `PAWL CATCH · ${kindTag} · BLOCKED`
+        : (verdict.tightened ? `RATCHET 12 · ${kindTag} · SEAL: OK` : `RATCHET 12 · ${kindTag} · PASS ✓`);
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'psy-pawl-close';
-      closeBtn.setAttribute('aria-label', 'Dismiss Pawl gate card');
+      closeBtn.setAttribute('aria-label', 'Dismiss Pawl Catch card');
       closeBtn.textContent = '×';
       closeBtn.addEventListener('click', () => {
         if (typeof __psyOnPawlGate === 'function') __psyOnPawlGate({ clear: true });
@@ -399,7 +417,7 @@
       } else {
         const line = document.createElement('div');
         line.className = 'psy-pawl-rule';
-        line.textContent = blocked ? 'Ratchet regression detected.' : 'All baseline checks and metrics passed.';
+        line.textContent = blocked ? 'Pawl Catch containment active.' : 'All baseline checks and Ratchet 12 metrics passed.';
         pawlCardEl.appendChild(line);
       }
 
@@ -472,7 +490,7 @@
         const head = document.createElement('div');
         head.className = 'psy-hud-head';
         const titleSpan = document.createElement('span');
-        titleSpan.textContent = 'Swarm Brain · Jev System-1';
+        titleSpan.textContent = 'Swarmsight · Direct Telemetry';
         const tog = document.createElement('span');
         tog.dataset.hudToggle = '1';
         tog.textContent = '▾';
@@ -525,7 +543,7 @@
       const s1Pct = Math.round((s1 / Math.max(s1 + s2, 1)) * 100);
       hudEl.querySelector('[data-hud-hz]').textContent = `${Number(stats.hz || 0).toFixed(1)} Hz`;
       hudEl.querySelector('[data-hud-lat]').textContent = `avg ${Math.round(Number(stats.avg_latency_ms || 0))}ms`;
-      hudEl.querySelector('[data-hud-split]').textContent = (s1 + s2 > 0) ? `${s1Pct}% Jev` : 'n/a';
+      hudEl.querySelector('[data-hud-split]').textContent = (s1 + s2 > 0) ? `${s1Pct}% Direct` : 'n/a';
       hudEl.querySelector('.psy-bar-s1').style.width = `${s1Pct}%`;
       hudEl.querySelector('.psy-bar-s2').style.width = `${100 - s1Pct}%`;
       if (Array.isArray(stats.ticker)) {
@@ -861,10 +879,11 @@
         humanBubbleEl.className = 'psy-human-bubble';
         const tag = document.createElement('span');
         tag.className = 'psy-human-tag';
-        tag.textContent = 'YOU · SHIELD';
+        tag.textContent = 'YIELD FIELD';
         humanBubbleEl.appendChild(tag);
         shadowHostRoot.appendChild(humanBubbleEl);
       }
+      syncHudTheme();
       const d = Math.max(40, radius * 2);
       humanBubbleEl.style.left = `${x - radius}px`;
       humanBubbleEl.style.top = `${y - radius}px`;
@@ -873,7 +892,7 @@
       scheduleFrame();
       return { ok: true, active: true, x, y, radius };
     },
-    openPortal(x, y, direction = 'out', label = 'PORTAL', color = '#a78bfa', opts = null) {
+    openPortal(x, y, direction = 'out', label = 'RELAY BRIDGE', color = '#2e74ff', opts = null) {
       const dur = Math.max(450, Math.min(4000, Number((opts && opts.duration_ms) || 1250)));
       const cleanLabel = String(label).slice(0, 22);
       const px = Number(x) || 0, py = Number(y) || 0;

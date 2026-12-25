@@ -1,4 +1,4 @@
-  /* Psycursis Visual Engine — Stage 2 Effect: Spacetime Gravitational Lens (10) */
+  /* Psycursis Visual Engine — Stage 2 Effect: Focus Lens (10) */
   (() => {
     const MAX_LENSES = 8;
     const LENS_STRIDE = 8; // (x, y, radius, strength, r, g, b, alpha)
@@ -37,6 +37,7 @@
     let cspListener = null;
     let probeTimer = null;
     let origSetVisualConfig = null;
+    let origSetView = null;
     let glRef = null;
     let progLens = null;
     let vaoLens = null;
@@ -112,37 +113,33 @@
       float outA = 0.0;
 
       if (u_light < 0.5) {
-        // Dark mode: luminous cyan / violet caustic rim
-        vec3 cyan = vec3(0.13, 0.83, 0.93);
-        vec3 violet = vec3(0.65, 0.55, 0.98);
-        vec3 tint = mix(cyan, violet, lobe1 * 0.58 + 0.12);
+        // Obsidian dark mode: cool refractive cobalt/cyan glass with chromatic rim
+        vec3 cobalt = vec3(0.180, 0.455, 1.000);
+        vec3 teal = vec3(0.176, 0.831, 0.749);
+        vec3 tint = mix(cobalt, teal, lobe1 * 0.58 + 0.12);
         vec3 chroma = vec3(
-          ringR * (violet.r * 0.65 + v_col.r * 0.35),
-          ringG * (cyan.g * 0.72 + v_col.g * 0.28),
-          ringB * (cyan.b * 0.55 + violet.b * 0.45)
+          ringR * (cobalt.r * 0.70 + v_col.r * 0.30),
+          ringG * (teal.g * 0.72 + v_col.g * 0.28),
+          ringB * (cobalt.b * 0.60 + teal.b * 0.40)
         );
-        float halo = outerHalo * 0.26 * (0.65 + 0.35 * v_str);
+        float halo = outerHalo * 0.24 * (0.65 + 0.35 * v_str);
         float rimGlow = max(ringR, max(ringG, ringB)) * caustic;
-        float glass = fresnel * 0.16 * interiorScale * (0.6 + 0.4 * v_str);
+        float glass = fresnel * 0.15 * interiorScale * (0.6 + 0.4 * v_str);
         col = chroma * (0.85 * caustic) + tint * (halo + glass);
-        outA = clamp((rimGlow * 0.82 + halo + glass) * alpha, 0.0, 0.92);
-        col = col * alpha;
+        outA = clamp((rimGlow * 0.82 + halo + glass) * alpha, 0.0, 0.90);
+        col = min(col * alpha, vec3(outA));
       } else {
-        // Light ("ink") mode: crisp slate / indigo chromatic refraction rings
-        vec3 slate = vec3(0.12, 0.17, 0.28);
-        vec3 teal = vec3(0.05, 0.42, 0.56);
-        vec3 indigo = vec3(0.28, 0.22, 0.58);
-        vec3 ink = mix(slate, mix(teal, indigo, lobe1), 0.42);
-        vec3 chroma = vec3(
-          ringR * indigo.r + ringG * slate.r * 0.4,
-          ringG * teal.g + ringB * slate.g * 0.35,
-          ringB * indigo.b + ringR * teal.b * 0.35
-        );
-        float rimAlpha = (ringR * 0.34 + ringG * 0.44 + ringB * 0.34) * (0.55 + 0.45 * caustic);
-        float glass = fresnel * 0.09 * interiorScale;
-        float edgeShade = outerHalo * 0.09;
-        outA = clamp((rimAlpha * 0.62 + glass + edgeShade) * alpha, 0.0, 0.56);
-        col = mix(ink, chroma, 0.55) * outA;
+        // Daylight light mode: graphite-rimmed Focus Lens (#0D1520 outer bevel, white inner specular)
+        vec3 graphite = vec3(0.051, 0.082, 0.125);
+        vec3 cobalt = vec3(0.106, 0.361, 1.000);
+        float innerSpec = smoothstep(0.025, 0.0, abs(d - 0.945)) * smoothstep(1.0, 0.88, d);
+        float outerRim = (ringR * 0.35 + ringG * 0.55 + ringB * 0.35) * (0.62 + 0.38 * caustic);
+        float glass = fresnel * 0.08 * interiorScale;
+        float edgeShade = outerHalo * 0.11;
+        outA = clamp((outerRim * 0.68 + innerSpec * 0.52 + glass + edgeShade) * alpha, 0.0, 0.64);
+        vec3 rimCol = mix(graphite, cobalt, lobe1 * 0.30);
+        vec3 finalCol = mix(rimCol, vec3(1.0), clamp(innerSpec * 0.85, 0.0, 1.0));
+        col = finalCol * outA;
       }
 
       if (outA < 0.004) discard;
@@ -468,11 +465,26 @@
         const ok = initGlResources(ctx);
         if (!probeDone) runBackdropProbe(ctx);
 
-        // Hook setVisualConfig once (preserving exact shape/return) to hide DOM lenses immediately if tier drops
+        // Hook setVisualConfig & setView once (preserving exact shape/return) to hide DOM lenses immediately if gated off
         if (!origSetVisualConfig && window.__psycursis && typeof window.__psycursis.setVisualConfig === 'function') {
           origSetVisualConfig = window.__psycursis.setVisualConfig;
           window.__psycursis.setVisualConfig = function (opts) {
             const res = origSetVisualConfig.call(this, opts);
+            if (!__psyGovernor.isEffectAllowed(lensEffect) || __psyGovernor.getTier() < 2) {
+              hideAllDomLenses();
+              for (let i = 0; i < MAX_LENSES; i++) {
+                lensEnergy[i] = 0;
+                slotByPid[i] = -1;
+              }
+              activeSlotCount = 0;
+            }
+            return res;
+          };
+        }
+        if (!origSetView && window.__psycursis && typeof window.__psycursis.setView === 'function') {
+          origSetView = window.__psycursis.setView;
+          window.__psycursis.setView = function (opts) {
+            const res = origSetView.call(this, opts);
             if (!__psyGovernor.isEffectAllowed(lensEffect) || __psyGovernor.getTier() < 2) {
               hideAllDomLenses();
               for (let i = 0; i < MAX_LENSES; i++) {
@@ -678,6 +690,10 @@
         if (origSetVisualConfig && window.__psycursis) {
           window.__psycursis.setVisualConfig = origSetVisualConfig;
           origSetVisualConfig = null;
+        }
+        if (origSetView && window.__psycursis) {
+          window.__psycursis.setView = origSetView;
+          origSetView = null;
         }
         activeSlotCount = 0;
         for (let i = 0; i < MAX_LENSES; i++) {

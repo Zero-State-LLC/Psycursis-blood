@@ -99,29 +99,43 @@ pub fn verify_no_unsafe_dom_sinks(source: str) -> Vec<str> {
     found
 }
 
-/// Render the self-contained, zero-innerHTML, zero-CDN Psycursis `/watch`
-/// Mission Control HTML/CSS/JS document styled with Hallmark Wayfind
-/// (`platform` colourway, `app` scope).
+/// Render the self-contained, zero-innerHTML, zero-CDN Psycursis Swarmsight
+/// `/watch` HTML/CSS/JS console styled with Hallmark Wayfind (`platform`
+/// colourway, `app` scope) and the dual-polarity adaptive design system.
 /// Uses `document.createElement`, `textContent`, and `replaceChildren`, with
 /// three views (`Viewport`, `2D Map` proportional sector map, `3D Strata`
-/// interactive isometric stack), live telemetry departure strip, Cursors and
-/// WebMCP tables, Smart-Act bar, and AG-UI 1.0 streaming `fetch()` SSE
-/// authenticated strictly via `Authorization: Bearer` header (never URL query strings).
+/// interactive isometric stack), independent `Aperture`, `Finish`, and
+/// `Polarity` controls, live Ledger band, Cursors, Page Tools, Stream
+/// (AG-UI 1.0 SSE), Clearance badges, Direct bar, and strict
+/// `Authorization: Bearer` header authentication (never URL query strings).
 pub fn render_watch_html() -> str {
 r#"<!doctype html>
-<html lang="en">
+<html lang="en" data-polarity="light" data-aperture="2" data-finish="glass">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<meta name="description" content="Psycursis live cursor swarm mission control with Viewport, 2D Map, 3D Strata, WebMCP tools, and AG-UI 1.0 stream." />
-<title>Psycursis Mission Control</title>
+<meta name="description" content="Psycursis Swarmsight dual-polarity live cursor swarm console with Viewport, 2D Map, 3D Strata, Page Tools, Ledger, Direct bar, and Event Stream (AG-UI 1.0)." />
+<title>Psycursis Swarmsight</title>
 <style>
-  /* Hallmark · v2.0.0 · wayfind: platform · scope: app · seed psycursis-mission-control-live-2e9f·175c6536·2026-12-24·r0 · hero: workbench · nav: top-bar · footer: none */
-  /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 · weakest: V, single-page console stays horizontal; offset with cool grey paper chrome, an ink departure-board strip, and a square 2px bordered stage */
-  /* Hallmark · waive 64 · Wayfind material is monospace signage across all tables, controls, and figures · every glyph sits on the fixed departure-board cell grid */
-  /* Hallmark · answered F4 · the top-bar view switcher is a Wayfind edge-joined cell strip where only the active cell fills ink; Connect is the single cobalt primary action */
-  :root {
+  /* Hallmark · v2.0.0 · wayfind: platform · scope: app · seed psycursis-swarmsight-live-2e9f·175c6536·2026-12-25·r0 · hero: workbench · nav: top-bar · footer: none */
+  /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · dual-polarity adaptive paper/obsidian chrome, crisp Ledger departure strip, independent Aperture/Finish/Polarity dials, and square 2px bordered optical stage */
+  /* Hallmark · waive 64 · Wayfind material uses crisp geometric sans labels paired with tabular monospace telemetry figures across every departure-board cell and table */
+  /* Hallmark · answered F4 · edge-joined cell strips fill only the active cell; Connect is the single cobalt primary action */
+  :root,
+  [data-polarity="light"] {
     color-scheme: light;
+    --psy-paper: #ECEFF3;
+    --psy-surface: #FFFFFF;
+    --psy-ink: #0D1520;
+    --psy-ink-muted: #4A5568;
+    --psy-cobalt: #1B5CFF;
+    --psy-amber: #D97706;
+    --psy-teal: #0D9488;
+    --psy-crimson: #DC2626;
+    --psy-emerald: #059669;
+    --psy-rule-w: 1px;
+    --psy-frame-w: 2px;
+
     --space-3xs: 2px;
     --space-2xs: 4px;
     --space-xs: 8px;
@@ -131,43 +145,121 @@ r#"<!doctype html>
     --space-xl: 40px;
     --space-2xl: 64px;
     --space-3xl: 96px;
-    --text-xs: 0.75rem;
+    --text-xs: 0.72rem;
     --text-sm: 0.8125rem;
     --text-md: 0.875rem;
-    --text-lg: 1.0625rem;
-    --text-xl: 1.25rem;
-    --text-2xl: 1.625rem;
+    --text-lg: 1.02rem;
+    --text-xl: 1.18rem;
+    --text-2xl: 1.58rem;
     --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
     --dur-micro: 120ms;
     --dur-short: 220ms;
     --container: 1440px;
     --gutter: var(--space-lg);
-    --control-h: 38px;
+    --control-h: 34px;
+    --dial-h: 26px;
     --z-base: 1;
     --z-raised: 10;
     --z-sticky-nav: 300;
-    --color-paper: oklch(95.5% 0.006 250);
-    --color-paper-2: oklch(91% 0.009 250);
-    --color-paper-3: oklch(99.5% 0.005 250);
-    --color-ink: oklch(16% 0.014 262);
-    --color-ink-2: oklch(29% 0.014 262);
-    --color-muted: oklch(44% 0.016 260);
-    --color-rule: oklch(78% 0.011 250);
-    --color-ink-rule: oklch(34% 0.014 262);
-    --color-accent: oklch(51% 0.22 264);
-    --color-accent-2: oklch(81% 0.16 82);
-    --color-accent-ink: oklch(99.5% 0.003 250);
-    --color-focus: oklch(51% 0.22 264);
-    --color-error: oklch(50% 0.19 27);
-    --color-success: oklch(46% 0.12 150);
-    --font-display: "Chivo Mono", ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-    --font-body: var(--font-display);
-    --font-outlier: var(--font-body);
-    --radius-card: 0;
-    --rule-hair: 1px;
-    --rule-bar: 2px;
-    --tracking-display: -0.025em;
+
+    --color-paper: var(--psy-paper);
+    --color-paper-2: #DFE5EE;
+    --color-paper-3: var(--psy-surface);
+    --color-ink: var(--psy-ink);
+    --color-ink-2: #1E293B;
+    --color-muted: var(--psy-ink-muted);
+    --color-rule: #C5CDD9;
+    --color-ink-rule: rgba(236, 239, 243, 0.22);
+    --color-accent: var(--psy-cobalt);
+    --color-accent-2: var(--psy-amber);
+    --color-accent-ink: #FFFFFF;
+    --color-focus: var(--psy-cobalt);
+    --color-error: var(--psy-crimson);
+    --color-success: var(--psy-emerald);
+    --color-teal: var(--psy-teal);
+    --color-amber: var(--psy-amber);
+    --color-crimson: var(--psy-crimson);
+    --color-emerald: var(--psy-emerald);
+
+    --board-bg: #0D1520;
+    --board-ink: #ECEFF3;
+    --board-muted: #A9B5C6;
+    --board-rule: rgba(236, 239, 243, 0.18);
+    --board-alert-bg: rgba(217, 119, 6, 0.16);
+    --board-alert-ink: #F59E0B;
+    --surface-bar: rgba(223, 229, 238, 0.92);
+    --surface-top: rgba(236, 239, 243, 0.92);
+    --surface-glass: rgba(255, 255, 255, 0.78);
+    --optic-rim: rgba(27, 92, 255, 0.38);
+    --optic-glow: rgba(27, 92, 255, 0.14);
+    --optic-inset: rgba(255, 255, 255, 0.9);
+    --stage-grid: rgba(13, 21, 32, 0.08);
+    --yield-wash: rgba(217, 119, 6, 0.14);
+    --tag-bg: #FFFFFF;
+    --tag-ink: #0D1520;
+
+    --font-ui: system-ui, "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --font-display: var(--font-ui);
+    --font-body: var(--font-ui);
+    --radius-card: 0px;
+    --radius-sm: 2px;
+    --rule-hair: var(--psy-rule-w);
+    --rule-bar: var(--psy-frame-w);
+    --tracking-display: 0.04em;
+    --tracking-label: 0.08em;
     --display-weight: 800;
+  }
+
+  [data-polarity="dark"] {
+    color-scheme: dark;
+    --psy-paper: #0B1018;
+    --psy-surface: #121926;
+    --psy-ink: #E8EEF7;
+    --psy-ink-muted: #8FA0B8;
+    --psy-cobalt: #2E74FF;
+    --psy-amber: #F59E0B;
+    --psy-teal: #2DD4BF;
+    --psy-crimson: #EF4444;
+    --psy-emerald: #10B981;
+    --psy-rule-w: 1px;
+    --psy-frame-w: 1px;
+
+    --color-paper: var(--psy-paper);
+    --color-paper-2: #182233;
+    --color-paper-3: var(--psy-surface);
+    --color-ink: var(--psy-ink);
+    --color-ink-2: #C8D4E6;
+    --color-muted: var(--psy-ink-muted);
+    --color-rule: rgba(232, 238, 247, 0.18);
+    --color-ink-rule: rgba(232, 238, 247, 0.16);
+    --color-accent: var(--psy-cobalt);
+    --color-accent-2: var(--psy-amber);
+    --color-accent-ink: #FFFFFF;
+    --color-focus: var(--psy-cobalt);
+    --color-error: var(--psy-crimson);
+    --color-success: var(--psy-emerald);
+    --color-teal: var(--psy-teal);
+    --color-amber: var(--psy-amber);
+    --color-crimson: var(--psy-crimson);
+    --color-emerald: var(--psy-emerald);
+
+    --board-bg: #070B12;
+    --board-ink: #E8EEF7;
+    --board-muted: #8FA0B8;
+    --board-rule: rgba(232, 238, 247, 0.14);
+    --board-alert-bg: rgba(239, 68, 68, 0.18);
+    --board-alert-ink: #EF4444;
+    --surface-bar: rgba(24, 34, 51, 0.86);
+    --surface-top: rgba(11, 16, 24, 0.88);
+    --surface-glass: rgba(18, 25, 38, 0.78);
+    --optic-rim: rgba(45, 212, 191, 0.42);
+    --optic-glow: rgba(46, 116, 255, 0.22);
+    --optic-inset: rgba(232, 238, 247, 0.12);
+    --stage-grid: rgba(232, 238, 247, 0.06);
+    --yield-wash: rgba(245, 158, 11, 0.14);
+    --tag-bg: rgba(11, 16, 24, 0.88);
+    --tag-ink: #E8EEF7;
   }
 
   *, *::before, *::after { box-sizing: border-box; }
@@ -180,12 +272,12 @@ r#"<!doctype html>
     color: var(--color-ink);
     font-family: var(--font-body);
     font-size: var(--text-md);
-    line-height: 1.5;
-    font-variant-numeric: tabular-nums;
+    line-height: 1.45;
     -webkit-font-smoothing: antialiased;
     caret-color: var(--color-accent);
+    transition: background-color var(--dur-short) var(--ease-out), color var(--dur-short) var(--ease-out);
   }
-  ::selection { background: var(--color-accent-2); color: var(--color-ink); }
+  ::selection { background: var(--color-accent-2); color: #0D1520; }
   :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
   a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 0.16em; }
   a:hover { color: var(--color-accent); }
@@ -198,12 +290,15 @@ r#"<!doctype html>
     line-height: 1.1;
     overflow-wrap: break-word;
     min-width: 0;
-    text-wrap: balance;
   }
-  p { margin: 0; text-wrap: pretty; }
+  p { margin: 0; }
   [hidden] { display: none !important; }
   button, input { font: inherit; }
 
+  .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
   .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .container {
     width: 100%;
@@ -212,7 +307,7 @@ r#"<!doctype html>
     padding-inline: var(--gutter);
   }
 
-  /* Top bar */
+  /* Sticky Topbar + Instrument Dial Strip */
   .topbar {
     position: sticky;
     top: 0;
@@ -220,21 +315,60 @@ r#"<!doctype html>
     background: var(--color-paper);
     border-bottom: var(--rule-bar) solid var(--color-ink);
   }
+  [data-polarity="dark"] .topbar {
+    border-bottom-color: var(--color-rule);
+  }
+  [data-finish="glass"] .topbar,
+  [data-finish="optic"] .topbar {
+    background: var(--surface-top);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+  [data-finish="optic"] .topbar {
+    border-bottom-color: var(--optic-rim);
+  }
   .topbar-inner {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: var(--space-sm) var(--space-md);
-    padding-block: var(--space-sm);
+    gap: var(--space-xs) var(--space-md);
+    padding-block: 10px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--space-xs);
+    white-space: nowrap;
+  }
+  .brand-org {
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--color-muted);
   }
   .wordmark {
     font-size: var(--text-xl);
     font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
     line-height: 1;
-    white-space: nowrap;
+    color: var(--color-ink);
   }
-  .view-cells {
+  .brand-mark {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    background: var(--color-accent);
+    transform: translateY(-1px);
+  }
+  [data-finish="optic"] .brand-mark {
+    box-shadow: 0 0 8px var(--color-accent);
+  }
+
+  .view-cells,
+  .dial-cells {
     display: inline-flex;
     align-items: stretch;
   }
@@ -245,12 +379,17 @@ r#"<!doctype html>
     border-radius: var(--radius-card);
     background: transparent;
     color: var(--color-ink);
-    font-size: var(--text-sm);
+    font-size: var(--text-xs);
     font-weight: 800;
+    letter-spacing: var(--tracking-label);
+    text-transform: uppercase;
     line-height: 1;
     white-space: nowrap;
     cursor: pointer;
-    transition: background-color var(--dur-micro) steps(1), color var(--dur-micro) steps(1);
+    transition: background-color var(--dur-micro) steps(1), color var(--dur-micro) steps(1), border-color var(--dur-micro) steps(1);
+  }
+  [data-polarity="dark"] .view-cell {
+    border-color: var(--color-rule);
   }
   .view-cell + .view-cell {
     margin-left: calc(var(--rule-bar) * -1);
@@ -266,11 +405,19 @@ r#"<!doctype html>
     position: relative;
     z-index: var(--z-raised);
     background: var(--color-ink);
+    border-color: var(--color-ink);
     color: var(--color-paper);
   }
-  .view-cell:disabled {
-    opacity: 0.48;
-    cursor: not-allowed;
+  [data-polarity="dark"] .view-cell[aria-pressed="true"] {
+    background: var(--color-accent);
+    border-color: var(--color-accent);
+    color: var(--color-accent-ink);
+  }
+  [data-finish="optic"] .view-cell[aria-pressed="true"] {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 0 10px var(--optic-glow);
+  }
+  .view-cell[data-view="strata"][data-dim="true"] {
+    color: var(--color-muted);
   }
 
   .auth-controls {
@@ -280,6 +427,96 @@ r#"<!doctype html>
     gap: var(--space-xs);
   }
 
+  /* Dial strip (Aperture · Finish · Polarity) */
+  .dial-strip {
+    border-top: var(--rule-hair) solid var(--color-rule);
+    background: var(--color-paper-2);
+  }
+  [data-finish="glass"] .dial-strip,
+  [data-finish="optic"] .dial-strip {
+    background: var(--surface-bar);
+  }
+  .dial-strip-inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-xs) var(--space-md);
+    padding-block: 6px;
+  }
+  .dial-group-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-sm) var(--space-md);
+  }
+  .dial-group {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-xs);
+  }
+  .dial-label {
+    font-size: 0.66rem;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--color-muted);
+    white-space: nowrap;
+  }
+  .dial-cell {
+    height: var(--dial-h);
+    padding-inline: 9px;
+    border: var(--rule-hair) solid var(--color-ink);
+    border-radius: var(--radius-card);
+    background: var(--color-paper-3);
+    color: var(--color-ink-2);
+    font-family: var(--font-mono);
+    font-size: 0.69rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color var(--dur-micro) steps(1), color var(--dur-micro) steps(1), border-color var(--dur-micro) steps(1);
+  }
+  [data-polarity="dark"] .dial-cell {
+    border-color: var(--color-rule);
+    background: transparent;
+    color: var(--color-muted);
+  }
+  .dial-cell + .dial-cell {
+    margin-left: calc(var(--rule-hair) * -1);
+  }
+  .dial-cell:hover {
+    background: var(--color-paper);
+    color: var(--color-ink);
+  }
+  .dial-cell[aria-pressed="true"] {
+    position: relative;
+    z-index: var(--z-raised);
+    background: var(--color-accent);
+    border-color: var(--color-accent);
+    color: var(--color-accent-ink);
+  }
+  [data-finish="line"] .dial-cell[aria-pressed="true"] {
+    background: var(--color-ink);
+    border-color: var(--color-ink);
+    color: var(--color-paper);
+  }
+  [data-finish="optic"] .dial-cell[aria-pressed="true"] {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  }
+  .dial-readout {
+    font-family: var(--font-mono);
+    font-size: 0.69rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--color-muted);
+    white-space: nowrap;
+  }
+
   .field {
     height: var(--control-h);
     padding-inline: var(--space-sm);
@@ -287,18 +524,22 @@ r#"<!doctype html>
     border-radius: var(--radius-card);
     background: var(--color-paper-3);
     color: var(--color-ink);
+    font-family: var(--font-mono);
     font-size: var(--text-sm);
     line-height: 1;
     min-width: 0;
   }
+  [data-polarity="dark"] .field {
+    border-color: var(--color-rule);
+  }
   .field::placeholder { color: var(--color-muted); }
-  .field:hover:not(:disabled) { border-color: var(--color-ink-2); }
+  .field:hover:not(:disabled) { border-color: var(--color-accent); }
   .field:disabled {
     opacity: 0.48;
     cursor: not-allowed;
     background: var(--color-paper-2);
   }
-  .field--token { width: 176px; }
+  .field--token { width: 170px; }
 
   .btn {
     display: inline-flex;
@@ -311,12 +552,17 @@ r#"<!doctype html>
     border-radius: var(--radius-card);
     background: transparent;
     color: var(--color-ink);
-    font-size: var(--text-sm);
+    font-size: var(--text-xs);
     font-weight: 800;
+    letter-spacing: var(--tracking-label);
+    text-transform: uppercase;
     line-height: 1;
     white-space: nowrap;
     cursor: pointer;
     transition: background-color var(--dur-micro) steps(1), color var(--dur-micro) steps(1), border-color var(--dur-micro) steps(1);
+  }
+  [data-polarity="dark"] .btn {
+    border-color: var(--color-rule);
   }
   .btn:hover:not(:disabled) { background: var(--color-paper-2); }
   .btn:active:not(:disabled) { background: var(--color-ink); color: var(--color-paper); }
@@ -324,9 +570,7 @@ r#"<!doctype html>
     opacity: 0.48;
     cursor: not-allowed;
   }
-  .btn[aria-busy="true"] {
-    cursor: progress;
-  }
+  .btn[aria-busy="true"] { cursor: progress; }
   .btn--primary {
     background: var(--color-accent);
     border-color: var(--color-accent);
@@ -337,97 +581,135 @@ r#"<!doctype html>
     border-color: var(--color-ink);
     color: var(--color-paper);
   }
-  .btn--primary:active:not(:disabled) {
-    background: var(--color-ink-2);
-    border-color: var(--color-ink-2);
-    color: var(--color-paper);
+  [data-polarity="dark"] .btn--primary:hover:not(:disabled) {
+    background: #1B5CFF;
+    border-color: #1B5CFF;
+    color: #FFFFFF;
+  }
+  [data-finish="optic"] .btn--primary {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 0 12px var(--optic-glow);
   }
   .btn--sm {
-    height: var(--space-xl);
-    max-height: 30px;
-    padding-inline: var(--space-sm);
-    font-size: var(--text-xs);
+    height: 28px;
+    padding-inline: 10px;
+    font-size: 0.68rem;
   }
   .btn[data-state="paused"] {
-    text-decoration: underline;
-    text-underline-offset: 0.2em;
-    border-color: var(--color-ink);
+    border-color: var(--color-crimson);
+    color: var(--color-crimson);
   }
 
-  /* Departure-board telemetry band */
+  /* Ledger departure-board telemetry band */
   .band--ink {
-    background: var(--color-ink);
-    color: var(--color-paper);
+    background: var(--board-bg);
+    color: var(--board-ink);
     border-bottom: var(--rule-bar) solid var(--color-ink);
+  }
+  [data-polarity="dark"] .band--ink {
+    border-bottom-color: var(--color-rule);
+  }
+  [data-finish="optic"] .band--ink {
+    box-shadow: inset 0 -1px 0 var(--optic-rim);
   }
   .board-grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(180px, 1.3fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(190px, 1.35fr);
     align-items: stretch;
   }
   .board-cell {
     display: flex;
     flex-direction: column;
     justify-content: center;
-    gap: var(--space-3xs);
-    padding-block: var(--space-sm);
+    gap: 3px;
+    padding-block: 10px;
     padding-inline: var(--space-md);
-    border-right: var(--rule-hair) solid var(--color-ink-rule);
+    border-right: var(--rule-hair) solid var(--board-rule);
     min-width: 0;
   }
   .board-cell:first-child { padding-left: 0; }
   .board-cell:last-child { border-right: 0; padding-right: 0; align-items: flex-end; text-align: right; }
   .board-label {
-    font-size: var(--text-xs);
-    font-weight: 500;
-    color: var(--color-paper-2);
+    font-size: 0.66rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--board-muted);
   }
   .board-value {
+    font-family: var(--font-mono);
     font-size: var(--text-2xl);
     font-weight: 800;
     line-height: 1;
-    color: var(--color-accent-2);
+    color: var(--psy-amber);
     font-variant-numeric: tabular-nums;
   }
   .board-value--state {
     font-size: var(--text-lg);
-    color: var(--color-paper);
+    color: var(--psy-emerald);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
   }
   .board-cell--alert {
-    background: var(--color-accent-2);
-    color: var(--color-ink);
+    background: var(--board-alert-bg);
   }
-  .board-cell--alert .board-label,
   .board-cell--alert .board-value {
-    color: var(--color-ink);
+    color: var(--board-alert-ink);
   }
   .conn-badge {
     display: inline-flex;
     align-items: center;
-    padding-block: var(--space-2xs);
-    padding-inline: var(--space-xs);
-    border: var(--rule-bar) solid var(--color-ink-rule);
-    font-size: var(--text-xs);
+    gap: 6px;
+    padding-block: 3px;
+    padding-inline: 8px;
+    border: var(--rule-hair) solid var(--board-rule);
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
     font-weight: 800;
-    color: var(--color-paper);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--board-ink);
     white-space: nowrap;
   }
+  .conn-badge::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    background: var(--board-muted);
+  }
   .conn-badge[data-status="live"] {
-    background: var(--color-accent);
-    border-color: var(--color-accent);
-    color: var(--color-accent-ink);
+    border-color: var(--psy-emerald);
+    color: #FFFFFF;
+    background: rgba(16, 185, 129, 0.2);
+  }
+  .conn-badge[data-status="live"]::before {
+    background: var(--psy-emerald);
   }
   .conn-badge[data-status="error"] {
-    background: var(--color-accent-2);
-    border-color: var(--color-accent-2);
-    color: var(--color-ink);
+    border-color: var(--psy-crimson);
+    color: #FFFFFF;
+    background: rgba(239, 68, 68, 0.22);
+  }
+  .conn-badge[data-status="error"]::before {
+    background: var(--psy-crimson);
   }
   .conn-meta {
-    font-size: var(--text-xs);
-    color: var(--color-paper-2);
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    color: var(--board-muted);
   }
 
-  /* Main layout */
+  /* Aperture 0 Quiet mode compact Ledger */
+  [data-aperture="0"] .board-cell--detail {
+    display: none;
+  }
+  [data-aperture="0"] .board-grid {
+    grid-template-columns: minmax(140px, 1fr) minmax(190px, 1fr);
+  }
+  [data-aperture="0"] .board-cell {
+    padding-block: 7px;
+  }
+
+  /* Main workspace */
   .workspace {
     display: flex;
     flex-direction: column;
@@ -435,7 +717,7 @@ r#"<!doctype html>
     padding-block: var(--space-md) var(--space-2xl);
   }
 
-  /* Smart-Act bar */
+  /* Direct command bar */
   .command-section {
     display: flex;
     flex-direction: column;
@@ -448,8 +730,10 @@ r#"<!doctype html>
     gap: var(--space-xs);
   }
   .command-label {
-    font-size: var(--text-sm);
+    font-size: var(--text-xs);
     font-weight: 800;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
     color: var(--color-ink);
     padding-right: var(--space-xs);
     white-space: nowrap;
@@ -458,7 +742,8 @@ r#"<!doctype html>
     flex: 1 1 260px;
   }
   .status-line {
-    min-height: 1.5em;
+    min-height: 1.4em;
+    font-family: var(--font-mono);
     font-size: var(--text-xs);
     font-weight: 500;
     color: var(--color-muted);
@@ -467,10 +752,27 @@ r#"<!doctype html>
   .status-line[data-tone="ok"] { color: var(--color-success); }
   .status-line[data-tone="error"] { color: var(--color-error); }
 
-  /* Interactive stage */
+  /* Interactive optical stage */
   .stage-frame {
     border: var(--rule-bar) solid var(--color-ink);
     background: var(--color-paper-3);
+    transition: border-color var(--dur-short) var(--ease-out), background-color var(--dur-short) var(--ease-out);
+  }
+  [data-polarity="dark"] .stage-frame {
+    border-color: var(--color-rule);
+  }
+  [data-finish="glass"] .stage-frame {
+    background: var(--surface-glass);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    box-shadow: inset 0 1px 0 var(--optic-inset);
+  }
+  [data-finish="optic"] .stage-frame {
+    border-color: var(--optic-rim);
+    background: var(--surface-glass);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: inset 0 1px 0 var(--optic-inset), 0 0 0 1px var(--optic-glow);
   }
   .stage-bar {
     display: flex;
@@ -483,6 +785,16 @@ r#"<!doctype html>
     background: var(--color-paper-2);
     border-bottom: var(--rule-bar) solid var(--color-ink);
   }
+  [data-polarity="dark"] .stage-bar {
+    border-bottom-color: var(--color-rule);
+  }
+  [data-finish="glass"] .stage-bar,
+  [data-finish="optic"] .stage-bar {
+    background: var(--surface-bar);
+  }
+  [data-finish="optic"] .stage-bar {
+    border-bottom-color: var(--optic-rim);
+  }
   .stage-title-group {
     display: flex;
     flex-wrap: wrap;
@@ -492,10 +804,13 @@ r#"<!doctype html>
   .stage-title {
     font-size: var(--text-md);
     font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
   }
   .stage-readout {
+    font-family: var(--font-mono);
     font-size: var(--text-xs);
-    font-weight: 500;
+    font-weight: 600;
     color: var(--color-muted);
   }
   .stage-tools {
@@ -523,17 +838,124 @@ r#"<!doctype html>
   .stage-canvas--orbit { cursor: grab; }
   .stage-canvas--orbit:active { cursor: grabbing; }
 
-  /* Operational hairline tables */
+  /* Clearance & Extended Diagnostics Strip (Aperture 3) */
+  .clearance-band {
+    display: none;
+    flex-direction: column;
+    gap: var(--space-sm);
+    padding: var(--space-md);
+    border: var(--rule-hair) solid var(--color-ink);
+    background: var(--color-paper-3);
+  }
+  [data-polarity="dark"] .clearance-band {
+    border-color: var(--color-rule);
+  }
+  [data-finish="glass"] .clearance-band,
+  [data-finish="optic"] .clearance-band {
+    background: var(--surface-glass);
+    box-shadow: inset 0 1px 0 var(--optic-inset);
+  }
+  [data-finish="optic"] .clearance-band {
+    border-color: var(--optic-rim);
+  }
+  [data-aperture="3"] .clearance-band {
+    display: flex;
+  }
+  .clearance-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-sm) var(--space-lg);
+  }
+  .clearance-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-xs);
+  }
+  .clearance-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border: var(--rule-hair) solid var(--color-ink);
+    font-family: var(--font-mono);
+    font-size: 0.69rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--color-ink);
+    background: var(--color-paper);
+  }
+  [data-polarity="dark"] .clearance-pill {
+    border-color: var(--color-rule);
+    background: rgba(18, 25, 38, 0.9);
+  }
+  .clearance-pill--pure { border-color: var(--psy-emerald); color: var(--psy-emerald); }
+  .clearance-pill--page { border-color: var(--psy-teal); color: var(--psy-teal); }
+  .clearance-pill--net { border-color: var(--psy-cobalt); color: var(--psy-cobalt); }
+  .diag-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: var(--space-sm);
+    padding-top: var(--space-sm);
+    border-top: var(--rule-hair) solid var(--color-rule);
+  }
+  .diag-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .diag-k {
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--color-muted);
+  }
+  .diag-v {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    font-weight: 700;
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Operational hairline tables controlled by Aperture */
   .ops-section {
     display: flex;
     flex-direction: column;
     gap: var(--space-xl);
+  }
+  [data-aperture="0"] .ops-section {
+    display: none;
+  }
+  [data-aperture="1"] .stream-block {
+    display: none;
+  }
+  [data-aperture="1"] .ops-split {
+    grid-template-columns: minmax(0, 1fr);
   }
   .table-block {
     display: flex;
     flex-direction: column;
     gap: var(--space-xs);
     min-width: 0;
+  }
+  [data-finish="line"] .table-block {
+    padding: 0;
+  }
+  [data-finish="glass"] .table-block,
+  [data-finish="optic"] .table-block {
+    padding: var(--space-md);
+    border: var(--rule-hair) solid var(--color-rule);
+    background: var(--surface-glass);
+    box-shadow: inset 0 1px 0 var(--optic-inset);
+  }
+  [data-finish="optic"] .table-block {
+    border-color: var(--optic-rim);
   }
   .table-head-row {
     display: flex;
@@ -544,28 +966,44 @@ r#"<!doctype html>
   }
   .table-head-group {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: var(--space-xs);
   }
   .section-heading {
-    font-size: var(--text-lg);
+    font-size: var(--text-sm);
     font-weight: 800;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+  .section-badge {
+    display: inline-block;
+    padding: 2px 6px;
+    border: var(--rule-hair) solid var(--color-rule);
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--color-muted);
   }
   .section-count {
+    font-family: var(--font-mono);
     font-size: var(--text-xs);
-    font-weight: 500;
+    font-weight: 600;
     color: var(--color-muted);
   }
   .ops-split {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: var(--space-xl);
+    gap: var(--space-lg);
     align-items: start;
   }
   .table-scroll {
     width: 100%;
     overflow-x: auto;
     border-bottom: var(--rule-bar) solid var(--color-ink);
+  }
+  [data-polarity="dark"] .table-scroll {
+    border-bottom-color: var(--color-rule);
   }
   table {
     width: 100%;
@@ -577,10 +1015,15 @@ r#"<!doctype html>
     padding-block: var(--space-xs);
     padding-inline: var(--space-xs);
     border-bottom: var(--rule-bar) solid var(--color-ink);
-    font-size: var(--text-xs);
+    font-size: 0.68rem;
     font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
     color: var(--color-ink);
     white-space: nowrap;
+  }
+  [data-polarity="dark"] th {
+    border-bottom-color: var(--color-rule);
   }
   th:first-child, td:first-child { padding-left: 0; }
   th:last-child, td:last-child { padding-right: 0; }
@@ -590,12 +1033,15 @@ r#"<!doctype html>
     border-bottom: var(--rule-hair) solid var(--color-rule);
     vertical-align: middle;
     color: var(--color-ink-2);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
   }
   tbody tr:last-child td { border-bottom: 0; }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   td.empty-cell {
     padding-block: var(--space-md);
     color: var(--color-muted);
+    font-family: var(--font-ui);
     font-size: var(--text-xs);
   }
   .swatch {
@@ -607,27 +1053,33 @@ r#"<!doctype html>
     vertical-align: middle;
     background: var(--color-accent);
   }
+  [data-polarity="dark"] .swatch {
+    border-color: var(--color-ink);
+  }
   .state-tag {
     display: inline-block;
-    padding-block: var(--space-3xs);
-    padding-inline: var(--space-xs);
+    padding: 2px 7px;
     border: var(--rule-hair) solid var(--color-ink);
-    font-size: var(--text-xs);
-    font-weight: 500;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
     color: var(--color-ink);
     white-space: nowrap;
   }
+  [data-polarity="dark"] .state-tag {
+    border-color: var(--color-rule);
+  }
   .state-tag--alert {
-    background: var(--color-accent-2);
-    border-color: var(--color-ink);
-    color: var(--color-ink);
-    font-weight: 800;
+    background: rgba(220, 38, 38, 0.14);
+    border-color: var(--psy-crimson);
+    color: var(--psy-crimson);
   }
   .state-tag--live {
     background: var(--color-accent);
     border-color: var(--color-accent);
     color: var(--color-accent-ink);
-    font-weight: 800;
   }
   .detail-cell {
     max-width: 34ch;
@@ -643,13 +1095,42 @@ r#"<!doctype html>
     color: var(--color-ink);
   }
 
+  /* Quiet alert bar shown only when Pawl Catch or Yield Field is active in Aperture 0 */
+  .quiet-alerts {
+    display: none;
+    flex-wrap: wrap;
+    gap: var(--space-xs);
+  }
+  [data-aperture="0"] .quiet-alerts.is-active {
+    display: flex;
+  }
+  .alert-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border: var(--rule-hair) solid var(--psy-amber);
+    background: var(--yield-wash);
+    color: var(--psy-amber);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+  .alert-chip--catch {
+    border-color: var(--psy-crimson);
+    background: rgba(220, 38, 38, 0.14);
+    color: var(--psy-crimson);
+  }
+
   @media (max-width: 60rem) {
     :root { --gutter: var(--space-md); }
     .board-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
     .board-cell {
-      border-bottom: var(--rule-hair) solid var(--color-ink-rule);
+      border-bottom: var(--rule-hair) solid var(--board-rule);
     }
     .board-cell:nth-child(2n) { border-right: 0; }
     .board-cell:last-child {
@@ -660,13 +1141,15 @@ r#"<!doctype html>
       padding-left: 0;
     }
     .ops-split { grid-template-columns: minmax(0, 1fr); }
+    .diag-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .canvas-wrap { height: 340px; }
   }
   @media (max-width: 40rem) {
-    .field--token { width: 140px; }
+    .field--token { width: 136px; }
     .board-cell { padding-inline: var(--space-xs); }
     .board-cell:first-child { padding-left: 0; }
     .canvas-wrap { height: 280px; }
+    .brand-org { display: none; }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
@@ -681,7 +1164,11 @@ r#"<!doctype html>
 <body>
 <header class="topbar">
   <div class="container topbar-inner">
-    <h1 class="wordmark">Psycursis</h1>
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-org">PSYCURSIS</span>
+      <h1 class="wordmark">SWARMSIGHT</h1>
+    </div>
     <div class="view-cells" role="tablist" aria-label="Workspace view">
       <button type="button" role="tab" class="view-cell" data-view="viewport" aria-pressed="true" aria-selected="true">Viewport</button>
       <button type="button" role="tab" class="view-cell" data-view="map" aria-pressed="false" aria-selected="false">2D Map</button>
@@ -694,24 +1181,56 @@ r#"<!doctype html>
       <button id="pause-btn" type="button" class="btn" data-state="open" disabled>Pause</button>
     </div>
   </div>
+  <div class="dial-strip" aria-label="Adaptive display controls">
+    <div class="container dial-strip-inner">
+      <div class="dial-group-row">
+        <div class="dial-group">
+          <span class="dial-label">Aperture</span>
+          <div id="aperture-cells" class="dial-cells" role="group" aria-label="Aperture depth">
+            <button type="button" class="dial-cell" data-aperture="0" aria-pressed="false" title="0 Quiet: Viewport, Direct, alerts, compact Ledger">0</button>
+            <button type="button" class="dial-cell" data-aperture="1" aria-pressed="false" title="1 Working: + Cursors & Page Tools">1</button>
+            <button type="button" class="dial-cell" data-aperture="2" aria-pressed="true" title="2 Forecast: + 3D Strata, Ledger & Stream">2</button>
+            <button type="button" class="dial-cell" data-aperture="3" aria-pressed="false" title="3 Full: + Clearance & extended diagnostics">3</button>
+          </div>
+        </div>
+        <div class="dial-group">
+          <span class="dial-label">Finish</span>
+          <div id="finish-cells" class="dial-cells" role="group" aria-label="Visual finish">
+            <button type="button" class="dial-cell" data-finish="line" aria-pressed="false" title="Flat hairlines, zero blur or glow">Line</button>
+            <button type="button" class="dial-cell" data-finish="glass" aria-pressed="true" title="Translucent layered planes and tinted fills">Glass</button>
+            <button type="button" class="dial-cell" data-finish="optic" aria-pressed="false" title="Luminous rims, caustic Yield Field rings, focus bevels">Optic</button>
+          </div>
+        </div>
+        <div class="dial-group">
+          <span class="dial-label">Polarity</span>
+          <div id="polarity-cells" class="dial-cells" role="group" aria-label="Surface polarity">
+            <button type="button" class="dial-cell" data-polarity-opt="light" aria-pressed="true" title="Wayfind Daylight">Light</button>
+            <button type="button" class="dial-cell" data-polarity-opt="dark" aria-pressed="false" title="Obsidian Night">Dark</button>
+            <button type="button" class="dial-cell" data-polarity-opt="auto" aria-pressed="false" title="Follow system prefers-color-scheme">Auto</button>
+          </div>
+        </div>
+      </div>
+      <span id="dial-readout" class="dial-readout">L2 FORECAST · GLASS · LIGHT</span>
+    </div>
+  </div>
 </header>
 
-<section class="band--ink" aria-label="Live telemetry summary">
+<section class="band--ink" aria-label="Live Ledger summary">
   <div class="container board-grid">
-    <div class="board-cell">
+    <div class="board-cell board-cell--detail">
       <span class="board-label">Cursors</span>
       <span id="stat-cursors" class="board-value">--</span>
     </div>
-    <div class="board-cell">
+    <div class="board-cell board-cell--detail">
       <span class="board-label">Tool calls</span>
       <span id="stat-tools" class="board-value">--</span>
     </div>
-    <div class="board-cell">
+    <div class="board-cell board-cell--detail">
       <span class="board-label">Events</span>
       <span id="stat-events" class="board-value">--</span>
     </div>
     <div id="gate-cell" class="board-cell">
-      <span class="board-label">Gate</span>
+      <span class="board-label">Pawl Catch</span>
       <span id="stat-gate" class="board-value board-value--state">Idle</span>
     </div>
     <div class="board-cell">
@@ -723,18 +1242,19 @@ r#"<!doctype html>
 
 <noscript>
   <div class="noscript-box">
-    JavaScript is disabled. Psycursis Mission Control requires JavaScript for live canvas frames and AG-UI 1.0 streaming. Use /health and /mcp directly for scripted access.
+    JavaScript is disabled. Psycursis Swarmsight requires JavaScript for live canvas frames and AG-UI 1.0 event streaming. Use /health and /mcp directly for scripted access.
   </div>
 </noscript>
 
 <main class="container workspace">
-  <section class="command-section" aria-label="Smart-Act command">
+  <section class="command-section" aria-label="Direct intent bar">
     <div class="command-row">
-      <label class="command-label" for="smart-input">Command</label>
+      <label class="command-label" for="smart-input">Direct</label>
       <input id="smart-input" class="field" type="text" placeholder="click Sign In" aria-describedby="smart-status" />
       <button id="smart-btn" type="button" class="btn">Run</button>
     </div>
     <div id="smart-status" class="status-line" role="status" aria-live="polite"></div>
+    <div id="quiet-alerts" class="quiet-alerts" aria-label="Active safety alerts"></div>
   </section>
 
   <section class="stage-frame" aria-label="Live stage">
@@ -744,7 +1264,7 @@ r#"<!doctype html>
         <span id="stage-readout" class="stage-readout">640 x 360</span>
       </div>
       <div class="stage-tools">
-        <span id="stage-note" class="stage-note">Shift+click stage to place human bubble</span>
+        <span id="stage-note" class="stage-note">Shift+click stage to place Yield Field</span>
         <button id="refresh-frame-btn" type="button" class="btn btn--sm">Refresh frame</button>
         <button id="motion-toggle" type="button" class="btn btn--sm" aria-pressed="false" hidden>Pause motion</button>
         <button id="strata-reset" type="button" class="btn btn--sm" hidden>Reset view</button>
@@ -758,6 +1278,42 @@ r#"<!doctype html>
     </div>
     <div id="pane-strata" class="canvas-wrap" hidden>
       <canvas id="strata-canvas" class="stage-canvas stage-canvas--orbit" aria-label="3D isometric strata stack canvas"></canvas>
+    </div>
+  </section>
+
+  <section class="clearance-band" aria-label="Clearance and extended telemetry diagnostics">
+    <div class="clearance-row">
+      <div class="table-head-group">
+        <h2 class="section-heading">Clearance</h2>
+        <span class="section-badge">LEDGER AUDIT</span>
+      </div>
+      <div class="clearance-badges">
+        <span class="clearance-pill clearance-pill--pure">PURE · Policy &amp; Redaction</span>
+        <span class="clearance-pill clearance-pill--page">PAGE · Page Tools &amp; Stage</span>
+        <span class="clearance-pill clearance-pill--net">NET · Bearer Header · Origin Guard</span>
+      </div>
+    </div>
+    <div class="diag-grid">
+      <div class="diag-item">
+        <span class="diag-k">Checkpoints</span>
+        <span id="diag-checkpoints" class="diag-v">--</span>
+      </div>
+      <div class="diag-item">
+        <span class="diag-k">Playbooks</span>
+        <span id="diag-playbooks" class="diag-v">--</span>
+      </div>
+      <div class="diag-item">
+        <span class="diag-k">Escalations</span>
+        <span id="diag-escalations" class="diag-v">--</span>
+      </div>
+      <div class="diag-item">
+        <span class="diag-k">Yield Field</span>
+        <span id="diag-yield" class="diag-v">Inactive</span>
+      </div>
+      <div class="diag-item">
+        <span class="diag-k">Last Sync</span>
+        <span id="diag-sync" class="diag-v">--</span>
+      </div>
     </div>
   </section>
 
@@ -791,13 +1347,13 @@ r#"<!doctype html>
       <div class="table-block">
         <div class="table-head-row">
           <div class="table-head-group">
-            <h2 class="section-heading">WebMCP tools</h2>
+            <h2 class="section-heading">Page Tools</h2>
             <span id="webmcp-count" class="section-count">0</span>
           </div>
           <button id="webmcp-refresh-btn" type="button" class="btn btn--sm">Scan</button>
         </div>
         <div class="table-scroll">
-          <table aria-label="Discovered WebMCP tools">
+          <table aria-label="Discovered Page Tools">
             <thead>
               <tr>
                 <th>Tool</th>
@@ -806,22 +1362,23 @@ r#"<!doctype html>
               </tr>
             </thead>
             <tbody id="webmcp-body">
-              <tr><td class="empty-cell" colspan="3">No WebMCP scan loaded yet.</td></tr>
+              <tr><td class="empty-cell" colspan="3">No Page Tools scan loaded yet.</td></tr>
             </tbody>
           </table>
         </div>
       </div>
 
-      <div class="table-block">
+      <div class="table-block stream-block">
         <div class="table-head-row">
           <div class="table-head-group">
-            <h2 class="section-heading">AG-UI 1.0 stream</h2>
+            <h2 class="section-heading">Stream</h2>
+            <span class="section-badge">AG-UI 1.0</span>
             <span id="event-count" class="section-count">0</span>
           </div>
           <button id="log-clear-btn" type="button" class="btn btn--sm">Clear</button>
         </div>
         <div class="table-scroll">
-          <table aria-label="AG-UI 1.0 event ledger">
+          <table aria-label="Event Stream Ledger">
             <thead>
               <tr>
                 <th class="num">Time</th>
@@ -841,39 +1398,74 @@ r#"<!doctype html>
 
 <script>
 (() => {
+  const darkMql = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const readPref = (key, fallback) => {
+    try {
+      const v = window.localStorage.getItem(key);
+      return v !== null && v !== '' ? v : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  };
+  const writePref = (key, val) => {
+    try { window.localStorage.setItem(key, val); } catch (_) {}
+  };
+
   const tokCss = (name, fallback) => {
     const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
     return v || fallback;
   };
-  const palette = () => ({
-    paper: tokCss('--color-paper', 'oklch(95.5% 0.006 250)'),
-    paper2: tokCss('--color-paper-2', 'oklch(91% 0.009 250)'),
-    paper3: tokCss('--color-paper-3', 'oklch(99.5% 0.005 250)'),
-    ink: tokCss('--color-ink', 'oklch(16% 0.014 262)'),
-    ink2: tokCss('--color-ink-2', 'oklch(29% 0.014 262)'),
-    muted: tokCss('--color-muted', 'oklch(44% 0.016 260)'),
-    rule: tokCss('--color-rule', 'oklch(78% 0.011 250)'),
-    accent: tokCss('--color-accent', 'oklch(51% 0.22 264)'),
-    accent2: tokCss('--color-accent-2', 'oklch(81% 0.16 82)'),
-    accentInk: tokCss('--color-accent-ink', 'oklch(99.5% 0.003 250)'),
-    font: tokCss('--font-body', 'monospace'),
-  });
 
+  const palette = () => {
+    const dark = document.documentElement.dataset.polarity === 'dark';
+    return {
+      dark,
+      paper: tokCss('--color-paper', dark ? '#0B1018' : '#ECEFF3'),
+      paper2: tokCss('--color-paper-2', dark ? '#182233' : '#DFE5EE'),
+      paper3: tokCss('--color-paper-3', dark ? '#121926' : '#FFFFFF'),
+      ink: tokCss('--color-ink', dark ? '#E8EEF7' : '#0D1520'),
+      ink2: tokCss('--color-ink-2', dark ? '#C8D4E6' : '#1E293B'),
+      muted: tokCss('--color-muted', dark ? '#8FA0B8' : '#4A5568'),
+      rule: tokCss('--color-rule', dark ? 'rgba(232,238,247,0.18)' : '#C5CDD9'),
+      accent: tokCss('--color-accent', dark ? '#2E74FF' : '#1B5CFF'),
+      accent2: tokCss('--color-accent-2', dark ? '#F59E0B' : '#D97706'),
+      accentInk: tokCss('--color-accent-ink', '#FFFFFF'),
+      teal: tokCss('--psy-teal', dark ? '#2DD4BF' : '#0D9488'),
+      crimson: tokCss('--psy-crimson', dark ? '#EF4444' : '#DC2626'),
+      emerald: tokCss('--psy-emerald', dark ? '#10B981' : '#059669'),
+      grid: tokCss('--stage-grid', dark ? 'rgba(232,238,247,0.06)' : 'rgba(13,21,32,0.08)'),
+      yieldWash: tokCss('--yield-wash', 'rgba(217,119,6,0.14)'),
+      tagBg: tokCss('--tag-bg', dark ? 'rgba(11,16,24,0.88)' : '#FFFFFF'),
+      tagInk: tokCss('--tag-ink', dark ? '#E8EEF7' : '#0D1520'),
+      fontUi: tokCss('--font-ui', 'system-ui, sans-serif'),
+      font: tokCss('--font-mono', 'ui-monospace, monospace'),
+    };
+  };
+
+  const APERTURE_LABELS = ['QUIET', 'WORKING', 'FORECAST', 'FULL'];
   const state = {
     view: 'viewport',
+    aperture: Number(readPref('swarmsight.aperture', '2')),
+    finish: readPref('swarmsight.finish', 'glass'),
+    polarityOpt: readPref('swarmsight.polarity', 'light'),
     connected: false,
     telemetry: null,
     tools: [],
-    webmcpNote: 'No WebMCP scan loaded yet.',
+    webmcpNote: 'No Page Tools scan loaded yet.',
     events: [],
     lastEventSeq: 0,
+    lastSyncLabel: '--',
     frameImg: null,
     frameUrl: null,
     abort: null,
     pollTimer: null,
     strata: { yaw: 0.58, pitch: 0.42, dragging: false, lastX: 0, lastY: 0, paused: prefersReduced, raf: null },
   };
+  if (![0, 1, 2, 3].includes(state.aperture)) state.aperture = 2;
+  if (!['line', 'glass', 'optic'].includes(state.finish)) state.finish = 'glass';
+  if (!['light', 'dark', 'auto'].includes(state.polarityOpt)) state.polarityOpt = 'light';
 
   const tokenEl = document.getElementById('token-input');
   const connectBtn = document.getElementById('connect-btn');
@@ -881,6 +1473,7 @@ r#"<!doctype html>
   const smartEl = document.getElementById('smart-input');
   const smartBtn = document.getElementById('smart-btn');
   const smartStatus = document.getElementById('smart-status');
+  const quietAlerts = document.getElementById('quiet-alerts');
   const statCursors = document.getElementById('stat-cursors');
   const statTools = document.getElementById('stat-tools');
   const statEvents = document.getElementById('stat-events');
@@ -894,12 +1487,18 @@ r#"<!doctype html>
   const refreshFrameBtn = document.getElementById('refresh-frame-btn');
   const motionToggle = document.getElementById('motion-toggle');
   const strataReset = document.getElementById('strata-reset');
+  const dialReadout = document.getElementById('dial-readout');
   const cursorCountEl = document.getElementById('cursor-count');
   const cursorsBody = document.getElementById('cursors-body');
   const webmcpCountEl = document.getElementById('webmcp-count');
   const webmcpBody = document.getElementById('webmcp-body');
   const eventCountEl = document.getElementById('event-count');
   const logBody = document.getElementById('log');
+  const diagCheckpoints = document.getElementById('diag-checkpoints');
+  const diagPlaybooks = document.getElementById('diag-playbooks');
+  const diagEscalations = document.getElementById('diag-escalations');
+  const diagYield = document.getElementById('diag-yield');
+  const diagSync = document.getElementById('diag-sync');
 
   const clearNode = (el) => { el.replaceChildren(); };
 
@@ -921,6 +1520,73 @@ r#"<!doctype html>
     if (tok) h['Authorization'] = 'Bearer ' + tok;
     return h;
   };
+
+  const resolvePolarity = (opt) => {
+    if (opt === 'auto') return darkMql && darkMql.matches ? 'dark' : 'light';
+    return opt === 'dark' ? 'dark' : 'light';
+  };
+
+  const updateDialReadout = () => {
+    const resolved = document.documentElement.dataset.polarity || 'light';
+    const polText = state.polarityOpt === 'auto' ? 'AUTO(' + resolved.toUpperCase() + ')' : resolved.toUpperCase();
+    dialReadout.textContent = 'L' + state.aperture + ' ' + APERTURE_LABELS[state.aperture] + ' · ' + state.finish.toUpperCase() + ' · ' + polText;
+    const strataBtn = document.querySelector('button[data-view="strata"]');
+    if (strataBtn) {
+      strataBtn.dataset.dim = state.aperture < 2 ? 'true' : 'false';
+    }
+  };
+
+  const applyAperture = (level, persist) => {
+    const n = [0, 1, 2, 3].includes(Number(level)) ? Number(level) : 2;
+    state.aperture = n;
+    document.documentElement.dataset.aperture = String(n);
+    document.querySelectorAll('#aperture-cells button[data-aperture]').forEach((b) => {
+      b.setAttribute('aria-pressed', Number(b.dataset.aperture) === n ? 'true' : 'false');
+    });
+    if (persist) writePref('swarmsight.aperture', String(n));
+    updateDialReadout();
+    renderActiveView();
+  };
+
+  const applyFinish = (finish, persist) => {
+    const f = ['line', 'glass', 'optic'].includes(finish) ? finish : 'glass';
+    state.finish = f;
+    document.documentElement.dataset.finish = f;
+    document.querySelectorAll('#finish-cells button[data-finish]').forEach((b) => {
+      b.setAttribute('aria-pressed', b.dataset.finish === f ? 'true' : 'false');
+    });
+    if (persist) writePref('swarmsight.finish', f);
+    updateDialReadout();
+    renderActiveView();
+  };
+
+  const applyPolarity = (opt, persist) => {
+    const o = ['light', 'dark', 'auto'].includes(opt) ? opt : 'light';
+    state.polarityOpt = o;
+    const resolved = resolvePolarity(o);
+    document.documentElement.dataset.polarity = resolved;
+    document.querySelectorAll('#polarity-cells button[data-polarity-opt]').forEach((b) => {
+      b.setAttribute('aria-pressed', b.dataset.polarityOpt === o ? 'true' : 'false');
+    });
+    if (persist) writePref('swarmsight.polarity', o);
+    updateDialReadout();
+    renderActiveView();
+  };
+
+  document.querySelectorAll('#aperture-cells button[data-aperture]').forEach((b) => {
+    b.addEventListener('click', () => applyAperture(Number(b.dataset.aperture), true));
+  });
+  document.querySelectorAll('#finish-cells button[data-finish]').forEach((b) => {
+    b.addEventListener('click', () => applyFinish(b.dataset.finish, true));
+  });
+  document.querySelectorAll('#polarity-cells button[data-polarity-opt]').forEach((b) => {
+    b.addEventListener('click', () => applyPolarity(b.dataset.polarityOpt, true));
+  });
+  if (darkMql && darkMql.addEventListener) {
+    darkMql.addEventListener('change', () => {
+      if (state.polarityOpt === 'auto') applyPolarity('auto', false);
+    });
+  }
 
   const emptyRow = (tbody, cols, msg) => {
     clearNode(tbody);
@@ -963,14 +1629,45 @@ r#"<!doctype html>
     renderEvents();
   };
 
+  const renderQuietAlerts = (t) => {
+    clearNode(quietAlerts);
+    if (!t) {
+      quietAlerts.classList.remove('is-active');
+      return;
+    }
+    const escCount = Number(t.escalation_count || 0);
+    let any = false;
+    if (escCount > 0 || t.paused) {
+      const chip = document.createElement('span');
+      chip.className = 'alert-chip alert-chip--catch';
+      chip.textContent = escCount > 0 ? 'PAWL CATCH · BLOCKED (' + escCount + ')' : 'PAWL CATCH · PAUSED';
+      quietAlerts.appendChild(chip);
+      any = true;
+    }
+    if (t.human_bubble && t.human_bubble.active) {
+      const chip = document.createElement('span');
+      chip.className = 'alert-chip';
+      chip.textContent = 'YIELD FIELD · ' + Math.round(Number(t.human_bubble.x || 0)) + ', ' + Math.round(Number(t.human_bubble.y || 0));
+      quietAlerts.appendChild(chip);
+      any = true;
+    }
+    quietAlerts.classList.toggle('is-active', any);
+  };
+
   const renderTelemetry = () => {
     const t = state.telemetry;
+    renderQuietAlerts(t);
     if (!t) {
       statCursors.textContent = '--';
       statTools.textContent = '--';
       statEvents.textContent = '--';
       statGate.textContent = 'Idle';
       gateCell.classList.remove('board-cell--alert');
+      diagCheckpoints.textContent = '--';
+      diagPlaybooks.textContent = '--';
+      diagEscalations.textContent = '--';
+      diagYield.textContent = 'Inactive';
+      diagSync.textContent = '--';
       pauseBtn.disabled = true;
       pauseBtn.textContent = 'Pause';
       pauseBtn.dataset.state = 'open';
@@ -983,6 +1680,14 @@ r#"<!doctype html>
     statCursors.textContent = String(t.cursor_count !== undefined ? t.cursor_count : cursors.length);
     statTools.textContent = String(t.tool_calls || 0);
     statEvents.textContent = String(t.events_published || 0);
+    diagCheckpoints.textContent = String(t.checkpoints || 0);
+    diagPlaybooks.textContent = String(t.playbooks || 0);
+    diagEscalations.textContent = String(escCount);
+    diagYield.textContent = (t.human_bubble && t.human_bubble.active)
+      ? Math.round(Number(t.human_bubble.x || 0)) + ', ' + Math.round(Number(t.human_bubble.y || 0)) + ' (r' + Math.round(Number(t.human_bubble.radius || 72)) + ')'
+      : 'Inactive';
+    diagSync.textContent = state.lastSyncLabel;
+
     if (escCount > 0) {
       statGate.textContent = 'Blocked (' + escCount + ')';
       gateCell.classList.add('board-cell--alert');
@@ -1092,13 +1797,25 @@ r#"<!doctype html>
     const { ctx, w, h } = sizeCanvas(canvas);
     if (!ctx) return;
     const p = palette();
+    const fin = state.finish;
+    const ap = state.aperture;
+
     ctx.fillStyle = p.paper3;
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle drafting grid
-    ctx.strokeStyle = p.paper2;
+    // Subtle optic background ambient wash
+    if (fin === 'optic') {
+      const g = ctx.createRadialGradient(w * 0.5, h * 0.45, 24, w * 0.5, h * 0.5, Math.max(w, h) * 0.6);
+      g.addColorStop(0, p.dark ? 'rgba(46,116,255,0.10)' : 'rgba(27,92,255,0.06)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // Architectural drafting grid (fuller ticks in Aperture 3)
+    ctx.strokeStyle = p.grid;
     ctx.lineWidth = 1;
-    const step = 40;
+    const step = ap >= 3 ? 32 : 40;
     for (let x = step; x < w; x += step) {
       ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
     }
@@ -1106,7 +1823,6 @@ r#"<!doctype html>
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
     }
 
-    // Uniform contain projection so 640x360 PNG frames and live markers stay circular and aligned
     const scale = Math.min(w / 640, h / 360);
     const dw = 640 * scale;
     const dh = 360 * scale;
@@ -1115,61 +1831,179 @@ r#"<!doctype html>
 
     if (state.frameImg) {
       ctx.save();
-      ctx.strokeStyle = p.rule;
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = fin === 'optic' ? p.teal : p.rule;
+      ctx.lineWidth = fin === 'line' ? 1 : 1.5;
       ctx.strokeRect(ox, oy, dw, dh);
       ctx.drawImage(state.frameImg, ox, oy, dw, dh);
       ctx.restore();
     }
 
     const t = state.telemetry;
+
+    // Yield Field exclusion halo (always shown when active across all apertures)
     if (t && t.human_bubble && t.human_bubble.active) {
       const bx = ox + Number(t.human_bubble.x || 0) * scale;
       const by = oy + Number(t.human_bubble.y || 0) * scale;
       const br = Number(t.human_bubble.radius || 72) * scale;
+      ctx.save();
+      if (fin !== 'line') {
+        ctx.fillStyle = p.yieldWash;
+        ctx.beginPath();
+        ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (fin === 'optic') {
+        // Layered Yield Field caustic rings
+        ctx.strokeStyle = p.amber;
+        ctx.globalAlpha = 0.28;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(bx, by, br * 1.18, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(bx, by, br * 0.72, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
       ctx.strokeStyle = p.accent;
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = fin === 'optic' ? 2 : 1.5;
       ctx.setLineDash([5, 4]);
       ctx.beginPath();
       ctx.arc(bx, by, br, 0, Math.PI * 2);
       ctx.stroke();
       ctx.setLineDash([]);
+      ctx.fillStyle = p.amber;
+      ctx.font = '700 10px ' + p.font;
+      ctx.fillText('YIELD FIELD', bx - br * 0.45, Math.max(14, by - br - 6));
+      ctx.restore();
     }
 
     const cursors = t && Array.isArray(t.cursors) ? t.cursors : [];
+
+    // Aperture 3: Relay Bridge arcs between active cursors
+    if (ap >= 3 && cursors.length >= 2) {
+      ctx.save();
+      ctx.strokeStyle = fin === 'optic' ? p.teal : p.muted;
+      ctx.lineWidth = fin === 'optic' ? 1.5 : 1;
+      ctx.setLineDash([4, 4]);
+      for (let i = 0; i < cursors.length - 1; i++) {
+        const a = cursors[i];
+        const b = cursors[i + 1];
+        const ax = ox + Number(a.x || 0) * scale;
+        const ay = oy + Number(a.y || 0) * scale;
+        const bx = ox + Number(b.x || 0) * scale;
+        const by = oy + Number(b.y || 0) * scale;
+        const mx = (ax + bx) * 0.5;
+        const my = (ay + by) * 0.5 - 18;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.quadraticCurveTo(mx, my, bx, by);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
     ctx.font = '800 11px ' + p.font;
-    for (const c of cursors) {
+    for (let idx = 0; idx < cursors.length; idx++) {
+      const c = cursors[idx];
       const cx = Math.max(8, Math.min(w - 8, ox + Number(c.x || 0) * scale));
       const cy = Math.max(8, Math.min(h - 8, oy + Number(c.y || 0) * scale));
+      const isPaused = Boolean(c.paused);
+      const markerColor = isPaused ? p.crimson : p.accent;
+
+      // Aperture 1+: Parcel lease corner brackets
+      if (ap >= 1) {
+        const pr = 22;
+        const bLen = 6;
+        ctx.save();
+        ctx.strokeStyle = isPaused ? p.crimson : p.teal;
+        ctx.lineWidth = fin === 'line' ? 1 : 1.5;
+        ctx.beginPath();
+        ctx.moveTo(cx - pr, cy - pr + bLen); ctx.lineTo(cx - pr, cy - pr); ctx.lineTo(cx - pr + bLen, cy - pr);
+        ctx.moveTo(cx + pr - bLen, cy - pr); ctx.lineTo(cx + pr, cy - pr); ctx.lineTo(cx + pr, cy - pr + bLen);
+        ctx.moveTo(cx - pr, cy + pr - bLen); ctx.lineTo(cx - pr, cy + pr); ctx.lineTo(cx - pr + bLen, cy + pr);
+        ctx.moveTo(cx + pr - bLen, cy + pr); ctx.lineTo(cx + pr, cy + pr); ctx.lineTo(cx + pr, cy + pr - bLen);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Aperture 2+: Focus Lens reticle adapted to polarity & finish
+      if (ap >= 2 && idx === 0 && !isPaused) {
+        ctx.save();
+        if (fin === 'optic') {
+          ctx.strokeStyle = p.dark ? 'rgba(45,212,191,0.55)' : 'rgba(13,21,32,0.42)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 32, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = p.dark ? 'rgba(46,116,255,0.42)' : 'rgba(255,255,255,0.85)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 29, 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (fin === 'glass') {
+          ctx.strokeStyle = p.accent;
+          ctx.globalAlpha = 0.45;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 28, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+        }
+        ctx.restore();
+      }
+
       if (!state.frameImg) {
-        const fill = c.paused ? p.accent2 : p.accent;
-        ctx.fillStyle = fill;
+        ctx.save();
+        if (fin === 'optic' && !isPaused) {
+          ctx.shadowColor = p.dark ? p.accent : 'rgba(27,92,255,0.45)';
+          ctx.shadowBlur = 10;
+        }
+        ctx.fillStyle = markerColor;
         ctx.strokeStyle = p.ink;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = fin === 'line' ? 1 : 2;
         ctx.beginPath();
         ctx.rect(cx - 5, cy - 5, 10, 10);
         ctx.fill();
         ctx.stroke();
+        ctx.restore();
       }
 
-      const lbl = String(c.cursor_id || 'c');
-      const tw = ctx.measureText(lbl).width + 10;
-      ctx.fillStyle = c.paused ? p.accent2 : p.ink;
-      ctx.fillRect(cx + 9, cy - 9, tw, 18);
-      ctx.fillStyle = c.paused ? p.ink : p.paper;
-      ctx.fillText(lbl, cx + 14, cy + 4);
+      const idTxt = String(c.cursor_id || 'c');
+      const lbl = ap >= 1
+        ? idTxt + ' ' + Math.round(Number(c.x || 0)) + ',' + Math.round(Number(c.y || 0))
+        : idTxt;
+      const tw = ctx.measureText(lbl).width + 12;
+      const tx = cx + 10;
+      const ty = cy - 9;
+      ctx.save();
+      ctx.fillStyle = isPaused ? p.crimson : p.tagBg;
+      ctx.strokeStyle = isPaused ? p.crimson : (fin === 'optic' ? p.teal : p.ink);
+      ctx.lineWidth = 1;
+      ctx.fillRect(tx, ty, tw, 18);
+      ctx.strokeRect(tx, ty, tw, 18);
+      ctx.fillStyle = isPaused ? '#FFFFFF' : p.tagInk;
+      ctx.fillText(lbl, tx + 6, ty + 13);
+      ctx.restore();
+    }
+
+    if (ap >= 3 && cursors.length > 0) {
+      ctx.fillStyle = p.muted;
+      ctx.font = '600 10px ' + p.font;
+      ctx.fillText('SWARMSIGHT · L3 FULL · ' + fin.toUpperCase() + ' · ' + (p.dark ? 'OBSIDIAN' : 'DAYLIGHT'), 14, h - 12);
     }
 
     if (!state.frameImg && cursors.length === 0) {
-      ctx.strokeStyle = p.rule;
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = fin === 'optic' ? p.accent : p.rule;
+      ctx.lineWidth = fin === 'line' ? 1 : 2;
       ctx.strokeRect(24, 24, w - 48, h - 48);
       ctx.fillStyle = p.ink;
-      ctx.font = '800 13px ' + p.font;
-      ctx.fillText('Live viewport idle', 40, h / 2 - 6);
+      ctx.font = '800 13px ' + p.fontUi;
+      ctx.fillText('LIVE VIEWPORT IDLE', 42, h / 2 - 6);
       ctx.fillStyle = p.muted;
-      ctx.font = '400 12px ' + p.font;
-      ctx.fillText('Enter a Bearer token and select Connect to load /stream/c1 and cursor telemetry.', 40, h / 2 + 16);
+      ctx.font = '500 12px ' + p.font;
+      ctx.fillText('Enter a Bearer token and select Connect to load /stream/c1 and Ledger telemetry.', 42, h / 2 + 16);
     }
   };
 
@@ -1178,16 +2012,17 @@ r#"<!doctype html>
     const { ctx, w, h } = sizeCanvas(canvas);
     if (!ctx) return;
     const p = palette();
+    const fin = state.finish;
     ctx.fillStyle = p.paper3;
     ctx.fillRect(0, 0, w, h);
 
     const t = state.telemetry || {};
     const sectors = [
-      { label: 'Cursors', value: Number(t.cursor_count || 0), fill: p.ink, text: p.paper, fig: p.accent2 },
-      { label: 'Tool calls', value: Number(t.tool_calls || 0), fill: p.accent, text: p.accentInk, fig: p.accentInk },
-      { label: 'Events', value: Number(t.events_published || 0), fill: p.paper2, text: p.ink, fig: p.ink },
-      { label: 'Checkpoints', value: Number(t.checkpoints || 0) + Number(t.playbooks || 0), fill: p.paper, text: p.ink, fig: p.ink },
-      { label: 'Escalations', value: Number(t.escalation_count || 0), fill: p.accent2, text: p.ink, fig: p.ink },
+      { label: 'CURSORS', value: Number(t.cursor_count || 0), fill: fin === 'line' ? p.paper3 : (p.dark ? '#182233' : '#0D1520'), text: fin === 'line' ? p.ink : '#E8EEF7', fig: p.amber, stroke: p.ink },
+      { label: 'TOOL CALLS', value: Number(t.tool_calls || 0), fill: fin === 'line' ? p.paper3 : p.accent, text: fin === 'line' ? p.ink : '#FFFFFF', fig: fin === 'line' ? p.accent : '#FFFFFF', stroke: fin === 'optic' ? p.teal : p.ink },
+      { label: 'EVENTS', value: Number(t.events_published || 0), fill: fin === 'line' ? p.paper3 : p.paper2, text: p.ink, fig: p.ink, stroke: p.ink },
+      { label: 'CHECKPOINTS', value: Number(t.checkpoints || 0) + Number(t.playbooks || 0), fill: fin === 'line' ? p.paper3 : p.paper, text: p.ink, fig: p.teal, stroke: p.ink },
+      { label: 'ESCALATIONS', value: Number(t.escalation_count || 0), fill: fin === 'line' ? p.paper3 : (Number(t.escalation_count || 0) > 0 ? p.crimson : p.paper2), text: fin === 'line' ? p.ink : (Number(t.escalation_count || 0) > 0 ? '#FFFFFF' : p.ink), fig: fin === 'line' ? p.crimson : (Number(t.escalation_count || 0) > 0 ? '#FFFFFF' : p.amber), stroke: p.ink },
     ];
     const weights = sectors.map((s) => Math.max(1, s.value));
     const total = weights.reduce((a, b) => a + b, 0);
@@ -1213,12 +2048,19 @@ r#"<!doctype html>
     for (const r of rects) {
       ctx.fillStyle = r.s.fill;
       ctx.fillRect(r.x, r.y, r.w, r.h);
-      ctx.strokeStyle = p.ink;
-      ctx.lineWidth = 2;
+      if (fin === 'optic') {
+        const g = ctx.createLinearGradient(r.x, r.y, r.x, r.y + r.h);
+        g.addColorStop(0, p.dark ? 'rgba(232,238,247,0.08)' : 'rgba(255,255,255,0.22)');
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(r.x, r.y, r.w, r.h);
+      }
+      ctx.strokeStyle = p.dark ? p.rule : r.s.stroke;
+      ctx.lineWidth = fin === 'line' ? 1 : 2;
       ctx.strokeRect(r.x, r.y, r.w, r.h);
 
       ctx.fillStyle = r.s.text;
-      ctx.font = '500 12px ' + p.font;
+      ctx.font = '700 11px ' + p.fontUi;
       ctx.fillText(r.s.label, r.x + 14, r.y + 26);
 
       ctx.fillStyle = r.s.fig;
@@ -1233,15 +2075,24 @@ r#"<!doctype html>
     const { ctx, w, h } = sizeCanvas(canvas);
     if (!ctx) return;
     const p = palette();
+    const fin = state.finish;
     ctx.fillStyle = p.paper3;
     ctx.fillRect(0, 0, w, h);
 
+    if (fin === 'optic') {
+      const g = ctx.createRadialGradient(w * 0.5, h * 0.5, 20, w * 0.5, h * 0.5, Math.max(w, h) * 0.55);
+      g.addColorStop(0, p.dark ? 'rgba(45,212,191,0.12)' : 'rgba(27,92,255,0.08)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+    }
+
     const t = state.telemetry || {};
     const layers = [
-      { name: 'DOM & AX', detail: (t.cursor_count || 0) + ' cursors', fill: p.paper, text: p.ink, stroke: p.ink },
-      { name: 'WebMCP', detail: state.tools.length + ' tools', fill: p.accent, text: p.accentInk, stroke: p.ink },
-      { name: 'Swarm Bus', detail: (t.events_published || 0) + ' events', fill: p.paper2, text: p.ink, stroke: p.ink },
-      { name: 'Pawl Gate', detail: t.paused ? 'Paused' : 'Open', fill: t.paused ? p.accent2 : p.ink, text: t.paused ? p.ink : p.paper, stroke: p.ink },
+      { name: 'PAGE', detail: (t.cursor_count || 0) + ' cursors', fill: fin === 'line' ? p.paper3 : p.paper, text: p.ink, stroke: fin === 'optic' ? p.teal : p.ink },
+      { name: 'PAGE TOOLS', detail: state.tools.length + ' tools', fill: fin === 'line' ? p.paper3 : p.accent, text: fin === 'line' ? p.accent : '#FFFFFF', stroke: fin === 'optic' ? p.teal : p.ink },
+      { name: 'STREAM', detail: (t.events_published || 0) + ' events', fill: fin === 'line' ? p.paper3 : p.paper2, text: p.ink, stroke: fin === 'optic' ? p.accent : p.ink },
+      { name: 'PAWL CATCH', detail: t.paused ? 'Paused' : 'Open', fill: fin === 'line' ? p.paper3 : (t.paused ? p.crimson : (p.dark ? '#070B12' : '#0D1520')), text: fin === 'line' ? (t.paused ? p.crimson : p.emerald) : '#FFFFFF', stroke: t.paused ? p.crimson : p.emerald },
     ];
     const yaw = state.strata.yaw;
     const pitch = state.strata.pitch;
@@ -1251,8 +2102,23 @@ r#"<!doctype html>
       x: w * 0.5 + (x * cosY - y * sinY) * 1.0,
       y: h * 0.51 + (x * sinY + y * cosY) * (pitch * 0.72) - z,
     });
-    const hw = Math.min(130, w * 0.22);
-    const hd = Math.min(68, h * 0.16);
+    const hw = Math.min(134, w * 0.22);
+    const hd = Math.min(70, h * 0.16);
+
+    // Subtle vertical spine axis in Glass / Optic
+    if (fin !== 'line') {
+      const bot = proj(0, 0, -140);
+      const top = proj(0, 0, 140);
+      ctx.save();
+      ctx.strokeStyle = p.rule;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(bot.x, bot.y);
+      ctx.lineTo(top.x, top.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
 
     layers.forEach((layer, idx) => {
       const z = (idx - 1.5) * 82;
@@ -1262,6 +2128,14 @@ r#"<!doctype html>
         proj(hw, hd, z),
         proj(-hw, hd, z),
       ];
+      ctx.save();
+      if (fin === 'optic') {
+        ctx.shadowColor = p.dark ? 'rgba(46,116,255,0.28)' : 'rgba(13,21,32,0.16)';
+        ctx.shadowBlur = 14;
+      }
+      if (fin === 'glass') {
+        ctx.globalAlpha = 0.9;
+      }
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
       ctx.lineTo(pts[1].x, pts[1].y);
@@ -1270,16 +2144,18 @@ r#"<!doctype html>
       ctx.closePath();
       ctx.fillStyle = layer.fill;
       ctx.fill();
-      ctx.strokeStyle = layer.stroke;
-      ctx.lineWidth = 2;
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = p.dark && fin === 'line' ? p.rule : layer.stroke;
+      ctx.lineWidth = fin === 'line' ? 1 : 2;
       ctx.stroke();
+      ctx.restore();
 
       const mid = proj(0, 0, z);
       ctx.fillStyle = layer.text;
-      ctx.font = '800 13px ' + p.font;
+      ctx.font = '800 12px ' + p.fontUi;
       ctx.textAlign = 'center';
       ctx.fillText(layer.name, mid.x, mid.y - 2);
-      ctx.font = '500 11px ' + p.font;
+      ctx.font = '600 11px ' + p.font;
       ctx.fillText(state.telemetry ? layer.detail : '--', mid.x, mid.y + 15);
       ctx.textAlign = 'left';
     });
@@ -1290,12 +2166,12 @@ r#"<!doctype html>
   const renderActiveView = () => {
     if (state.view === 'viewport') {
       stageTitle.textContent = 'Viewport';
-      stageNote.textContent = 'Shift+click stage to place human bubble';
+      stageNote.textContent = 'Shift+click stage to place Yield Field';
       stageReadout.textContent = '640 x 360';
       drawViewport();
     } else if (state.view === 'map') {
       stageTitle.textContent = '2D Map';
-      stageNote.textContent = 'Proportional counts from live telemetry';
+      stageNote.textContent = 'Proportional counts from live Ledger';
       stageReadout.textContent = state.telemetry ? 'Live totals' : 'Waiting for data';
       drawTreemap();
     } else {
@@ -1405,14 +2281,14 @@ r#"<!doctype html>
         body: JSON.stringify({ x, y, radius: 72, active: true }),
       });
       if (r.ok) {
-        setStatus('Human bubble set at ' + x + ', ' + y + '.', 'ok');
+        setStatus('Yield Field set at ' + x + ', ' + y + '.', 'ok');
         await fetchTelemetry();
         await fetchFrame();
       } else {
-        setStatus('Bubble update refused: HTTP ' + r.status, 'error');
+        setStatus('Yield Field update refused: HTTP ' + r.status, 'error');
       }
     } catch (_) {
-      setStatus('Bubble request failed.', 'error');
+      setStatus('Yield Field request failed.', 'error');
     }
   });
 
@@ -1429,6 +2305,7 @@ r#"<!doctype html>
       }
       state.telemetry = await r.json();
       state.connected = true;
+      state.lastSyncLabel = new Date().toISOString().slice(11, 19);
       setConn('live', 'Live', 'Bearer header active');
       renderTelemetry();
       renderActiveView();
@@ -1462,22 +2339,22 @@ r#"<!doctype html>
       const r = await fetch('/control/webmcp', { method: 'GET', headers: authHeaders(false) });
       if (!r.ok) {
         state.tools = [];
-        state.webmcpNote = 'WebMCP unavailable (HTTP ' + r.status + '). Connect a live CDP tab first.';
+        state.webmcpNote = 'Page Tools unavailable (HTTP ' + r.status + '). Connect a live CDP tab first.';
         renderTools();
         return;
       }
       const data = await r.json();
       if (Array.isArray(data.tools)) {
         state.tools = data.tools;
-        state.webmcpNote = 'No WebMCP tools discovered on the active page.';
+        state.webmcpNote = 'No Page Tools discovered on the active page.';
       } else {
         state.tools = [];
-        state.webmcpNote = 'No WebMCP tools array in response.';
+        state.webmcpNote = 'No Page Tools array in response.';
       }
       renderTools();
     } catch (_) {
       state.tools = [];
-      state.webmcpNote = 'WebMCP scan failed.';
+      state.webmcpNote = 'Page Tools scan failed.';
       renderTools();
     }
   };
@@ -1502,7 +2379,6 @@ r#"<!doctype html>
       if (!r.ok) return;
       const list = await r.json();
       if (!Array.isArray(list)) return;
-      // /events/recent may return newest-first; sort ascending by seq before unshifting
       const ordered = list.slice().sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0));
       let added = false;
       for (const ev of ordered) {
@@ -1535,11 +2411,11 @@ r#"<!doctype html>
       let payload = null;
       try { payload = JSON.parse(txt); } catch (_) {}
       const ok = r.ok && !(payload && payload.ok === false);
-      setStatus('WebMCP ' + name + ' HTTP ' + r.status + ': ' + txt.slice(0, 140), ok ? 'ok' : 'error');
+      setStatus('Page Tool ' + name + ' HTTP ' + r.status + ': ' + txt.slice(0, 140), ok ? 'ok' : 'error');
       await fetchTelemetry();
       await fetchRecentEvents();
     } catch (_) {
-      setStatus('WebMCP request failed for ' + name + '.', 'error');
+      setStatus('Page Tool request failed for ' + name + '.', 'error');
     } finally {
       btn.disabled = false;
       btn.removeAttribute('aria-busy');
@@ -1562,7 +2438,6 @@ r#"<!doctype html>
     }
     await fetchFrame();
     await fetchWebMcp();
-    // Seed lastEventSeq and populate initial ledger from /events/recent before live polling
     state.events = [];
     state.lastEventSeq = 0;
     await fetchRecentEvents();
@@ -1633,10 +2508,10 @@ r#"<!doctype html>
         setStatus(isPaused ? 'Swarm resumed.' : 'Swarm paused.', 'ok');
         await fetchTelemetry();
       } else {
-        setStatus('Gate toggle failed: HTTP ' + r.status, 'error');
+        setStatus('Pawl Catch toggle failed: HTTP ' + r.status, 'error');
       }
     } catch (_) {
-      setStatus('Gate toggle request failed.', 'error');
+      setStatus('Pawl Catch toggle request failed.', 'error');
     } finally {
       pauseBtn.disabled = false;
     }
@@ -1654,7 +2529,7 @@ r#"<!doctype html>
   const runSmartAct = async () => {
     const cmd = smartEl.value.trim();
     if (!cmd) {
-      setStatus('Enter a command before running.', 'error');
+      setStatus('Enter a Direct intent before running.', 'error');
       return;
     }
     smartBtn.disabled = true;
@@ -1676,7 +2551,7 @@ r#"<!doctype html>
       await fetchTelemetry();
       await fetchRecentEvents();
     } catch (_) {
-      setStatus('Command request failed.', 'error');
+      setStatus('Direct request failed.', 'error');
     } finally {
       smartBtn.disabled = false;
       smartBtn.removeAttribute('aria-busy');
@@ -1692,6 +2567,9 @@ r#"<!doctype html>
     motionToggle.textContent = 'Resume motion';
   }
   const initView = new URLSearchParams(window.location.search).get('view') || 'viewport';
+  applyPolarity(state.polarityOpt, false);
+  applyFinish(state.finish, false);
+  applyAperture(state.aperture, false);
   renderTelemetry();
   renderTools();
   renderEvents();

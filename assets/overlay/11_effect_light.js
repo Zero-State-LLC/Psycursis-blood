@@ -1,4 +1,4 @@
-  /* Psycursis Visual Engine — Stage 2 Effect: Swarm Light & 2D SDF Soft Shadows (11) */
+  /* Psycursis Visual Engine — Stage 2 Effect: Lantern Directional Light & SDF Soft Shadows (11) */
   (() => {
     const MAX_LIGHTS = 8;
     const MAX_RECTS = 32;
@@ -149,12 +149,12 @@
         vec3 rgb = min(lit, vec3(a));
         outColor = vec4(rgb, a);
       } else {
-        // Light ("ink") mode: subtle ink wash + crisp directional contact shadows (never additive washout)
+        // Daylight light mode: crisp #0D1520 directional contact shadows + subtle cobalt-slate wash
         float sh = clamp(shadowAcc * (0.20 + 0.16 * contactBoost), 0.0, 0.28);
-        float w = clamp(washWeight * 0.11, 0.0, 0.14);
-        vec3 inkTint = washWeight > 0.0001 ? (washSum / washWeight) * 0.58 : vec3(0.0);
-        vec3 shadowInk = vec3(0.05, 0.08, 0.15);
-        float a = clamp(w * (1.0 - sh) + sh, 0.0, 0.34);
+        float w = clamp(washWeight * 0.10, 0.0, 0.13);
+        vec3 inkTint = washWeight > 0.0001 ? mix(vec3(0.051, 0.082, 0.125), (washSum / washWeight) * 0.55, 0.45) : vec3(0.051, 0.082, 0.125);
+        vec3 shadowInk = vec3(0.051, 0.082, 0.125);
+        float a = clamp(w * (1.0 - sh) + sh, 0.0, 0.32);
         if (a < 0.004) discard;
         vec3 rgb = inkTint * (w * (1.0 - sh)) + shadowInk * sh;
         outColor = vec4(rgb, a);

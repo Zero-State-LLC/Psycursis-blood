@@ -382,6 +382,13 @@ test "overlay js compactor and watch ui zero unsafe sinks" {
 
     let html = render_watch_html()
     assert html.contains("Hallmark · v2.0.0 · wayfind: platform")
+    assert html.contains("Psycursis Swarmsight")
+    assert html.contains("id=\"aperture-cells\"")
+    assert html.contains("id=\"finish-cells\"")
+    assert html.contains("id=\"polarity-cells\"")
+    assert html.contains("Page Tools")
+    assert html.contains("Yield Field")
+    assert html.contains("Pawl Catch")
     assert html.contains("Viewport")
     assert html.contains("2D Map")
     assert html.contains("3D Strata")
@@ -398,7 +405,68 @@ test "overlay js compactor and watch ui zero unsafe sinks" {
     assert html.contains("/control/act")
     assert html.contains("/events/recent")
     assert html.contains("tool_name: name")
+    assert !html.contains("Mission Control")
+    assert !html.contains("Blood")
     assert !html.contains("?token=")
     assert !html.contains("fonts.googleapis.com")
     assert verify_no_unsafe_dom_sinks(html).is_empty()
+}
+
+test "parcel seal mitosis linear lifecycle and release payload" {
+    let seal = ParcelSeal {
+        cursor_id: "AI-01",
+        bounds: psy_types.RegionBounds.new(100.0, 50.0, 200.0, 120.0),
+        epoch: 4,
+    }
+    let (left, right) = split_mitosis(move seal, "AI-01a", "AI-01b")
+    assert left.parent_id == "AI-01" && left.child_id == "AI-01a" && left.epoch == 4
+    assert right.parent_id == "AI-01" && right.child_id == "AI-01b" && right.epoch == 4
+    assert left.bounds.x == 100.0 && left.bounds.width == 100.0
+    assert right.bounds.x == 200.0 && right.bounds.width == 100.0
+
+    let merged = merge_mitosis(move left, move right)
+    assert merged.cursor_id == "AI-01" && merged.epoch == 5
+    assert merged.bounds.x == 100.0 && merged.bounds.width == 200.0
+    assert merged.bounds.y == 50.0 && merged.bounds.height == 120.0
+
+    let ev = release_parcel(move merged)
+    assert ev.contains("\"event\":\"parcel.release\"")
+    assert ev.contains("\"cursor_id\":\"AI-01\"")
+    assert ev.contains("\"epoch\":5")
+}
+
+test "exhaustive trueing failure directives and view layer normalization" {
+    assert directive_tag(directive_for_failure(.Occluded { selector: ".toast" })) == "focus_lens_peel"
+    assert directive_tag(directive_for_failure(.Drifted { dx: 0.0, dy: 42.0 })) == "trueing_arc"
+    assert directive_tag(directive_for_failure(.PolicyDenied { rule: "destructive" })) == "sightline_denied"
+    assert directive_tag(directive_for_failure(.RatchetTripped { tooth: 12u8, cursor_id: "AI-17" })) == "engage_pawl_catch"
+    assert directive_tag(directive_for_failure(.LeaseExpired { epoch: 9u64 })) == "yield_and_dim"
+
+    let cfg = normalize_view_layer(9u8, "OPTIC", "DARK")
+    assert cfg.aperture == 3u8 && cfg.finish == "optic" && cfg.polarity == "dark"
+    let fallback = normalize_view_layer(1u8, "neon", "sepia")
+    assert fallback.aperture == 1u8 && fallback.finish == "glass" && fallback.polarity == "auto"
+}
+
+test "seeded sightlines scoring is deterministic" (seed: u64) {
+    let cands: Vec<SightlineCandidate> = [
+        SightlineCandidate { id: "a", label: "Confirm", base_score: 0.6, denied: false, rule: "" },
+        SightlineCandidate { id: "b", label: "Delete", base_score: 0.99, denied: true, rule: "destructive" },
+        SightlineCandidate { id: "c", label: "Approve", base_score: 0.9, denied: false, rule: "" },
+    ]
+    let r1 = score_sightlines_seeded(cands, seed)
+    let r2 = score_sightlines_seeded(cands, seed)
+    assert r1.len() == 3 && r2.len() == 3
+    let winners: u64 = 0
+    for i in 0..3 {
+        assert r1[i].status == r2[i].status
+        assert r1[i].seed_nonce == r2[i].seed_nonce
+        assert r1[i].probability == r2[i].probability
+        if r1[i].status == "selected" {
+            winners += 1
+        }
+    }
+    assert winners == 1
+    assert r1[1].status == "denied" && r1[1].probability == 0.0
+    assert r1[2].status == "selected"
 }

@@ -1,0 +1,83 @@
+# pawl-blood configuration for Psycursis-blood
+# Schema matches Zero-State-LLC/pawl-blood src/config.blood (v0.4.0 / Pawl 0.6.1).
+# Note: pawl-blood supports only the pytest [[suite]] adapter; Blood typecheck
+# and release tests run in [preflight].commands instead.
+
+[pawl]
+baseline = "pawl.baseline.json"
+debt_log = "PAWL_DEBT.md"
+lock_in_ci = true
+
+[preflight]
+commands = [
+    ["blood", "check"],
+    ["blood", "test", "--release"],
+]
+
+[[metric]]
+name = "overlay_unsafe_dom_sinks"
+command = [
+    "python3",
+    "-c",
+    'import glob, json, os, re, sys; pats = [r"\.innerHTML", r"\.outerHTML", r"insertAdjacentHTML", r"document\.write", r"\beval\(", r"new Function"]; rx = re.compile("|".join(pats)); files = sorted(p for p in glob.glob("assets/overlay/*.js") + glob.glob("assets/decks/*") if os.path.isfile(p)); sys.exit(1) if not files else None; n = sum(len(rx.findall(open(f, encoding="utf-8", errors="ignore").read())) for f in files); print(json.dumps({"value": n}))',
+]
+direction = "down"
+extract = "json:value"
+timeout = 60
+tolerance = 0
+
+[[metric]]
+name = "swarmsight_forbidden_ui_labels"
+command = [
+    "python3",
+    "-c",
+    'import json, re, sys; txt = open("pkg/psy_domain/overlay_watch.blood", encoding="utf-8").read(); m = re.search(r"pub fn render_watch_html\(\) -> str \{\s*r#\"(.*?)\"#\s*\}", txt, re.S); sys.exit(1) if not m else None; body = m.group(1); n = len(re.findall(r"Mission Control|\bBlood\b", body)); print(json.dumps({"value": n}))',
+]
+direction = "down"
+extract = "json:value"
+timeout = 60
+tolerance = 0
+
+[[metric]]
+name = "pure_caps_packages"
+command = [
+    "python3",
+    "-c",
+    'import json, re; n = sum(1 for p in ("psy_types", "psy_vision", "psy_domain") if re.search(r"caps:\s*\[\s*\]", open(f"pkg/{p}/package.blood", encoding="utf-8").read())); print(json.dumps({"value": n}))',
+]
+direction = "up"
+extract = "json:value"
+timeout = 60
+tolerance = 0
+
+[[metric]]
+name = "mcp_tool_count"
+command = [
+    "python3",
+    "-c",
+    'import json, re; txt = open("pkg/psy_mcp/catalog.blood", encoding="utf-8").read(); n = len(re.findall(r"out\.push\(ToolSpec\s*\{", txt)); print(json.dumps({"value": n}))',
+]
+direction = "up"
+extract = "json:value"
+timeout = 60
+tolerance = 0
+
+[[metric]]
+name = "overlay_bundle_bytes"
+command = [
+    "python3",
+    "-c",
+    'import glob, json, os, sys; files = sorted(p for p in glob.glob("assets/overlay/*.js") if os.path.isfile(p)); sys.exit(1) if not files else None; print(json.dumps({"value": sum(os.path.getsize(f) for f in files)}))',
+]
+direction = "down"
+extract = "json:value"
+timeout = 60
+tolerance = 16384
+
+[guard]
+extra_protected = [
+    "scripts/gates/*.sh",
+    "pkg/psy_domain/parcel_sightlines.blood",
+    "pkg/psy_mcp/catalog.blood",
+    "pawl.toml",
+]

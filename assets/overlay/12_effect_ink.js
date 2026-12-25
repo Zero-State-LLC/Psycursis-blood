@@ -1,4 +1,4 @@
-  /* Psycursis Visual Engine — Stage 2 Effect: Living Ink (Ping-Pong Fluid Dye Field) */
+  /* Psycursis Visual Engine — Stage 2 Effect: Wake Hydrodynamic Field (12) */
   (() => {
     const MAX_SPLATS = 16;
     const MAX_TRACKED = 64;
@@ -320,23 +320,24 @@
       float env = smoothstep(0.004, 0.25, density) * smoothstep(0.001, 0.08, u_energy);
 
       if (u_light < 0.5) {
-        // Dark mode: luminous nebula fluid trails with velocity-lit filaments
-        vec3 sat = mix(vec3(lum), col, 1.38);
+        // Obsidian dark mode: luminous optical Wake curls with cobalt/teal velocity filaments
+        vec3 sat = mix(vec3(lum), col, 1.32);
+        vec3 cobaltGlow = vec3(0.180, 0.455, 1.000);
         float glow = smoothstep(0.18, 0.92, density);
         float shimmer = 0.94 + 0.06 * sin(u_time * 3.0 + v_uv.x * 24.0 - v_uv.y * 18.0);
-        vec3 nebula = sat * (0.95 + speed * 0.42 + edge * 0.32) + vec3(0.88, 0.96, 1.0) * (glow * speed * 0.30);
+        vec3 nebula = mix(sat, cobaltGlow, 0.18 * speed) * (0.92 + speed * 0.40 + edge * 0.30) + vec3(0.910, 0.933, 0.969) * (glow * speed * 0.28);
         nebula = clamp(nebula * shimmer, vec3(0.0), vec3(1.0));
-        float a = clamp((density * 0.72 + edge * 0.16 + speed * density * 0.14) * env, 0.0, 0.78);
+        float a = clamp((density * 0.70 + edge * 0.16 + speed * density * 0.14) * env, 0.0, 0.76);
         outColor = vec4(nebula * a, a);
       } else {
-        // Light ("ink") mode: rich translucent watercolor pigment with wet-edge pooling
-        float grain = (hash21(floor(v_uv * vec2(320.0, 180.0))) - 0.5) * 0.08;
-        vec3 sat = mix(vec3(lum), col, 1.32);
-        // Deepen pigment hue where ink pools at edges and thick centers
-        float deepen = clamp(0.42 + density * 0.34 + edge * 0.36, 0.0, 0.92);
-        vec3 pigment = mix(sat * 0.92, sat * sat * 0.58, deepen);
-        pigment = clamp(pigment + grain * density, vec3(0.02), vec3(0.82));
-        float a = clamp((density * 0.56 + edge * 0.22) * env, 0.0, 0.62);
+        // Daylight light mode: deep #0D1520 Wake ink + #1B5CFF cobalt core (DESIGN_SYSTEM §4)
+        float grain = (hash21(floor(v_uv * vec2(320.0, 180.0))) - 0.5) * 0.05;
+        vec3 deepInk = vec3(0.051, 0.082, 0.125);
+        vec3 cobaltCore = vec3(0.106, 0.361, 1.000);
+        float coreMask = smoothstep(0.22, 0.85, speed * 0.65 + edge * 0.55);
+        vec3 pigment = mix(deepInk, cobaltCore, clamp(coreMask * 0.68, 0.0, 0.72));
+        pigment = clamp(mix(pigment, col * 0.55, 0.20) + grain * density, vec3(0.02), vec3(0.75));
+        float a = clamp((density * 0.55 + edge * 0.20) * env, 0.0, 0.62);
         outColor = vec4(pigment * a, a);
       }
     }`;

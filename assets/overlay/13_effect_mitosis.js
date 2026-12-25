@@ -1,4 +1,4 @@
-  /* Psycursis Visual Engine — Stage 2 Effect: True Mitosis (2D Metaball SDF Liquid Bridge) */
+  /* Psycursis Visual Engine — Stage 2 Effect: Mitosis Liquid Bridge (13) */
   (() => {
     const MAX_BALLS = 25; // slot 0 = AI-01 prime, slots 1..24 = spawning/returning/nearby satellites
     const SPAWN_WINDOW_MS = 450;
@@ -142,15 +142,15 @@
         if (a < 0.004) discard;
         outColor = vec4(col * a, a);
       } else {
-        // Light mode: translucent tinted watercolor liquid-ink bridge (keeps card text readable)
-        float shadow = exp(-max(d, 0.0) * 0.22) * 0.14;
-        vec3 inkBase = mix(baseCol * 1.12, vec3(0.18, 0.24, 0.36), 0.14);
-        float edgeRim = smoothstep(-5.5, 0.5, d) * inside;
-        vec3 metal = mix(inkBase * (0.85 + 0.22 * diff), baseCol * 0.72, edgeRim * 0.55);
-        metal += vec3(0.98, 0.99, 1.0) * (spec * 0.58);
-        metal += baseCol * (fresnel * 0.22);
-        vec3 col = mix(baseCol * 0.65, metal, inside);
-        float a = clamp(inside * 0.54 + shadow * (1.0 - inside), 0.0, 0.60);
+        // Daylight light mode: crisp graphite-rimmed (#0D1520) translucent Parcel/Mitosis bridge
+        float shadow = exp(-max(d, 0.0) * 0.22) * 0.12;
+        vec3 inkBase = mix(baseCol, vec3(0.051, 0.082, 0.125), 0.24);
+        float edgeRim = smoothstep(-4.5, 0.4, d) * inside;
+        vec3 metal = mix(inkBase * (0.86 + 0.18 * diff), vec3(0.051, 0.082, 0.125), edgeRim * 0.42);
+        metal += vec3(1.0) * (spec * 0.48);
+        metal += baseCol * (fresnel * 0.18);
+        vec3 col = mix(vec3(0.051, 0.082, 0.125), metal, inside);
+        float a = clamp(inside * 0.52 + shadow * (1.0 - inside), 0.0, 0.58);
         if (a < 0.004) discard;
         outColor = vec4(col * a, a);
       }

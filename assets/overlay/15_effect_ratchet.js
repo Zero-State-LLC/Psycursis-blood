@@ -1,4 +1,4 @@
-  /* Psycursis Visual Engine — Stage 3 Effect: Pawl Ratchet Containment Cage & Notch */
+  /* Psycursis Visual Engine — Stage 3 Effect: Pawl Catch Containment Cage & Ratchet 12 */
   (() => {
     const MAX_WAVES = 8;
     const WAVE_DUR_MS = 950;
@@ -162,11 +162,13 @@
     }
 
     function packColor(isEmerald, isLight, out, off) {
+      // Invariant safety semantics across both daylight and obsidian polarities:
+      // Ratchet 12 emerald (#059669 / #10B981) and Pawl Catch crimson (#DC2626 / #EF4444)
       if (isEmerald) {
-        if (isLight) { out[off] = 0.016; out[off + 1] = 0.471; out[off + 2] = 0.341; }
+        if (isLight) { out[off] = 0.020; out[off + 1] = 0.588; out[off + 2] = 0.412; }
         else { out[off] = 0.063; out[off + 1] = 0.725; out[off + 2] = 0.506; }
       } else {
-        if (isLight) { out[off] = 0.725; out[off + 1] = 0.110; out[off + 2] = 0.110; }
+        if (isLight) { out[off] = 0.863; out[off + 1] = 0.149; out[off + 2] = 0.149; }
         else { out[off] = 0.937; out[off + 1] = 0.267; out[off + 2] = 0.267; }
       }
     }
@@ -368,8 +370,8 @@
       if (locked) {
         ctx.translate(lockX, lockY);
         ctx.rotate(__psyGovernor.isReducedMotion() ? 0 : (now - lockBorn) * 0.00028);
-        ctx.strokeStyle = isLight ? '#b91c1c' : '#ef4444';
-        ctx.fillStyle = isLight ? 'rgba(185,28,28,0.08)' : 'rgba(239,68,68,0.12)';
+        ctx.strokeStyle = isLight ? '#dc2626' : '#ef4444';
+        ctx.fillStyle = isLight ? 'rgba(220,38,38,0.08)' : 'rgba(239,68,68,0.12)';
         ctx.lineWidth = 2.4;
         ctx.beginPath();
         for (let i = 0; i < 8; i++) {
@@ -388,7 +390,7 @@
         if (!wActive[i]) continue;
         const rawT = Math.max(0, Math.min(1, (now - wBorn[i]) / wDur[i]));
         const p = minJerk(rawT);
-        ctx.strokeStyle = wTight[i] ? (isLight ? '#047857' : '#10b981') : (isLight ? '#b91c1c' : '#ef4444');
+        ctx.strokeStyle = wTight[i] ? (isLight ? '#059669' : '#10b981') : (isLight ? '#dc2626' : '#ef4444');
         ctx.globalAlpha = (1 - rawT) * 0.9;
         ctx.lineWidth = 2.6;
         ctx.beginPath();

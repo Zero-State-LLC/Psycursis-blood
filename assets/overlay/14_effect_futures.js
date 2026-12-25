@@ -1,4 +1,4 @@
-  /* Psycursis Visual Engine — Stage 2 Effect: Visible Futures (Probability Arcs & Lock Reticles) */
+  /* Psycursis Visual Engine — Stage 2 Effect: Sightlines (Probability Arcs & Parcel Reticles) (14) */
   (() => {
     const MAX_GROUPS = 16;
     const MAX_CANDS = 8;
@@ -148,9 +148,10 @@
         ? 1.0
         : (0.28 + 0.72 * smoothstep(0.32, 0.62, fract(bestS * 9.0 - u_time * 1.6)));
 
-      vec3 col = mix(v_col.rgb, vec3(1.0), (1.0 - u_light) * (0.22 * lineCore + 0.55 * pulse));
+      vec3 col = mix(v_col.rgb, vec3(0.910, 0.933, 0.969), (1.0 - u_light) * (0.20 * lineCore + 0.52 * pulse));
       if (u_light > 0.5) {
-        col = mix(v_col.rgb * 0.78, v_col.rgb * 0.42, chosen * 0.35 + pulse * 0.25);
+        // Daylight Sightlines: crisp #0D1520 / #1B5CFF architectural ink splines
+        col = mix(vec3(0.051, 0.082, 0.125), vec3(0.106, 0.361, 1.000), chosen * 0.65 + pulse * 0.35);
       }
 
       float a = (lineCore * 0.88 + glow + pulse * lineCore * 0.45) * dash * tipMask * v_col.a;
@@ -212,7 +213,7 @@
       float chosen = v_meta.y;
       float age = v_meta.z;
 
-      float cornerR = min(8.0, min(v_halfSize.x, v_halfSize.y) * 0.45);
+      float cornerR = min(2.0, min(v_halfSize.x, v_halfSize.y) * 0.25);
       float d = sdRoundBox(v_local, v_halfSize, cornerR);
 
       // Fill interior tint weighted by probability
@@ -246,9 +247,9 @@
         lockRing = smoothstep(2.0, 0.2, abs(length(v_local) - targetR)) * lrEnv * 0.85;
       }
 
-      vec3 col = mix(v_col.rgb, vec3(1.0), (1.0 - u_light) * (border * 0.28 + lockRing * 0.65) * chosen);
+      vec3 col = mix(v_col.rgb, vec3(0.910, 0.933, 0.969), (1.0 - u_light) * (border * 0.26 + lockRing * 0.62) * chosen);
       if (u_light > 0.5) {
-        col = mix(v_col.rgb * 0.82, v_col.rgb * 0.42, chosen * 0.4 + border * 0.25);
+        col = mix(vec3(0.051, 0.082, 0.125), vec3(0.106, 0.361, 1.000), chosen * 0.55 + border * 0.25);
       }
 
       float a = clamp((fillAlpha + border * dash * 0.92 + halo + lockRing) * v_col.a, 0.0, 0.95);

@@ -40,55 +40,68 @@
       width: 300px;
       max-width: calc(100vw - 24px);
       box-sizing: border-box;
-      background: rgba(11, 16, 24, 0.90);
+      background: rgba(11, 16, 24, 0.92);
       backdrop-filter: blur(10px);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      border-radius: 10px;
-      color: #e2e8f0;
-      font: 11px/1.35 system-ui, -apple-system, sans-serif;
+      border: 1px solid rgba(232, 238, 247, 0.22);
+      border-radius: 2px;
+      color: #e8eef7;
+      font: 11px/1.35 system-ui, Inter, -apple-system, sans-serif;
       padding: 8px 10px;
-      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
       pointer-events: auto;
       z-index: 2147483647;
     }
     #__psycursis_hud.psy-light {
-      background: rgba(255, 255, 255, 0.94);
-      border-color: rgba(15, 23, 42, 0.22);
-      color: #0f172a;
-      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+      background: #ffffff;
+      border: 1px solid #0d1520;
+      color: #0d1520;
+      box-shadow: 0 4px 14px rgba(13, 21, 32, 0.12);
+    }
+    #__psycursis_hud.psy-line,
+    #__psy_pawl_card.psy-line {
+      backdrop-filter: none;
+      box-shadow: none;
     }
     .psy-hud-head {
       display: flex;
       justify-content: space-between;
       align-items: center;
       font-weight: 700;
-      font-size: 11px;
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
       margin-bottom: 6px;
       cursor: pointer;
     }
     .psy-bar {
-      height: 6px;
-      border-radius: 999px;
-      background: rgba(148, 163, 184, 0.28);
+      height: 5px;
+      border-radius: 0px;
+      background: rgba(143, 160, 184, 0.25);
       overflow: hidden;
       display: flex;
       margin: 4px 0 6px;
     }
-    .psy-bar-s1 { background: linear-gradient(90deg, #0ea5e9, #10b981); transition: width 0.2s; }
+    .psy-bar-s1 { background: linear-gradient(90deg, #2e74ff, #10b981); transition: width 0.2s; }
     .psy-bar-s2 { background: #f59e0b; transition: width 0.2s; }
+    .psy-light .psy-bar-s1 { background: linear-gradient(90deg, #1b5cff, #059669); }
+    .psy-light .psy-bar-s2 { background: #d97706; }
     .psy-ticker {
       font: 10px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
-      color: #93c5fd;
+      font-variant-numeric: tabular-nums;
+      color: #8fa0b8;
       max-height: 66px;
       overflow: hidden;
-      border-top: 1px solid rgba(148, 163, 184, 0.25);
+      border-top: 1px solid rgba(232, 238, 247, 0.16);
       padding-top: 4px;
       margin-top: 4px;
     }
-    .psy-light .psy-ticker { color: #0369a1; }
+    .psy-light .psy-ticker {
+      color: #4a5568;
+      border-top-color: rgba(13, 21, 32, 0.16);
+    }
     .psy-cand-box {
       position: fixed;
-      border-radius: 5px;
+      border-radius: 2px;
       pointer-events: none;
       box-sizing: border-box;
       transition: opacity 0.35s ease-out;
@@ -97,28 +110,43 @@
       position: fixed;
       border-radius: 50%;
       pointer-events: none;
-      border: 2px dashed rgba(34, 211, 238, 0.85);
-      background: radial-gradient(circle, rgba(34, 211, 238, 0.14), rgba(16, 185, 129, 0.03));
-      box-shadow: 0 0 22px rgba(34, 211, 238, 0.30);
+      border: 2px dashed rgba(46, 116, 255, 0.85);
+      background: radial-gradient(circle, rgba(245, 158, 11, 0.16), rgba(45, 212, 191, 0.04));
+      box-shadow: 0 0 18px rgba(46, 116, 255, 0.26);
       display: grid;
       place-items: start center;
     }
+    .psy-human-bubble.psy-light {
+      border: 2px dashed #1b5cff;
+      background: radial-gradient(circle, rgba(217, 119, 6, 0.16), rgba(217, 119, 6, 0.05));
+      box-shadow: none;
+    }
+    .psy-human-bubble.psy-line {
+      box-shadow: none;
+      background: rgba(217, 119, 6, 0.08);
+    }
     .psy-human-tag {
       margin-top: -10px;
-      background: #083344;
-      border: 1px solid #22d3ee;
-      color: #67e8f9;
-      font: 800 9px/1 ui-monospace, monospace;
+      background: rgba(11, 16, 24, 0.90);
+      border: 1px solid #2e74ff;
+      color: #e8eef7;
+      font: 800 9px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.08em;
       padding: 2px 6px;
-      border-radius: 999px;
+      border-radius: 2px;
       white-space: nowrap;
+    }
+    .psy-human-bubble.psy-light .psy-human-tag {
+      background: #ffffff;
+      border: 1px solid #0d1520;
+      color: #0d1520;
     }
     .psy-packet {
       position: fixed;
       transform: translate(-50%, -50%);
-      font: 800 9px/1 ui-monospace, monospace;
+      font: 800 9px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
       padding: 3px 6px;
-      border-radius: 999px;
+      border-radius: 2px;
       pointer-events: none;
       transition: left 0.48s cubic-bezier(0.22, 1, 0.36, 1), top 0.48s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.48s;
     }
@@ -129,30 +157,30 @@
       width: 316px;
       max-width: calc(100vw - 24px);
       box-sizing: border-box;
-      background: rgba(15, 10, 14, 0.94);
+      background: rgba(11, 16, 24, 0.94);
       backdrop-filter: blur(10px);
-      border: 1.5px solid rgba(239, 68, 68, 0.72);
-      border-radius: 10px;
+      border: 1.5px solid #ef4444;
+      border-radius: 2px;
       color: #fee2e2;
-      font: 11px/1.38 system-ui, -apple-system, sans-serif;
+      font: 11px/1.38 system-ui, Inter, -apple-system, sans-serif;
       padding: 9px 11px;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.50);
       pointer-events: auto;
       z-index: 2147483647;
     }
     #__psy_pawl_card.psy-pass {
-      background: rgba(4, 24, 18, 0.94);
-      border-color: rgba(16, 185, 129, 0.75);
+      background: rgba(11, 16, 24, 0.94);
+      border-color: #10b981;
       color: #d1fae5;
     }
     #__psy_pawl_card.psy-light {
-      background: rgba(255, 255, 255, 0.96);
-      border-color: #b91c1c;
+      background: #ffffff;
+      border: 1.5px solid #dc2626;
       color: #7f1d1d;
-      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+      box-shadow: 0 4px 14px rgba(13, 21, 32, 0.14);
     }
     #__psy_pawl_card.psy-light.psy-pass {
-      border-color: #047857;
+      border-color: #059669;
       color: #064e3b;
     }
     .psy-pawl-head {
@@ -160,8 +188,9 @@
       justify-content: space-between;
       align-items: center;
       font-weight: 800;
-      font-size: 11px;
-      letter-spacing: 0.03em;
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
       margin-bottom: 5px;
     }
     .psy-pawl-close {
@@ -176,16 +205,25 @@
     }
     .psy-pawl-rule {
       font: 700 10px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-variant-numeric: tabular-nums;
       padding: 3px 6px;
-      border-radius: 5px;
-      background: rgba(239, 68, 68, 0.16);
-      border: 1px solid rgba(239, 68, 68, 0.32);
+      border-radius: 2px;
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.42);
       margin-top: 4px;
       word-break: break-word;
     }
+    .psy-light .psy-pawl-rule {
+      background: rgba(220, 38, 38, 0.08);
+      border-color: rgba(220, 38, 38, 0.35);
+    }
     .psy-pass .psy-pawl-rule {
-      background: rgba(16, 185, 129, 0.16);
-      border-color: rgba(16, 185, 129, 0.35);
+      background: rgba(16, 185, 129, 0.14);
+      border-color: rgba(16, 185, 129, 0.42);
+    }
+    .psy-light.psy-pass .psy-pawl-rule {
+      background: rgba(5, 150, 105, 0.08);
+      border-color: rgba(5, 150, 105, 0.35);
     }
     .psy-pawl-next {
       margin-top: 5px;
@@ -268,10 +306,10 @@
     manual: false,
     x: Math.round(canvasW * 0.5),
     y: Math.round(canvasH * 0.5),
-    label: 'NEXUS',
+    label: 'RELAY BRIDGE',
     links: 0,
     packets: 0,
-    color: '#a78bfa',
+    color: '#2e74ff',
     born: 0,
     scale: 0,
   };
@@ -478,8 +516,12 @@
     float d = abs(v_edge);
     float body = smoothstep(1.0, 0.25, d);
     float core = smoothstep(0.45, 0.0, d);
-    vec3 col = mix(v_col.rgb, vec3(1.0), core * (1.0 - u_light) * 0.65);
-    float a = v_col.a * body * mix(1.0, 0.88, u_light);
+    // Daylight: deep #0D1520 Wake ink + crisp #1B5CFF cobalt core
+    vec3 inkCol = mix(vec3(0.051, 0.082, 0.125), vec3(0.106, 0.361, 1.0), core * 0.78);
+    // Obsidian: luminous optical Wake with cobalt/cyan energy core
+    vec3 optCol = mix(v_col.rgb, vec3(0.910, 0.933, 0.969), core * 0.55);
+    vec3 col = mix(optCol, inkCol, u_light);
+    float a = v_col.a * body * mix(1.0, 0.72, u_light);
     outColor = vec4(col * a, a);
   }`;
 
@@ -571,8 +613,9 @@
     float d = min(d1, d2);
     float fill = smoothstep(0.6, -0.6, d);
     float border = smoothstep(1.9, 0.5, d) - fill;
-    float halo = exp(-max(d, 0.0) * 0.42) * mix(0.32, 0.14, u_light);
-    vec3 rimCol = mix(vec3(1.0), vec3(0.06, 0.09, 0.16), u_light * 0.0);
+    float halo = exp(-max(d, 0.0) * 0.42) * mix(0.28, 0.08, u_light);
+    // Light mode uses crisp #0D1520 graphite border; dark mode uses #E8EEF7 light rim
+    vec3 rimCol = mix(vec3(0.910, 0.933, 0.969), vec3(0.051, 0.082, 0.125), u_light);
     vec3 col = v_col.rgb * fill + rimCol * border + v_col.rgb * halo;
     float a = clamp(fill + border + halo, 0.0, 1.0) * v_col.a;
     if (a < 0.005) discard;
@@ -611,13 +654,15 @@
 
   function ensureLabelSlot(text, bgColor) {
     const clean = String(text || '').slice(0, 28);
-    const key = bgColor + '|' + clean + '|' + __psyGovernor.getTheme();
+    const curTheme = __psyGovernor.getTheme();
+    const curFinish = __psyGovernor.getFinish();
+    const key = bgColor + '|' + clean + '|' + curTheme + '|' + curFinish;
     const hit = labelSlots.get(key);
     if (hit) return hit;
     if (!atlasCtx) return null;
-    atlasCtx.font = '700 11px system-ui, -apple-system, sans-serif';
+    atlasCtx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
     const tw = Math.ceil(atlasCtx.measureText(clean).width);
-    const pw = Math.min(200, tw + 14);
+    const pw = Math.min(208, tw + 22);
     const ph = 20;
     if (atlasCursorX + pw + 2 >= atlasCanvas.width) {
       atlasCursorX = 2;
@@ -637,8 +682,10 @@
     atlasCursorX += pw + 2;
     if (ph > atlasRowH) atlasRowH = ph;
 
-    // Draw pill badge into offscreen atlas
-    const r = 9;
+    // Dual-polarity tag pill: crisp solid #FFFFFF + 1px #0D1520 in light mode,
+    // translucent obsidian #0B1018 glass + #E8EEF7 ink in dark mode.
+    const isLight = curTheme === 'light';
+    const r = curFinish === 'line' ? 1 : 2;
     atlasCtx.save();
     atlasCtx.beginPath();
     atlasCtx.moveTo(x + r, y);
@@ -651,15 +698,18 @@
     atlasCtx.lineTo(x, y + r);
     atlasCtx.quadraticCurveTo(x, y, x + r, y);
     atlasCtx.closePath();
-    atlasCtx.fillStyle = bgColor || '#0ea5e9';
+    atlasCtx.fillStyle = isLight ? '#ffffff' : 'rgba(11, 16, 24, 0.88)';
     atlasCtx.fill();
-    atlasCtx.strokeStyle = __psyGovernor.getTheme() === 'light' ? 'rgba(15,23,42,0.28)' : 'rgba(255,255,255,0.45)';
+    atlasCtx.strokeStyle = isLight ? '#0d1520' : (bgColor || '#2e74ff');
     atlasCtx.lineWidth = 1;
     atlasCtx.stroke();
-    atlasCtx.fillStyle = '#ffffff';
-    atlasCtx.textAlign = 'center';
+    // Accent status dot preserves agent/verdict identity (incl. crimson/emerald safety)
+    atlasCtx.fillStyle = bgColor || (isLight ? '#1b5cff' : '#2e74ff');
+    atlasCtx.fillRect(x + 5, y + 6, 4, 8);
+    atlasCtx.fillStyle = isLight ? '#0d1520' : '#e8eef7';
+    atlasCtx.textAlign = 'left';
     atlasCtx.textBaseline = 'middle';
-    atlasCtx.fillText(clean, x + pw * 0.5, y + ph * 0.5 + 0.5);
+    atlasCtx.fillText(clean, x + 13, y + ph * 0.5 + 0.5);
     atlasCtx.restore();
 
     const slot = {
@@ -834,8 +884,19 @@
 
   function syncHudTheme() {
     const isLight = __psyGovernor.getTheme() === 'light';
-    if (hudEl) hudEl.classList.toggle('psy-light', isLight);
-    if (pawlCardEl) pawlCardEl.classList.toggle('psy-light', isLight);
+    const isLine = __psyGovernor.getFinish() === 'line';
+    if (hudEl) {
+      hudEl.classList.toggle('psy-light', isLight);
+      hudEl.classList.toggle('psy-line', isLine);
+    }
+    if (pawlCardEl) {
+      pawlCardEl.classList.toggle('psy-light', isLight);
+      pawlCardEl.classList.toggle('psy-line', isLine);
+    }
+    if (humanBubbleEl) {
+      humanBubbleEl.classList.toggle('psy-light', isLight);
+      humanBubbleEl.classList.toggle('psy-line', isLine);
+    }
   }
 
   // Shared context passed to registered Stage 2 effects
@@ -1145,11 +1206,14 @@
       }
     }
 
-    // Packet arcs (multi-dot luminous pulse)
+    // Relay Bridge packet arcs (Aperture 3+)
+    const apertureNow = __psyGovernor.getAperture();
+    const isLineFinish = __psyGovernor.getFinish() === 'line';
     for (let i = packetArcs.length - 1; i >= 0; i--) {
       const arc = packetArcs[i];
       const age = now - arc.born;
       if (age >= arc.dur) { packetArcs.splice(i, 1); continue; }
+      if (apertureNow < 3) continue;
       const t = minJerk(age / arc.dur);
       const mx = (arc.fromX + arc.toX) * 0.5;
       const my = (arc.fromY + arc.toY) * 0.5 - 56;
@@ -1181,32 +1245,33 @@
       }
     }
 
-    // Mitosis tethers
+    // Mitosis tethers (Aperture 1+)
     for (let i = tethers.length - 1; i >= 0; i--) {
       const te = tethers[i];
       const age = now - te.born;
       if (age >= te.dur) { tethers.splice(i, 1); continue; }
+      if (apertureNow < 1) continue;
       const sat = cursors.get(te.toId);
       if (!sat || ribbonCount >= MAX_RIBBON_SEGS) continue;
       const off = ribbonCount * RIBBON_STRIDE;
       ribbonData[off] = te.fromX; ribbonData[off + 1] = te.fromY;
       ribbonData[off + 2] = sat.rx; ribbonData[off + 3] = sat.ry;
-      ribbonData[off + 4] = 2.6; ribbonData[off + 5] = 1.2;
+      ribbonData[off + 4] = isLineFinish ? 1.2 : 2.6; ribbonData[off + 5] = isLineFinish ? 1.0 : 1.2;
       parseHexColor(te.color, ribbonData, off + 6);
       ribbonData[off + 9] = (1 - age / te.dur) * 0.72;
       ribbonCount++;
     }
 
-    // Wormhole nexus & transient portals (rendered as counter-spinning rings in circle batch)
-    if (wormholeNexus.scale > 0.02 && circleCount + 3 < MAX_CIRCLE_INST) {
+    // Relay Bridge nexus & transient portals (Aperture 3+)
+    if (apertureNow >= 3 && wormholeNexus.scale > 0.02 && circleCount + 3 < MAX_CIRCLE_INST) {
       const rBase = 30 * wormholeNexus.scale + Math.min(14, state.activeSatCount * 1.4);
       for (let ring = 0; ring < 3; ring++) {
         const off = circleCount * CIRCLE_STRIDE;
         circleData[off] = wormholeNexus.x;
         circleData[off + 1] = wormholeNexus.y;
         circleData[off + 2] = rBase * (0.48 + ring * 0.28 + Math.sin(now * 0.004 + ring) * 0.04);
-        circleData[off + 3] = Math.max(1.2, 3.0 - ring * 0.6);
-        parseHexColor(ring === 0 ? wormholeNexus.color : (ring === 1 ? '#22d3ee' : '#34d399'), circleData, off + 4);
+        circleData[off + 3] = isLineFinish ? 1.0 : Math.max(1.2, 3.0 - ring * 0.6);
+        parseHexColor(ring === 0 ? wormholeNexus.color : (ring === 1 ? '#2dd4bf' : '#10b981'), circleData, off + 4);
         circleData[off + 7] = Math.min(1, wormholeNexus.scale) * (0.78 - ring * 0.16);
         circleCount++;
       }
@@ -1215,6 +1280,7 @@
       const pt = portals[i];
       const age = now - pt.born;
       if (age >= pt.dur) { portals.splice(i, 1); continue; }
+      if (apertureNow < 3) continue;
       const p = age / pt.dur;
       const env = p < 0.2 ? minJerk(p / 0.2) : (p > 0.72 ? (1 - minJerk((p - 0.72) / 0.28)) : 1.0);
       const rad = pt.direction === 'in' ? (24 + p * 18) : (40 - p * 12);
@@ -1368,68 +1434,78 @@
     if (!trailCtx) return;
     const ctx = trailCtx;
     const isLight = __psyGovernor.getTheme() === 'light';
+    const isLine = __psyGovernor.getFinish() === 'line';
+    const ap = __psyGovernor.getAperture();
     const ttl = Math.max(180, TRAIL_TTL_MS * trailLenScale);
     ctx.clearRect(0, 0, canvasW, canvasH);
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.globalCompositeOperation = isLight ? 'source-over' : 'lighter';
+    ctx.globalCompositeOperation = (isLight || isLine) ? 'source-over' : 'lighter';
     for (const c of cursors.values()) {
       const isVis = c.isPrime ? c.state === 'active' : c.state !== 'dormant';
       if (!isVis) continue;
-      if (!__psyGovernor.isReducedMotion() && c.histCount > 1) {
+      if (!__psyGovernor.isReducedMotion() && ap >= 1 && c.histCount > 1) {
         const oldest = (c.histHead - c.histCount + RIBBON_LEN) % RIBBON_LEN;
-        ctx.strokeStyle = c.color;
+        ctx.strokeStyle = isLight ? 'rgba(13, 21, 32, 0.55)' : c.color;
         for (let k = 1; k < c.histCount; k++) {
           const i0 = (oldest + k - 1) % RIBBON_LEN;
           const i1 = (oldest + k) % RIBBON_LEN;
           const life = Math.max(0, 1 - (now - c.rtHist[i1]) / ttl);
           if (life <= 0.01) continue;
-          ctx.globalAlpha = life * life * (k / c.histCount) * 0.72;
-          ctx.lineWidth = 1.2 + (k / c.histCount) * 5.0 * life;
+          ctx.globalAlpha = life * life * (k / c.histCount) * (isLight ? 0.65 : 0.72);
+          ctx.lineWidth = isLine ? 1.2 : (1.2 + (k / c.histCount) * 5.0 * life);
           ctx.beginPath();
           ctx.moveTo(c.rxHist[i0], c.ryHist[i0]);
           ctx.lineTo(c.rxHist[i1], c.ryHist[i1]);
           ctx.stroke();
         }
       }
-      // Simple arrow + pill label
+      // Simple arrow + dual-polarity architectural tag pill
       ctx.globalCompositeOperation = 'source-over';
       ctx.globalAlpha = c.opacity;
       ctx.save();
       ctx.translate(c.rx, c.ry);
       ctx.scale(c.scale, c.scale);
       ctx.fillStyle = c.color;
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = isLight ? '#0d1520' : '#e8eef7';
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(0, 0); ctx.lineTo(15, 6.2); ctx.lineTo(6.5, 9.2); ctx.lineTo(5.2, 16.5); ctx.closePath();
       ctx.fill(); ctx.stroke();
       ctx.restore();
-      ctx.fillStyle = c.badgeBg || c.color;
-      ctx.font = '700 10px system-ui, sans-serif';
+      ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
       const tw = ctx.measureText(c.badgeText).width;
-      ctx.fillRect(c.rx + 14, c.ry + 12, tw + 10, 16);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(c.badgeText, c.rx + 19, c.ry + 23);
+      const bw = tw + 18;
+      ctx.fillStyle = isLight ? '#ffffff' : 'rgba(11, 16, 24, 0.88)';
+      ctx.fillRect(c.rx + 14, c.ry + 11, bw, 18);
+      ctx.strokeStyle = isLight ? '#0d1520' : (c.badgeBg || '#2e74ff');
+      ctx.lineWidth = 1;
+      ctx.strokeRect(c.rx + 14, c.ry + 11, bw, 18);
+      ctx.fillStyle = c.badgeBg || (isLight ? '#1b5cff' : '#2e74ff');
+      ctx.fillRect(c.rx + 18, c.ry + 16, 4, 8);
+      ctx.fillStyle = isLight ? '#0d1520' : '#e8eef7';
+      ctx.fillText(c.badgeText, c.rx + 26, c.ry + 23);
     }
-    if (wormholeNexus.scale > 0.02) {
+    if (ap >= 3 && wormholeNexus.scale > 0.02) {
       drawSpinningWormhole(ctx, wormholeNexus.x, wormholeNexus.y, 32 * wormholeNexus.scale, now, wormholeNexus.color, wormholeNexus.label, Math.min(1, wormholeNexus.scale), 1);
     }
     for (let i = tethers.length - 1; i >= 0; i--) {
+      if (ap < 1) break;
       const te = tethers[i];
       const sat = cursors.get(te.toId);
       if (!sat) continue;
       const age = now - te.born;
       ctx.strokeStyle = te.color;
       ctx.globalAlpha = Math.max(0, (1 - age / te.dur) * 0.72);
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = isLine ? 1.0 : 1.8;
       ctx.beginPath();
       ctx.moveTo(te.fromX, te.fromY);
       ctx.lineTo(sat.rx, sat.ry);
       ctx.stroke();
     }
     for (let i = packetArcs.length - 1; i >= 0; i--) {
+      if (ap < 3) break;
       const arc = packetArcs[i];
       const t = minJerk(Math.max(0, Math.min(1, (now - arc.born) / arc.dur)));
       const mx = (arc.fromX + arc.toX) * 0.5;
@@ -1439,7 +1515,7 @@
       const py = u * u * arc.fromY + 2 * u * t * my + t * t * arc.toY;
       ctx.strokeStyle = arc.color;
       ctx.globalAlpha = (1 - t * 0.4) * 0.85;
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = isLine ? 1.2 : 2.6;
       const prevT = Math.max(0, t - 0.14);
       const pu = 1 - prevT;
       ctx.beginPath();
@@ -1452,6 +1528,7 @@
       ctx.fill();
     }
     for (let i = portals.length - 1; i >= 0; i--) {
+      if (ap < 3) break;
       const pt = portals[i];
       const age = now - pt.born;
       const p = Math.max(0, Math.min(1, age / pt.dur));

@@ -1,0 +1,281 @@
+namespace psy_domain
+
+/// Pure linear ownership token for an exclusive rectangular work zone (Parcel).
+/// Must be consumed via `split_mitosis`, `merge_mitosis`, or `release_parcel` —
+/// the compiler prevents leaking, duplicating, or forging active seals.
+pub linear struct ParcelSeal {
+    pub cursor_id: str,
+    pub bounds: psy_types.RegionBounds,
+    pub epoch: u64,
+}
+
+/// Pure linear shard produced by splitting a parent `ParcelSeal`.
+pub linear struct MitosisShard {
+    pub parent_id: str,
+    pub child_id: str,
+    pub bounds: psy_types.RegionBounds,
+    pub epoch: u64,
+}
+
+/// Split `parent` horizontally into left and right `MitosisShard`s, preserving `epoch`.
+pub fn split_mitosis(
+    move parent: ParcelSeal,
+    left_id: str,
+    right_id: str,
+) -> (MitosisShard, MitosisShard) {
+    let ParcelSeal { cursor_id, bounds, epoch } = move parent
+    let safe_w = if bounds.width > 0.0 { bounds.width } else { 0.0 }
+    let half_w = safe_w * 0.5
+    let left_bounds = psy_types.RegionBounds.new(bounds.x, bounds.y, half_w, bounds.height)
+    let right_bounds = psy_types.RegionBounds.new(bounds.x + half_w, bounds.y, safe_w - half_w, bounds.height)
+    (
+        MitosisShard {
+            parent_id: cursor_id.clone(),
+            child_id: left_id.clone(),
+            bounds: left_bounds,
+            epoch,
+        },
+        MitosisShard {
+            parent_id: cursor_id,
+            child_id: right_id.clone(),
+            bounds: right_bounds,
+            epoch,
+        },
+    )
+}
+
+/// Merge two `MitosisShard`s into a single `ParcelSeal` covering their bounding union,
+/// advancing `epoch` to `max(a.epoch, b.epoch) + 1`.
+pub fn merge_mitosis(move a: MitosisShard, move b: MitosisShard) -> ParcelSeal {
+    let MitosisShard { parent_id, child_id: _, bounds: ba, epoch: ea } = move a
+    let MitosisShard { parent_id: _, child_id: _, bounds: bb, epoch: eb } = move b
+    let min_x = std.f64.min(ba.x, bb.x)
+    let min_y = std.f64.min(ba.y, bb.y)
+    let aw = if ba.width > 0.0 { ba.width } else { 0.0 }
+    let bw = if bb.width > 0.0 { bb.width } else { 0.0 }
+    let ah = if ba.height > 0.0 { ba.height } else { 0.0 }
+    let bh = if bb.height > 0.0 { bb.height } else { 0.0 }
+    let max_x = std.f64.max(ba.x + aw, bb.x + bw)
+    let max_y = std.f64.max(ba.y + ah, bb.y + bh)
+    let base_epoch = if ea >= eb { ea } else { eb }
+    ParcelSeal {
+        cursor_id: parent_id,
+        bounds: psy_types.RegionBounds.new(min_x, min_y, max_x - min_x, max_y - min_y),
+        epoch: base_epoch.wrapping_add(1u64),
+    }
+}
+
+fn finite_or_zero(v: f64) -> f64 {
+    if v == v && v != 1.0 / 0.0 && v != -1.0 / 0.0 {
+        v
+    } else {
+        0.0
+    }
+}
+
+/// Linearly consume a `ParcelSeal` and emit a valid redacted JSON payload for
+/// the `parcel.release` event.
+pub fn release_parcel(move seal: ParcelSeal) -> str {
+    let ParcelSeal { cursor_id, bounds, epoch } = move seal
+    let safe_id = escape_json_str(redact_sensitive_text(cursor_id))
+    let bx = finite_or_zero(bounds.x)
+    let by = finite_or_zero(bounds.y)
+    let bw = finite_or_zero(bounds.width)
+    let bh = finite_or_zero(bounds.height)
+    "{\"event\":\"parcel.release\",\"cursor_id\":\"$safe_id\",\"epoch\":$epoch,\"bounds\":{\"x\":$bx,\"y\":$by,\"width\":$bw,\"height\":$bh}}"
+}
+
+/// Exhaustive failure modes for Trueing and Pawl Catch recovery routing.
+pub enum TrueingFailure {
+    Occluded { selector: str },
+    Drifted { dx: f64, dy: f64 },
+    PolicyDenied { rule: str },
+    RatchetTripped { tooth: u8, cursor_id: str },
+    LeaseExpired { epoch: u64 },
+}
+
+/// Visual recovery directive emitted to the overlay renderer for every `TrueingFailure`.
+pub enum OverlayDirective {
+    FocusLensPeel,
+    TrueingArc { dx: f64, dy: f64 },
+    SightlineDenied,
+    EngagePawlCatch { cursor_id: str, tooth: u8 },
+    YieldAndDim,
+}
+
+/// Map every `TrueingFailure` exhaustively to its corresponding `OverlayDirective`.
+pub fn directive_for_failure(err: TrueingFailure) -> OverlayDirective {
+    match err {
+        .Occluded { selector: _ } => .FocusLensPeel,
+        .Drifted { dx, dy } => .TrueingArc { dx, dy },
+        .PolicyDenied { rule: _ } => .SightlineDenied,
+        .RatchetTripped { tooth, cursor_id } => .EngagePawlCatch { cursor_id: cursor_id.clone(), tooth },
+        .LeaseExpired { epoch: _ } => .YieldAndDim,
+    }
+}
+
+/// Stable wire tag for an `OverlayDirective`.
+pub fn directive_tag(d: OverlayDirective) -> str {
+    match d {
+        .FocusLensPeel => "focus_lens_peel",
+        .TrueingArc { dx: _, dy: _ } => "trueing_arc",
+        .SightlineDenied => "sightline_denied",
+        .EngagePawlCatch { cursor_id: _, tooth: _ } => "engage_pawl_catch",
+        .YieldAndDim => "yield_and_dim",
+    }
+}
+
+/// Candidate action submitted to the deterministic Sightlines scorer.
+@derive(std.Json)
+pub struct SightlineCandidate {
+    pub id: str,
+    pub label: str,
+    pub base_score: f64,
+    pub denied: bool = false,
+    pub rule: str = "",
+}
+
+/// Scored Sightlines branch with normalized probability and explicit selection status.
+/// `status` is one of `"selected"`, `"suboptimal"`, or `"denied"`.
+@derive(std.Json)
+pub struct SightlineBranch {
+    pub id: str,
+    pub label: str,
+    pub probability: f64,
+    pub status: str,
+    pub seed_nonce: u64,
+    pub rule: str,
+}
+
+/// Pure xorshift64 PRNG step (zero `std.sys.Random` dependency).
+fn xorshift64(x: u64) -> u64 {
+    let s = if x == 0u64 { 0x9E37_79B9_7F4A_7C15u64 } else { x }
+    s = s ^ (s << 13)
+    s = s ^ (s >> 7)
+    s = s ^ (s << 17)
+    s
+}
+
+/// Score Sightlines candidates deterministically using pure xorshift64 seeded
+/// tie-breaking, policy denial pruning, and probability normalization.
+/// Guarantees exactly one `"selected"` winner when at least one non-denied
+/// candidate exists.
+pub fn score_sightlines_seeded(
+    candidates: Vec<SightlineCandidate>,
+    seed: u64,
+) -> Vec<SightlineBranch> {
+    let n = candidates.len()
+    if n == 0 {
+        return []
+    }
+
+    let state = if seed == 0u64 { 0x9E37_79B9_7F4A_7C15u64 } else { seed }
+    let nonces = Vec.with_capacity<u64>(n)
+    let weights = Vec.with_capacity<f64>(n)
+    let scores = Vec.with_capacity<f64>(n)
+    let allowed_count: u64 = 0
+    let weight_sum: f64 = 0.0
+    let best_idx: Option<u64> = .None
+    let best_score: f64 = -1.0
+    let best_nonce: u64 = 0
+
+    for i in 0..n {
+        let c = candidates[i]
+        state = xorshift64(state)
+        let nonce = state
+        nonces.push(nonce)
+
+        if c.denied {
+            weights.push(0.0)
+            scores.push(-1.0)
+        } else {
+            let clamped = finite_or_zero(c.base_score)
+            let base = if clamped > 0.0 { clamped } else { 0.0 }
+            let jitter = ((nonce % 10_000u64).to_f64() / 10_000.0) * 1e-6
+            let w = base + jitter
+            weights.push(w)
+            scores.push(base)
+            weight_sum += w
+            allowed_count += 1
+
+            let wins = match best_idx {
+                .None => true,
+                .Some(_) => base > best_score || (base == best_score && nonce > best_nonce),
+            }
+            if wins {
+                best_idx = .Some(i)
+                best_score = base
+                best_nonce = nonce
+            }
+        }
+    }
+
+    let out = Vec.with_capacity<SightlineBranch>(n)
+    for i in 0..n {
+        let c = candidates[i]
+        let nonce = nonces[i]
+        if c.denied {
+            out.push(SightlineBranch {
+                id: c.id.clone(),
+                label: c.label.clone(),
+                probability: 0.0,
+                status: "denied",
+                seed_nonce: nonce,
+                rule: c.rule.clone(),
+            })
+        } else {
+            let prob = if weight_sum > 0.0 {
+                weights[i] / weight_sum
+            } else if allowed_count > 0 {
+                1.0 / allowed_count.to_f64()
+            } else {
+                0.0
+            }
+            let is_winner = match best_idx {
+                .Some(bi) => bi == i,
+                .None => false,
+            }
+            out.push(SightlineBranch {
+                id: c.id.clone(),
+                label: c.label.clone(),
+                probability: prob,
+                status: if is_winner { "selected" } else { "suboptimal" },
+                seed_nonce: nonce,
+                rule: c.rule.clone(),
+            })
+        }
+    }
+    out
+}
+
+/// Normalized progressive layering and dual-polarity settings for Swarmsight & Trace Loom.
+@derive(std.Json)
+pub struct ViewLayerConfig {
+    pub aperture: u8,
+    pub finish: str,
+    pub polarity: str,
+}
+
+/// Clamp `aperture` to `0..=3`, normalize `finish` to `"line" | "glass" | "optic"`
+/// (default `"glass"`), and normalize `polarity` to `"light" | "dark" | "auto"`
+/// (default `"auto"`).
+pub fn normalize_view_layer(aperture: u8, finish: str, polarity: str) -> ViewLayerConfig {
+    let clamped_aperture: u8 = if aperture > 3u8 { 3u8 } else { aperture }
+    let fkey = ascii_lower(finish.trim())
+    let norm_finish = if fkey == "line" || fkey == "glass" || fkey == "optic" {
+        fkey
+    } else {
+        "glass"
+    }
+    let pkey = ascii_lower(polarity.trim())
+    let norm_polarity = if pkey == "light" || pkey == "dark" || pkey == "auto" {
+        pkey
+    } else {
+        "auto"
+    }
+    ViewLayerConfig {
+        aperture: clamped_aperture,
+        finish: norm_finish,
+        polarity: norm_polarity,
+    }
+}
