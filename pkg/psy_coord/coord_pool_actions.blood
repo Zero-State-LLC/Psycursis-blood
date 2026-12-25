@@ -876,6 +876,101 @@ pub fn tool_cursor_batch(
     let observe = json_bool(args, "observe", false)
     let results: Vec<str> = []
     let errors: u64 = 0
+
+    // Pipelined fast path for move-only batches (1 WebSocket roundtrip instead of N sequential).
+    let all_moves = actions.len() >= 2u64
+    if all_moves {
+        for i in 0..actions.len() {
+            if psy_domain.ascii_lower(json_str(actions[i], "action", "")) != "move" {
+                all_moves = false
+                break
+            }
+        }
+    }
+    if all_moves {
+        let move_pts: Vec<(f64, f64)> = []
+        let move_slots: Vec<psy_types.CursorSlot> = []
+        let move_targets: Vec<psy_types.TargetWindow> = []
+        let can_pipeline = true
+        for i in 0..actions.len() {
+            let item = actions[i]
+            let cid = json_str(item, "cursor_id", "c1")
+            let slot = ensure_cursor_slot(mut c, cid)
+            let x = json_f64(item, "x", 0.0)
+            let y = json_f64(item, "y", 0.0)
+            let owner = json_str_opt(item, "owner")
+            let lres = try check_lease_access(mut c, slot.cursor_id, owner, .Some(x), .Some(y))
+            if lres is .Err(_) {
+                can_pipeline = false
+                break
+            }
+            move_pts.push((x, y))
+            move_slots.push(slot)
+            move_targets.push(parse_target_override(c, item))
+        }
+        if can_pipeline {
+            let mode = "mock"
+            let warn_opt: Option<str> = .None
+            let failed_err: Option<psy_types.PsyError> = .None
+            if c.cdp_session.is_some() {
+                let avail = try check_cdp_available_or_fail(mut c)
+                match avail {
+                    .Err(e) => { failed_err = .Some(e) },
+                    .Ok(_) => {
+                        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+                        match move sess_opt {
+                            .Some(s_val) => {
+                                let s = move s_val
+                                let res = try s.move_batch_xy(move_pts.view_of())
+                                let became_closed = !s.is_available()
+                                put_cdp_session(mut c, move s)
+                                match res {
+                                    .Ok(_) => { mode = "cdp" },
+                                    .Err(e) => {
+                                        if became_closed {
+                                            c.last_dom_elements_json = "[]"
+                                            c.last_dom_url = ""
+                                            failed_err = .Some(e)
+                                        } else {
+                                            warn_opt = .Some(e.message)
+                                        }
+                                    },
+                                }
+                            },
+                            .None => {},
+                        }
+                    },
+                }
+            }
+            if failed_err is .Some(err) {
+                for i in 0..actions.len() {
+                    errors = errors + 1
+                    results.push("{\"ok\":false,\"error\":\"${psy_domain.escape_json_str(err.message)}\",\"kind\":\"${err.kind.as_str()}\"}")
+                }
+            } else {
+                let w_json = match warn_opt {
+                    .Some(w) => "\"${psy_domain.escape_json_str(w)}\"",
+                    .None => "null",
+                }
+                for i in 0..move_slots.len() {
+                    let slot = move_slots[i]
+                    let (x, y) = move_pts[i]
+                    let mr = c.mock_backend.move_cursor(slot, move_targets[i], x, y, mode)
+                    update_cursor_pos(mut c, slot.cursor_id, x, y)
+                    if !mr.ok { errors = errors + 1 }
+                    results.push("{\"ok\":${mr.ok},\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"x\":$x,\"y\":$y,\"mode\":\"$mode\",\"warning\":$w_json}")
+                }
+                emit_event(mut c, "cursor_batch_move", .None, "{\"count\":${move_slots.len()},\"mode\":\"$mode\"}")
+            }
+            let obs_json = if observe {
+                "{\"cursor_count\":${c.cursors.len()},\"last_url\":\"${psy_domain.escape_json_str(c.last_dom_url)}\"}"
+            } else {
+                "null"
+            }
+            return "{\"ok\":${errors == 0},\"count\":${actions.len()},\"errors\":$errors,\"results\":[${std.text.join(results, ",")}],\"observe\":$obs_json}"
+        }
+    }
+
     for i in 0..actions.len() {
         let item = actions[i]
         let act = psy_domain.ascii_lower(json_str(item, "action", ""))

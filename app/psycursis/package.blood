@@ -1,6 +1,6 @@
 Package {
     name: "psycursis"
-    version: "9.2.1"
+    version: "9.2.2"
     entry: "psycursis.main"
     caps: [.Net, .Fs, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
     deps: [

@@ -1068,14 +1068,32 @@ pub fn tool_cdp_locate_healed(
         ref_id: json_str(anchors_raw, "ref", json_str(anchors_raw, "ref_id", "")),
         testid: json_str(anchors_raw, "testid", ""),
         role: json_str(anchors_raw, "role", ""),
-        label: json_str(anchors_raw, "label", json_str(anchors_raw, "name", "")),
-        css_path: json_str(anchors_raw, "css_path", ""),
+        label: json_str(anchors_raw, "label", json_str(anchors_raw, "name", json_str(anchors_raw, "text", ""))),
+        css_path: json_str(anchors_raw, "css_path", json_str(anchors_raw, "selector", "")),
         rel_x: json_f64(anchors_raw, "rel_x", -1.0),
         rel_y: json_f64(anchors_raw, "rel_y", -1.0),
     }
     let elements_raw = match json_field_raw(args, "elements") {
         .Some(er) => er,
-        .None => c.last_dom_elements_json.clone(),
+        .None => {
+            let live_raw = c.last_dom_elements_json.clone()
+            if c.cdp_session.is_some() {
+                let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+                match move sess_opt {
+                    .Some(s_val) => {
+                        let s = move s_val
+                        let d_res = try s.snapshot_dom(true, 160)
+                        put_cdp_session(mut c, move s)
+                        if d_res is .Ok(djson) {
+                            live_raw = djson.clone()
+                            c.last_dom_elements_json = djson
+                        }
+                    },
+                    .None => {},
+                }
+            }
+            live_raw
+        },
     }
     let dom_els = parse_dom_elements_from_json(elements_raw)
     let dom_sig = compute_dom_signature(dom_els.view_of())
@@ -1372,8 +1390,79 @@ pub fn tool_cdp_perf_audit(
 pub fn tool_cdp_windows(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    if act == "spawn" {
+        let raw_urls = json_raw_array(args, "urls")
+        let default_count = if raw_urls.len() > 0u64 { raw_urls.len() } else { 2u64 }
+        let raw_count = json_u64(args, "count", default_count)
+        let count = if raw_count == 0u64 { 1u64 } else if raw_count > 16u64 { 16u64 } else { raw_count }
+        let layout = json_str(args, "layout", "grid")
+        let sw = json_f64(args, "screen_width", 1920.0)
+        let sh = json_f64(args, "screen_height", 1080.0)
+        let isolated = json_bool(args, "isolated", false)
+        let bind_cursors = json_bool(args, "bind_cursors", false)
+        let cdp_url_opt: Option<str> = match json_str_opt(args, "cdp_url") {
+            .Some(u) => if u.trim().is_empty() { c.cdp_url.clone() } else { Option.Some(u) },
+            .None => c.cdp_url.clone(),
+        }
+        let rects = psy_domain.compute_window_layout(layout, count, sw, sh, 8.0)
+        let out_wins: Vec<str> = []
+        let spawned_live: u64 = 0u64
+        for i in 0..count {
+            let u = if i < raw_urls.len() {
+                let raw_u = raw_urls[i].trim()
+                if raw_u.len() >= 2 && raw_u.starts_with("\"") && raw_u.ends_with("\"") {
+                    raw_u[1..(raw_u.len() - 1)].clone()
+                } else {
+                    "about:blank"
+                }
+            } else {
+                "about:blank"
+            }
+            let rect = if i < rects.len() {
+                rects[i]
+            } else {
+                psy_domain.WindowRect { x: 0.0, y: 0.0, width: sw, height: sh }
+            }
+            let tid = ""
+            let ctx_id = ""
+            let ws_url = ""
+            if cdp_url_opt is .Some(base_url) {
+                let w_u = if rect.width > 120.0 { rect.width.to_u64() } else { 960u64 }
+                let h_u = if rect.height > 120.0 { rect.height.to_u64() } else { 540u64 }
+                let sp_res = try psy_net.spawn_cdp_window(base_url, u, w_u, h_u, isolated)
+                if sp_res is .Ok(pair) {
+                    let (tgt, cid_ctx) = pair
+                    tid = tgt.id.clone()
+                    ws_url = tgt.ws_url.clone()
+                    ctx_id = cid_ctx
+                    spawned_live = spawned_live + 1u64
+                }
+            }
+            let bound = ""
+            if bind_cursors {
+                let cname = "c${i + 1}"
+                bound = cname.clone()
+                let _ = ensure_cursor_slot(mut c, cname)
+                if !tid.is_empty() {
+                    for ci in 0..c.cursors.len() {
+                        if c.cursors[ci].cursor_id == cname {
+                            c.cursors[ci].cdp_target_id = .Some(tid.clone())
+                            break
+                        }
+                    }
+                }
+            }
+            let bounds_json = std.json.encode(rect)
+            let b_str = if bound.is_empty() { "null" } else { "\"${psy_domain.escape_json_str(bound)}\"" }
+            let t_str = if tid.is_empty() { "null" } else { "\"${psy_domain.escape_json_str(tid)}\"" }
+            let ctx_str = if ctx_id.is_empty() { "null" } else { "\"${psy_domain.escape_json_str(ctx_id)}\"" }
+            let ws_str = if ws_url.is_empty() { "null" } else { "\"${psy_domain.escape_json_str(ws_url)}\"" }
+            out_wins.push("{\"window_id\":${i + 1},\"target_id\":$t_str,\"browser_context_id\":$ctx_str,\"ws_url\":$ws_str,\"url\":\"${psy_domain.escape_json_str(u)}\",\"bound_cursor\":$b_str,\"isolated\":$isolated,\"planned_bounds\":$bounds_json}")
+        }
+        return "{\"ok\":true,\"action\":\"spawn\",\"layout\":\"${psy_domain.escape_json_str(layout)}\",\"isolated\":$isolated,\"count\":$count,\"spawned_live\":$spawned_live,\"windows\":[${std.text.join(out_wins, ",")}]}"
+    }
     if act == "arrange" {
         let count = json_u64(args, "count", 2)
         let layout = json_str(args, "layout", "grid")

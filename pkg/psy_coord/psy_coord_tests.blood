@@ -708,3 +708,108 @@ test "mission_control_status playbook count cache invalidates on save and delete
         }?
     }
 }
+
+test "v9.2.2 cdp_windows spawn returns planned bounds and binds cursors" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_win_spawn_") { dir =>
+            let coord = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, dir)
+            let res = try tool_cdp_windows(mut coord, r#"{"action":"spawn","count":4,"urls":["http://127.0.0.1/a","http://127.0.0.1/b","http://127.0.0.1/c","http://127.0.0.1/d"],"layout":"grid","isolated":true,"bind_cursors":true}"#)
+            coord.close()
+            assert res is .Ok(_)
+            match res {
+                .Ok(body) => {
+                    assert body.contains("\"action\":\"spawn\"")
+                    assert body.contains("\"isolated\":true")
+                    assert body.contains("\"count\":4")
+                    assert body.contains("\"bound_cursor\":\"c1\"")
+                    assert body.contains("\"bound_cursor\":\"c4\"")
+                    assert body.contains("\"planned_bounds\":")
+                },
+                .Err(_) => assert false,
+            }
+        }?
+    }
+}
+
+test "v9.2.2 cursor_batch move-only fast path updates all positions with zero errors" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_batch_mv_") { dir =>
+            let coord = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, dir)
+            let _ = try tool_pool_init(mut coord, r#"{"count":8}"#)
+            let res = tool_cursor_batch(mut coord, r#"{"actions":[{"action":"move","cursor_id":"c1","x":10,"y":20},{"action":"move","cursor_id":"c2","x":30,"y":40},{"action":"move","cursor_id":"c3","x":50,"y":60},{"action":"move","cursor_id":"c4","x":70,"y":80},{"action":"move","cursor_id":"c5","x":90,"y":100},{"action":"move","cursor_id":"c6","x":110,"y":120},{"action":"move","cursor_id":"c7","x":130,"y":140},{"action":"move","cursor_id":"c8","x":150,"y":160}]}"#)
+            let c8x: f64 = -1.0
+            for i in 0..coord.cursors.len() {
+                if coord.cursors[i].cursor_id == "c8" {
+                    c8x = coord.cursors[i].x
+                }
+            }
+            coord.close()
+            assert res.contains("\"ok\":true")
+            assert res.contains("\"count\":8")
+            assert res.contains("\"errors\":0")
+            assert c8x == 150.0
+        }?
+    }
+}
+
+test "v9.2.2 cdp_locate_healed accepts selector and text anchor aliases" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_heal_alias_") { dir =>
+            let coord = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, dir)
+            let res = try tool_cdp_locate_healed(mut coord, r##"{"anchors":{"selector":"#rotate","text":"Rotate signing key","role":"button"},"elements":[{"ref":"@e4","role":"button","label":"Rotate signing key","css_path":"#rotate-v2","x":810,"y":240}]}"##)
+            coord.close()
+            assert res is .Ok(_)
+            match res {
+                .Ok(body) => {
+                    assert body.contains("\"found\":true")
+                    assert body.contains("\"healed\":true")
+                    assert body.contains("@e4")
+                },
+                .Err(_) => assert false,
+            }
+        }?
+    }
+}
+
+test "v9.2.2 vision_predict_intercept supports nested roi object and intercept field" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_roi_icp_") { dir =>
+            let w: u64 = 64
+            let h: u64 = 48
+            let d1 = Vec.with_capacity(w * h * 3)
+            let d2 = Vec.with_capacity(w * h * 3)
+            for y in 0..h {
+                for x in 0..w {
+                    let on1 = x >= 16 && x < 24 && y >= 16 && y < 24
+                    let on2 = x >= 22 && x < 30 && y >= 16 && y < 24
+                    let v1: u8 = if on1 { 255u8 } else { 0u8 }
+                    let v2: u8 = if on2 { 255u8 } else { 0u8 }
+                    d1.push(v1); d1.push(v1); d1.push(v1)
+                    d2.push(v2); d2.push(v2); d2.push(v2)
+                }
+            }
+            let p1 = psy_vision.encode_rgb_png(psy_vision.RgbImage { width: w, height: h, data: d1 })
+            let p2 = psy_vision.encode_rgb_png(psy_vision.RgbImage { width: w, height: h, data: d2 })
+            let path_a = "$dir/a.png"
+            let path_b = "$dir/b.png"
+            let _ = try std.sys.Fs.write(path_a, p1)
+            let _ = try std.sys.Fs.write(path_b, p2)
+            let coord = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, dir)
+            let res = try tool_vision_predict_intercept(mut coord, "{\"image_a_path\":\"$path_a\",\"image_b_path\":\"$path_b\",\"roi\":{\"x\":16,\"y\":16,\"w\":12,\"h\":12},\"dt_ms\":100,\"lead_ms\":100}")
+            coord.close()
+            assert res is .Ok(_)
+            match res {
+                .Ok(body) => {
+                    assert body.contains("\"patch_x\":16")
+                    assert body.contains("\"patch_y\":16")
+                    assert body.contains("\"intercept\":{\"x\":")
+                    assert body.contains("\"vx\":6.0")
+                    assert body.contains("\"cur_x\":28.0")
+                    assert body.contains("\"pred_x\":34.0")
+                },
+                .Err(_) => assert false,
+            }
+        }?
+    }
+}
+

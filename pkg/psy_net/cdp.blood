@@ -129,6 +129,80 @@ pub fn close_cdp_tab(
     resp.status >= 200 && resp.status < 300
 }
 
+/// Spawn a new browser window (optionally in an isolated `BrowserContext`) via browser-level CDP.
+/// Falls back cleanly to `new_cdp_tab` when browser-level WebSocket creation is unavailable.
+pub fn spawn_cdp_window(
+    cdp_url: str,
+    url: str,
+    width: u64,
+    height: u64,
+    isolated: bool,
+) -> (CdpTarget, str) needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let base = trim_trailing_slash(cdp_url)
+    let target_url = if url.trim().is_empty() { "about:blank" } else { url.trim() }
+    let ver_res = try cdp_version(base)
+    if ver_res is .Ok(ver_json) {
+        let vb = std.bytes.of_str(ver_json)
+        let vc = std.json.Cursor.new(vb.view_of())
+        let browser_ws = opt_str_field(vc, "webSocketDebuggerUrl")
+        if !browser_ws.is_empty() {
+            let bs_res = try CdpSession.connect(browser_ws, "browser")
+            match move bs_res {
+                .Ok(bs_val) => {
+                    let bs = move bs_val
+                    let ctx_id = ""
+                    if isolated {
+                        let cr = try bs.send_command("Target.createBrowserContext", "{}")
+                        if cr is .Ok(cj) {
+                            let cb = std.bytes.of_str(cj)
+                            let cc = std.json.Cursor.new(cb.view_of())
+                            ctx_id = opt_str_field(cc, "browserContextId")
+                        }
+                    }
+                    let esc_url = psy_domain.escape_json_str(target_url)
+                    let ctx_part = if !ctx_id.is_empty() {
+                        ",\"browserContextId\":\"${psy_domain.escape_json_str(ctx_id)}\""
+                    } else {
+                        ""
+                    }
+                    let tr = try bs.send_command(
+                        "Target.createTarget",
+                        "{\"url\":\"$esc_url\",\"newWindow\":true,\"width\":$width,\"height\":$height$ctx_part}",
+                    )
+                    bs.close()
+                    if tr is .Ok(tj) {
+                        let tb = std.bytes.of_str(tj)
+                        let tc = std.json.Cursor.new(tb.view_of())
+                        let tid = opt_str_field(tc, "targetId")
+                        if !tid.is_empty() {
+                            let ws_host = if base.starts_with("http://") {
+                                "ws://${base[7..base.len()].clone()}"
+                            } else if base.starts_with("https://") {
+                                "wss://${base[8..base.len()].clone()}"
+                            } else {
+                                base.clone()
+                            }
+                            return (
+                                CdpTarget {
+                                    id: tid.clone(),
+                                    title: "",
+                                    target_type: "page",
+                                    url: target_url.clone(),
+                                    ws_url: "$ws_host/devtools/page/$tid",
+                                },
+                                ctx_id,
+                            )
+                        }
+                    }
+                },
+                .Err(_) => {},
+            }
+        }
+    }
+    let tab = new_cdp_tab(base, target_url)?
+    (tab, "")
+}
+
 pub const CDP_TAB_CLOSED_MSG: str = "The browser tab was closed"
 
 /// Minimal zero-unsafe-sink overlay script injected into live CDP tabs so
@@ -872,6 +946,33 @@ pub fn CdpSession.move_xy(
     y: f64,
 ) needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let _ = s.send_command("Input.dispatchMouseEvent", "{\"type\":\"mouseMoved\",\"x\":$x,\"y\":$y,\"button\":\"none\"}")?
+}
+
+/// Pipeline a batch of virtual pointer moves in a single WebSocket roundtrip.
+pub fn CdpSession.move_batch_xy(
+    mut s: CdpSession,
+    pts: [(f64, f64)],
+) needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let n = pts.len()
+    if n == 0u64 {
+        return
+    }
+    if n > 1u64 {
+        for i in 0..(n - 1u64) {
+            let (px, py) = pts[i]
+            send_cdp_fire_and_forget(
+                mut s,
+                "Input.dispatchMouseEvent",
+                "{\"type\":\"mouseMoved\",\"x\":$px,\"y\":$py,\"button\":\"none\"}",
+                "move_batch_xy",
+            )
+            if s.closed {
+                fail psy_types.PsyError.net(CDP_TAB_CLOSED_MSG)
+            }
+        }
+    }
+    let (lx, ly) = pts[n - 1u64]
+    let _ = s.send_command("Input.dispatchMouseEvent", "{\"type\":\"mouseMoved\",\"x\":$lx,\"y\":$ly,\"button\":\"none\"}")?
 }
 
 /// Dispatch a mouse wheel scroll at `(x, y)`.

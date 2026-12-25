@@ -1238,11 +1238,28 @@ pub fn tool_vision_predict_intercept(
     let patch_x = json_u64(args, "patch_x", 0u64)
     let patch_y = json_u64(args, "patch_y", 0u64)
     let raw_patch_size = json_u64(args, "patch_size", 24u64)
+    if json_field_raw(args, "roi") is .Some(roi_raw) {
+        patch_x = json_u64(roi_raw, "x", patch_x)
+        patch_y = json_u64(roi_raw, "y", patch_y)
+        let rw = json_u64(roi_raw, "w", raw_patch_size)
+        let rh = json_u64(roi_raw, "h", rw)
+        raw_patch_size = if rw < rh { rw } else { rh }
+    }
     let patch_size = if raw_patch_size < 4u64 { 4u64 } else { raw_patch_size }
     let img_a = psy_vision.decode_png_to_rgb(bytes_a.view_of())?
     let img_b = psy_vision.decode_png_to_rgb(bytes_b.view_of())?
+    if img_a.width > 0u64 && patch_x >= img_a.width {
+        patch_x = img_a.width - 1u64
+    }
+    if img_a.height > 0u64 && patch_y >= img_a.height {
+        patch_y = img_a.height - 1u64
+    }
+    let max_pw = if img_a.width > patch_x { img_a.width - patch_x } else { 1u64 }
+    let max_ph = if img_a.height > patch_y { img_a.height - patch_y } else { 1u64 }
+    if patch_size > max_pw { patch_size = max_pw }
+    if patch_size > max_ph { patch_size = max_ph }
     let pred = psy_vision.predict_intercept(img_a, img_b, patch_x, patch_y, patch_size, lead_steps)
-    "{\"ok\":true,\"patch_x\":$patch_x,\"patch_y\":$patch_y,\"patch_size\":$patch_size,\"cur_x\":${pred.cur_x},\"cur_y\":${pred.cur_y},\"vx\":${pred.vx},\"vy\":${pred.vy},\"pred_x\":${pred.pred_x},\"pred_y\":${pred.pred_y},\"score\":${pred.score}}"
+    "{\"ok\":true,\"patch_x\":$patch_x,\"patch_y\":$patch_y,\"patch_size\":$patch_size,\"cur_x\":${pred.cur_x},\"cur_y\":${pred.cur_y},\"vx\":${pred.vx},\"vy\":${pred.vy},\"pred_x\":${pred.pred_x},\"pred_y\":${pred.pred_y},\"intercept\":{\"x\":${pred.pred_x},\"y\":${pred.pred_y}},\"score\":${pred.score}}"
 }
 
 pub fn tool_vision_ssim_diff(
