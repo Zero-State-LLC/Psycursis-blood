@@ -170,6 +170,26 @@ pub fn HttpResponse.no_content() -> HttpResponse {
     }
 }
 
+/// Return `true` if the request allows HTTP/1.1 persistent connection reuse.
+pub fn HttpRequest.wants_keep_alive(req: HttpRequest) -> bool {
+    match req.header("connection") {
+        .Some(v) => !psy_domain.ascii_lower(v).contains("close"),
+        .None => true,
+    }
+}
+
+/// Set or replace the `Connection` response header (`keep-alive` or `close`).
+pub fn HttpResponse.set_connection(mut resp: HttpResponse, keep_alive: bool) {
+    let val = if keep_alive { "keep-alive" } else { "close" }
+    for i in 0..resp.headers.len() {
+        if psy_domain.ascii_lower(resp.headers[i].name.trim()) == "connection" {
+            resp.headers[i].value = val
+            return
+        }
+    }
+    resp.headers.push(HttpHeader { name: "Connection", value: val })
+}
+
 /// Look up a response header value case-insensitively.
 pub fn HttpResponse.header(resp: HttpResponse, name: str) -> Option<str> {
     let target = psy_domain.ascii_lower(name.trim())
@@ -316,6 +336,122 @@ pub fn read_http_request(
                 return .None
             }
             // Peer closed before sending complete request.
+            return .None
+        }
+    }
+    .None
+}
+
+/// Read a single complete HTTP/1.1 request using a reusable buffer and caller-owned `Poller`
+/// (preserving pipelined bytes). When `idle_timeout_ms > 0` and `rx_buf` is empty, waits via
+/// OS `epoll`/`kqueue`/`WSAPoll` with zero sleep delay — waking immediately on incoming bytes
+/// or peer FIN, and returning `.None` cleanly on idle timeout.
+pub fn read_http_request_polled(
+    fd: std.os.Fd,
+    mut rx_buf: std.bytes.Bytes,
+    mut poller: std.sys.Poller,
+    max_bytes: u64,
+    idle_timeout_ms: u64,
+) -> Option<HttpRequest> needs { std.sys.Net, std.sys.Poll } fails { psy_types.PsyError } {
+    let limit = if max_bytes == 0 { MAX_HTTP_BODY_BYTES } else { max_bytes }
+    if rx_buf.len() > 0 {
+        let parsed = parse_http_request(rx_buf.view_of())?
+        if parsed is .Some((req, consumed)) {
+            let next = std.bytes.Bytes.with_capacity(if rx_buf.len() > consumed { rx_buf.len() - consumed } else { 4096 })
+            if rx_buf.len() > consumed {
+                next.push_bytes(rx_buf.view_of()[consumed..rx_buf.len()])
+            }
+            rx_buf = next
+            return .Some(req)
+        }
+    }
+
+    if idle_timeout_ms > 0 && rx_buf.len() == 0 {
+        let evs: Vec<std.sys.PollEvent> = Vec.with_capacity(4)
+        while true {
+            let ready = std.sys.Poll.wait(mut poller, mut evs, .Some(idle_timeout_ms * 1_000_000)) catch {
+                err => {
+                    if err.is_interrupted() {
+                        continue
+                    }
+                    fail psy_types.PsyError.net("HTTP idle poll wait failed (${err.kind.message()})")
+                },
+            }
+            if ready == 0 {
+                return .None
+            }
+            break
+        }
+    }
+
+    while true {
+        if rx_buf.len() > 0 {
+            let parsed = parse_http_request(rx_buf.view_of())?
+            if parsed is .Some((req, consumed)) {
+                let next = std.bytes.Bytes.with_capacity(if rx_buf.len() > consumed { rx_buf.len() - consumed } else { 4096 })
+                if rx_buf.len() > consumed {
+                    next.push_bytes(rx_buf.view_of()[consumed..rx_buf.len()])
+                }
+                rx_buf = next
+                return .Some(req)
+            }
+        }
+        if rx_buf.len() >= limit {
+            fail psy_types.PsyError.malformed("HTTP request exceeded max_bytes ($limit)")
+        }
+        let n = std.sys.Net.recv_upto(fd, mut rx_buf, 8192) catch {
+            err => fail psy_types.PsyError.net("failed reading HTTP request (${err.kind.message()})")
+        }
+        if n == 0 {
+            return .None
+        }
+    }
+    .None
+}
+
+/// Read a single complete HTTP/1.1 request using a reusable buffer (preserving pipelined bytes).
+/// Uses a short-lived `std.sys.Poller` when `idle_timeout_ms > 0`.
+pub fn read_http_request_buffered(
+    fd: std.os.Fd,
+    mut rx_buf: std.bytes.Bytes,
+    max_bytes: u64,
+    idle_timeout_ms: u64,
+) -> Option<HttpRequest> needs { std.sys.Net, std.sys.Poll } fails { psy_types.PsyError } {
+    if idle_timeout_ms > 0 && rx_buf.len() == 0 {
+        let poller = std.sys.Poll.open() catch {
+            err => fail psy_types.PsyError.net("HTTP poll open failed (${err.kind.message()})")
+        }
+        defer {
+            let _ = try std.sys.Poll.close(mut poller)
+        }
+        std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable)) catch {
+            err => fail psy_types.PsyError.net("HTTP poll register failed (${err.kind.message()})")
+        }
+        defer {
+            let _ = try std.sys.Poll.deregister_fd(mut poller, fd.borrow())
+        }
+        return read_http_request_polled(fd, mut rx_buf, mut poller, max_bytes, idle_timeout_ms)?
+    }
+    let limit = if max_bytes == 0 { MAX_HTTP_BODY_BYTES } else { max_bytes }
+    while true {
+        if rx_buf.len() > 0 {
+            let parsed = parse_http_request(rx_buf.view_of())?
+            if parsed is .Some((req, consumed)) {
+                let next = std.bytes.Bytes.with_capacity(if rx_buf.len() > consumed { rx_buf.len() - consumed } else { 4096 })
+                if rx_buf.len() > consumed {
+                    next.push_bytes(rx_buf.view_of()[consumed..rx_buf.len()])
+                }
+                rx_buf = next
+                return .Some(req)
+            }
+        }
+        if rx_buf.len() >= limit {
+            fail psy_types.PsyError.malformed("HTTP request exceeded max_bytes ($limit)")
+        }
+        let n = std.sys.Net.recv_upto(fd, mut rx_buf, 8192) catch {
+            err => fail psy_types.PsyError.net("failed reading HTTP request (${err.kind.message()})")
+        }
+        if n == 0 {
             return .None
         }
     }

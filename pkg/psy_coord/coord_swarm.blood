@@ -992,6 +992,7 @@ pub fn tool_playbook_manage(
             })
         }
         let pb = c.playbooks.save(name, desc, "{}", steps)?
+        c.cached_playbook_count = .None
         return "{\"ok\":true,\"action\":\"save\",\"playbook\":${std.json.encode(pb)}}"
     }
     if act == "load" {
@@ -1002,6 +1003,7 @@ pub fn tool_playbook_manage(
     }
     if act == "delete" {
         let deleted = c.playbooks.delete(name)?
+        c.cached_playbook_count = .None
         return "{\"ok\":true,\"action\":\"delete\",\"deleted\":$deleted}"
     }
     if act == "run" {
@@ -1047,21 +1049,41 @@ pub fn tool_playbook_manage(
 }
 
 pub fn tool_mission_control_status(mut c: Coordinator) -> str needs { std.sys.Fs } {
-    let pb_count = c.playbooks.list().len()
+    let pb_count = match c.cached_playbook_count {
+        .Some(n) => n,
+        .None => {
+            let n = c.playbooks.list().len()
+            c.cached_playbook_count = .Some(n)
+            n
+        },
+    }
     let cp_count = c.checkpoints.len()
     let cursor_parts: Vec<str> = []
-    let xs: Vec<f64> = []
-    let ys: Vec<f64> = []
-    let phases: Vec<f64> = []
+    let sig_parts: Vec<str> = ["${c.cursors.len()}"]
     for i in 0..c.cursors.len() {
         let cs = c.cursors[i]
-        xs.push(cs.x)
-        ys.push(cs.y)
-        phases.push(i.to_f64() * 2.39996)
+        sig_parts.push("${cs.x},${cs.y}")
         cursor_parts.push("{\"cursor_id\":\"${psy_domain.escape_json_str(cs.cursor_id)}\",\"label\":\"${psy_domain.escape_json_str(cs.label)}\",\"color\":\"${psy_domain.escape_json_str(cs.color)}\",\"x\":${cs.x},\"y\":${cs.y},\"paused\":${cs.paused},\"active_drag\":${cs.active_drag}}")
     }
-    let coh = psy_vision.evaluate_swarm_coherence(xs.view_of(), ys.view_of(), phases.view_of(), 0.05)
-    let coherence_json = "{\"pr\":${coh.pr},\"free_capital\":${coh.free_capital},\"collapsed\":${coh.collapsed}}"
+    let coh_sig = std.text.join(sig_parts, ";")
+    let coherence_json = if coh_sig == c.cached_coherence_sig && !c.cached_coherence_json.is_empty() {
+        c.cached_coherence_json.clone()
+    } else {
+        let xs: Vec<f64> = []
+        let ys: Vec<f64> = []
+        let phases: Vec<f64> = []
+        for i in 0..c.cursors.len() {
+            let cs = c.cursors[i]
+            xs.push(cs.x)
+            ys.push(cs.y)
+            phases.push(i.to_f64() * 2.39996)
+        }
+        let coh = psy_vision.evaluate_swarm_coherence(xs.view_of(), ys.view_of(), phases.view_of(), 0.05)
+        let cj = "{\"pr\":${coh.pr},\"free_capital\":${coh.free_capital},\"collapsed\":${coh.collapsed}}"
+        c.cached_coherence_sig = coh_sig
+        c.cached_coherence_json = cj.clone()
+        cj
+    }
     let bubble_json = "{\"x\":${c.human_bubble.x},\"y\":${c.human_bubble.y},\"radius\":${c.human_bubble.radius},\"active\":${c.human_bubble.active}}"
     let lease_parts: Vec<str> = []
     for i in 0..c.leases.len() {
@@ -1419,5 +1441,6 @@ pub fn tool_trace_compile_playbook(
         })
     }
     let pb = c.playbooks.save(name, "Compiled from trace (${steps.len()} events)", "{}", steps)?
+    c.cached_playbook_count = .None
     "{\"ok\":true,\"playbook\":${std.json.encode(pb)}}"
 }

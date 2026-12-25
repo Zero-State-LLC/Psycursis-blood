@@ -684,3 +684,27 @@ test "v9.2 opt-in math kernels: mitosis fork, nematic physics/step, nystrom matr
         }?
     }
 }
+
+test "mission_control_status playbook count cache invalidates on save and delete" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_pb_cache_") { dir =>
+            let coord = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, dir)
+            let st0 = tool_mission_control_status(mut coord)
+            let save_res = try tool_playbook_manage(mut coord, r#"{"action":"save","name":"alpha","description":"d","steps":[{"tool":"cursor_click","arguments":{}}]}"#)
+            let st1 = tool_mission_control_status(mut coord)
+            // Second call hits both playbook_count and coherence caches identically.
+            let st1_cached = tool_mission_control_status(mut coord)
+            let del_res = try tool_playbook_manage(mut coord, r#"{"action":"delete","name":"alpha"}"#)
+            let st2 = tool_mission_control_status(mut coord)
+            coord.close()
+            assert st0.contains("\"playbooks\":0")
+            assert st0.contains("\"coherence\":")
+            assert save_res is .Ok(_)
+            assert st1.contains("\"playbooks\":1")
+            assert st1_cached.contains("\"playbooks\":1")
+            assert st1_cached.contains("\"coherence\":")
+            assert del_res is .Ok(_)
+            assert st2.contains("\"playbooks\":0")
+        }?
+    }
+}

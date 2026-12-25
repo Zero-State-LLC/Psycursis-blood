@@ -245,61 +245,122 @@ priv fn handle_control_post(
     psy_net.HttpResponse.not_found("unknown control endpoint: $path")
 }
 
+priv const MAX_KEEPALIVE_REQS: u64 = 128
+
+priv fn write_resp_conn(
+    fd: std.os.Fd,
+    mut resp: psy_net.HttpResponse,
+    keep_alive: bool,
+) -> bool needs { std.sys.Stdio, std.sys.Net } {
+    resp.set_connection(keep_alive)
+    write_resp_quiet(fd, resp)
+}
+
+priv fn write_static_html_quiet(
+    fd: std.os.Fd,
+    body_bytes: [u8],
+    keep_alive: bool,
+) -> bool needs { std.sys.Stdio, std.sys.Net } {
+    let conn_val = if keep_alive { "keep-alive" } else { "close" }
+    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body_bytes.len()}\r\nConnection: $conn_val\r\n\r\n"
+    let ok = try {
+        psy_net.send_all_bytes(fd, std.bytes.of_str(hdr).view_of())?
+        psy_net.send_all_bytes(fd, body_bytes)?
+        true
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("psycursis: static html write failed: ${err.message}")
+            false
+        },
+    }
+    ok
+}
+
 priv fn handle_http_connection(
     move fd: std.os.Fd,
     mut coord: psy_coord.Coordinator,
     cfg: McpServerConfig,
     mut sessions: Set<str>,
     mut sid_seq: u64,
-) needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    watch_html_bytes: [u8],
+    mut poller: std.sys.Poller,
+) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
     defer std.sys.Net.close_quiet(move fd)
-    let req_opt = psy_net.read_http_request(fd, 8 * 1024 * 1024) catch {
-        e => {
-            let _ = write_resp_quiet(fd, psy_net.HttpResponse.bad_request(e.message))
-            return
-        },
+    let registered = try {
+        std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
+        true
+    } catch {
+        _ => false,
     }
-    let .Some(req) = req_opt else { return }
+    defer {
+        if registered {
+            let _ = try std.sys.Poll.deregister_fd(mut poller, fd.borrow())
+        }
+    }
+    let rx_buf = std.bytes.Bytes.with_capacity(4096)
+    let req_idx: u64 = 0
+    while req_idx < MAX_KEEPALIVE_REQS {
+        let idle_ms: u64 = if req_idx == 0 { 0u64 } else if registered { 25u64 } else { 0u64 }
+        let req_opt = psy_net.read_http_request_polled(fd, mut rx_buf, mut poller, 8 * 1024 * 1024, idle_ms) catch {
+            e => {
+                let err_resp = psy_net.HttpResponse.bad_request(e.message)
+                let _ = write_resp_conn(fd, mut err_resp, false)
+                return
+            },
+        }
+        let .Some(req) = req_opt else { return }
+        let keep_alive = registered && req.wants_keep_alive() && (req_idx + 1 < MAX_KEEPALIVE_REQS)
+        let keep_going = handle_single_http_request(fd, req, mut coord, cfg, mut sessions, mut sid_seq, watch_html_bytes, keep_alive)
+        if !keep_going {
+            return
+        }
+        req_idx = req_idx + 1
+    }
+}
 
+priv fn handle_single_http_request(
+    fd: std.os.Fd,
+    req: psy_net.HttpRequest,
+    mut coord: psy_coord.Coordinator,
+    cfg: McpServerConfig,
+    mut sessions: Set<str>,
+    mut sid_seq: u64,
+    watch_html_bytes: [u8],
+    keep_alive: bool,
+) -> bool needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
     // 1. Public unauthenticated liveness endpoint.
     if req.method == "GET" && req.path == "/health" {
         let resp = psy_net.HttpResponse.ok_json("{\"status\":\"ok\",\"version\":\"${psy_types.VERSION}\"}")
-        let _ = write_resp_quiet(fd, resp)
-        return
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
     // 2. Bearer auth guard strictly via Authorization header (NEVER ?token=).
     if !psy_net.check_bearer_auth(req, cfg.auth_token) {
         let resp = psy_net.HttpResponse.unauthorized("unauthorized: missing or invalid Bearer token")
-        let _ = write_resp_quiet(fd, resp)
-        return
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
     // 3. Origin allowlist guard.
     if !psy_net.check_origin_allowed(req, cfg.allowed_origins) {
         let resp = psy_net.HttpResponse.error_json(403, "forbidden: Origin header not allowed")
-        let _ = write_resp_quiet(fd, resp)
-        return
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
     // 4. Route dispatch.
     if req.method == "GET" && req.path == "/" {
         let body = "{\"name\":\"psycursis\",\"version\":\"${psy_types.VERSION}\",\"abi_version\":${psy_vision.VISION_ABI},\"tool_count\":${all_tools().len()},\"resource_count\":${all_resources().len()},\"prompt_count\":${all_prompts().len()},\"endpoints\":[\"/health\",\"/mcp\",\"/watch\",\"/metrics\",\"/events\",\"/events/recent\",\"/ag-ui\",\"/stream\",\"/control/telemetry\",\"/control/webmcp\",\"/control/playbooks\",\"/control/view\"]}"
-        let _ = write_resp_quiet(fd, psy_net.HttpResponse.ok_json(body))
-        return
+        let resp = psy_net.HttpResponse.ok_json(body)
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
     if req.method == "GET" && req.path == "/metrics" {
         let body = render_metrics_text(coord, sessions.len())
         let resp = psy_net.HttpResponse.new(200, "text/plain; version=0.0.4; charset=utf-8", std.bytes.of_str(body))
-        let _ = write_resp_quiet(fd, resp)
-        return
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
     if req.method == "GET" && req.path == "/watch" {
-        let resp = psy_net.HttpResponse.ok_html(psy_domain.render_watch_html())
-        let _ = write_resp_quiet(fd, resp)
-        return
+        return write_static_html_quiet(fd, watch_html_bytes, keep_alive) && keep_alive
     }
 
     if req.method == "GET" && req.path == "/events/recent" {
@@ -317,8 +378,7 @@ priv fn handle_http_connection(
             parts.push(std.json.encode(evs[i]))
         }
         let resp = psy_net.HttpResponse.ok_json("[${std.text.join(parts, ",")}]")
-        let _ = write_resp_quiet(fd, resp)
-        return
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
     if req.method == "GET" && req.path == "/events" {
@@ -332,7 +392,7 @@ priv fn handle_http_connection(
                 false
             },
         }
-        if !ok_hdr { return }
+        if !ok_hdr { return false }
         let is_ag_ui = match req.query_param("format") {
             .Some(f) => psy_domain.ascii_lower(f) == "ag-ui",
             .None => false,
@@ -359,23 +419,22 @@ priv fn handle_http_connection(
                 if !sent { break }
             }
         }
-        return
+        return false
     }
 
     if req.method == "POST" && req.path == "/ag-ui" {
         let body_str = psy_net.bytes_to_str_lossy(req.body.view_of())
         let b = psy_coord.normalize_json_obj(body_str)
         psy_coord.emit_event(mut coord, "ag_ui", .None, b)
-        let _ = write_resp_quiet(fd, psy_net.HttpResponse.ok_json("{\"ok\":true}"))
-        return
+        let resp = psy_net.HttpResponse.ok_json("{\"ok\":true}")
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
     if req.method == "POST" && req.path == "/mcp" {
         if req.header("mcp-protocol-version") is .Some(pv) {
             if !pv.trim().is_empty() && !is_supported_protocol(pv) {
                 let resp = psy_net.HttpResponse.bad_request("unsupported Mcp-Protocol-Version: $pv")
-                let _ = write_resp_quiet(fd, resp)
-                return
+                return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
             }
         }
         let body_str = psy_net.bytes_to_str_lossy(req.body.view_of())
@@ -384,8 +443,8 @@ priv fn handle_http_connection(
             if req.header("mcp-session-id") is .Some(req_sid) {
                 let s_trim = req_sid.trim()
                 if !s_trim.is_empty() && !sessions.contains(s_trim) {
-                    let _ = write_resp_quiet(fd, psy_net.HttpResponse.error_json(404, "unknown or closed Mcp-Session-Id"))
-                    return
+                    let resp = psy_net.HttpResponse.error_json(404, "unknown or closed Mcp-Session-Id")
+                    return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
                 }
             }
         }
@@ -413,16 +472,15 @@ priv fn handle_http_connection(
                 }
             },
         }
-        let _ = write_resp_quiet(fd, resp)
-        return
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
     if req.method == "DELETE" && req.path == "/mcp" {
         if req.header("mcp-session-id") is .Some(sid) {
             let _ = sessions.remove(sid.trim())
         }
-        let _ = write_resp_quiet(fd, psy_net.HttpResponse.no_content())
-        return
+        let resp = psy_net.HttpResponse.no_content()
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
     if req.method == "GET" && (req.path == "/stream" || req.path.starts_with("/stream/")) {
@@ -439,7 +497,7 @@ priv fn handle_http_connection(
                 },
             }
             let _ = ok_m
-            return
+            return false
         }
 
         let sq = parse_stream_query(req.query)
@@ -452,8 +510,7 @@ priv fn handle_http_connection(
                     503,
                     "{\"error\":\"${psy_net.CDP_TAB_CLOSED_MSG}\",\"reason\":\"no_live_cdp_tab\"}"
                 )
-                let _ = write_resp_quiet(fd, resp)
-                return
+                return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
             }
             let sess_opt = std.mem.replace(mut coord.cdp_session, .None)
             match move sess_opt {
@@ -509,13 +566,11 @@ priv fn handle_http_connection(
                     }
                     if pushed_resp is .Some(resp) {
                         psy_coord.put_cdp_session(mut coord, move s)
-                        let _ = write_resp_quiet(fd, resp)
-                        return
+                        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
                     }
                     if unchanged_resp is .Some(resp) {
                         psy_coord.put_cdp_session(mut coord, move s)
-                        let _ = write_resp_quiet(fd, resp)
-                        return
+                        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
                     }
                     if closed_now {
                         psy_coord.put_cdp_session(mut coord, move s)
@@ -524,8 +579,7 @@ priv fn handle_http_connection(
                             503,
                             "{\"error\":\"${psy_net.CDP_TAB_CLOSED_MSG}\",\"reason\":\"no_live_cdp_tab\"}"
                         )
-                        let _ = write_resp_quiet(fd, resp)
-                        return
+                        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
                     }
                     let shot_res = try s.capture_screenshot_png(false)
                     let shot_closed = !s.is_available()
@@ -543,8 +597,7 @@ priv fn handle_http_connection(
                                 resp.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Frame-Seq", value: "$s_seq" })
                             }
                             resp.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Viewport", value: s_vp })
-                            let _ = write_resp_quiet(fd, resp)
-                            return
+                            return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
                         },
                         .Err(_) => {
                             if shot_closed {
@@ -554,8 +607,7 @@ priv fn handle_http_connection(
                                 503,
                                 "{\"error\":\"${psy_net.CDP_TAB_CLOSED_MSG}\",\"reason\":\"no_live_cdp_tab\"}"
                             )
-                            let _ = write_resp_quiet(fd, resp)
-                            return
+                            return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
                         },
                     }
                 },
@@ -572,8 +624,7 @@ priv fn handle_http_connection(
                     r204.headers.push(psy_net.HttpHeader { name: "X-Frame", value: "$mock_seq" })
                     r204.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Frame-Seq", value: "$mock_seq" })
                     r204.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Viewport", value: vp_hdr })
-                    let _ = write_resp_quiet(fd, r204)
-                    return
+                    return write_resp_conn(fd, mut r204, keep_alive) && keep_alive
                 }
             }
         }
@@ -586,21 +637,20 @@ priv fn handle_http_connection(
         }
         resp.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Frame-Seq", value: "$mock_seq" })
         resp.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Viewport", value: vp_hdr })
-        let _ = write_resp_quiet(fd, resp)
-        return
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
     if req.method == "GET" && req.path == "/control/telemetry" {
         let body = psy_coord.tool_mission_control_status(mut coord)
-        let _ = write_resp_quiet(fd, psy_net.HttpResponse.ok_json(body))
-        return
+        let resp = psy_net.HttpResponse.ok_json(body)
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
     if req.method == "GET" && req.path == "/control/webmcp" {
         if find_tool_spec("cdp_snapshot") is .Some(spec) {
             if !tool_in_profile(spec.profile, cfg.tool_profile) {
-                let _ = write_resp_quiet(fd, psy_net.HttpResponse.error_json(403, "forbidden: tool 'cdp_snapshot' is not enabled in profile '${cfg.tool_profile.as_str()}'"))
-                return
+                let resp = psy_net.HttpResponse.error_json(403, "forbidden: tool 'cdp_snapshot' is not enabled in profile '${cfg.tool_profile.as_str()}'")
+                return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
             }
         }
         let res = try psy_coord.dispatch_tool(mut coord, "cdp_snapshot", "{\"format\":\"webmcp\"}")
@@ -608,8 +658,7 @@ priv fn handle_http_connection(
             .Ok(j) => psy_net.HttpResponse.ok_json(j),
             .Err(e) => psy_net.HttpResponse.error_json(503, e.message),
         }
-        let _ = write_resp_quiet(fd, resp)
-        return
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
     if req.method == "GET" && req.path == "/control/playbooks" {
@@ -619,32 +668,31 @@ priv fn handle_http_connection(
                 "{\"count\":0,\"playbooks\":[]}"
             },
         }
-        let _ = write_resp_quiet(fd, psy_net.HttpResponse.ok_json(body))
-        return
+        let resp = psy_net.HttpResponse.ok_json(body)
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
     if req.method == "POST" && (req.path.starts_with("/control/") || req.path == "/api/smart_act") {
         let body_str = psy_net.bytes_to_str_lossy(req.body.view_of())
         let resp = handle_control_post(mut coord, cfg, req.path, body_str)
-        let _ = write_resp_quiet(fd, resp)
-        return
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
     if cfg.serve_decks && req.method == "GET" && req.path.starts_with("/decks/") {
         let rel = req.path[7..req.path.len()].clone()
         let resp = psy_net.serve_static_file(cfg.decks_dir, rel)
-        let _ = write_resp_quiet(fd, resp)
-        return
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
-    let _ = write_resp_quiet(fd, psy_net.HttpResponse.not_found("not found: ${req.path}"))
+    let resp = psy_net.HttpResponse.not_found("not found: ${req.path}")
+    write_resp_conn(fd, mut resp, keep_alive) && keep_alive
 }
 
 /// Run the Streamable HTTP/SSE MCP server bound to `cfg.host:cfg.port`.
 pub fn run_http_server(
     mut coord: psy_coord.Coordinator,
     cfg: McpServerConfig,
-) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
+) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
     std.sys.Process.ignore_sigpipe()
 
     let has_token = match cfg.auth_token {
@@ -673,6 +721,17 @@ pub fn run_http_server(
     }
     defer std.sys.Net.close_quiet(move listener)
 
+    let poller = std.sys.Poll.open() catch {
+        err => {
+            std.sys.Stdio.eprintln("psycursis: failed to open poller: ${err.kind.message()}")
+            return 1
+        },
+    }
+    defer {
+        let _ = try std.sys.Poll.close(mut poller)
+    }
+
+    let watch_html_bytes = std.bytes.of_str(psy_domain.render_watch_html())
     let sessions: Set<str> = Set.new()
     let sid_seq: u64 = 0
     while true {
@@ -685,7 +744,7 @@ pub fn run_http_server(
                 continue
             },
         }
-        handle_http_connection(move conn, mut coord, cfg, mut sessions, mut sid_seq)
+        handle_http_connection(move conn, mut coord, cfg, mut sessions, mut sid_seq, watch_html_bytes.view_of(), mut poller)
     }
     0
 }

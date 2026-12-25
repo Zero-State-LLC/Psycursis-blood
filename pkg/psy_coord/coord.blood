@@ -66,6 +66,9 @@ pub linear struct Coordinator {
     priv last_dom_elements_json: str,
     priv last_dom_url: str,
     priv watchers_list: Vec<str>,
+    priv cached_playbook_count: Option<u64>,
+    priv cached_coherence_sig: str,
+    priv cached_coherence_json: str,
 }
 
 /// Construct a new Coordinator with isolated or default persistent storage.
@@ -172,6 +175,9 @@ pub fn Coordinator.new(
         last_dom_elements_json: "[]",
         last_dom_url: "",
         watchers_list: [],
+        cached_playbook_count: .None,
+        cached_coherence_sig: "",
+        cached_coherence_json: "",
     }
 }
 
