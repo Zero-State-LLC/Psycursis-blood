@@ -2,6 +2,13 @@
 
 All notable changes to `Psycursis-blood` are documented in this file.
 
+## v9.2.0 — Total Backlog, 4-OS Releases & Live Windows CI
+
+- **Live-Frame Smoothness & Real Viewport Scaling (#10):** `GET /stream/<cursor>?after=<n>&unchanged=204`, `X-Psycursis-Viewport`, off-thread `createImageBitmap` decoding, single active frame loop, dynamic letterboxed click/cursor mapping, and updated docs (`126/126`).
+- **Opt-In Runtime Wiring for 4 Math Kernels (#10, `mcp_tool_count == 75`):** `swarm_fork(split_lease=true)` (`MitosisShard`), `swarm_physics_plan(mode="nematic")` + `swarm_step(coherence_dispersion=true)`, `topology_embeddings` (`nystrom_diag0_embed`) in `swarm_matrix`, and `cursor_trajectory_plan(style="beltrami")`.
+- **4-OS Releases, Blocking Windows CI & Cross-OS Hardening (#9):** Added `.github/workflows/release.yml` (SHA256-pinned `linux-x86_64`, `linux-arm64`, `macos-arm64`, `windows-x86_64.exe`), blocking `windows-gates` CI job + `scripts/verify_windows_uia_smoke.ps1`, Windows/macOS Chrome/Edge browser discovery (`launcher.blood`), and UTF-8 BOM stripping on MCP stdio (`stdio_server.blood`).
+- **Upstream TLS / `std.crypto` Seam (#8, #10):** Added structured `tls_crypto_readiness` block in `--doctor`.
+
 ## v9.1.0 — Depth Pass
 
 ### Critical Bug Fixes
