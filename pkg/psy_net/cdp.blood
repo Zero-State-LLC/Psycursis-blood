@@ -252,6 +252,14 @@ pub fn decide_fetch_action(
 }
 
 /// Extract non-ignored accessibility nodes from a CDP `Accessibility.getFullAXTree` result JSON.
+priv fn opt_str_field(c: std.json.Cursor, key: str) -> str {
+    let res = try c.str_or(key, "")
+    match res {
+        .Ok(v) => v,
+        .Err(_) => "",
+    }
+}
+
 pub fn parse_ax_tree_nodes(ax_result_json: str) -> Vec<psy_domain.DomElement> {
     let out: Vec<psy_domain.DomElement> = []
     let bytes = std.bytes.of_str(ax_result_json)
@@ -266,19 +274,19 @@ pub fn parse_ax_tree_nodes(ax_result_json: str) -> Vec<psy_domain.DomElement> {
         let ignored = node.bool_or("ignored", false) catch { std.json.Bad { .. } => false }
         if ignored { continue }
         let role = match node.opt_field("role") catch { std.json.Bad { .. } => .None } {
-            .Some(rc) => rc.str_or("value", "") catch { std.json.Bad { .. } => "" },
+            .Some(rc) => opt_str_field(rc, "value"),
             .None => "",
         }
         if role.is_empty() || role == "none" || role == "InlineTextBox" { continue }
         let name = match node.opt_field("name") catch { std.json.Bad { .. } => .None } {
-            .Some(nm) => nm.str_or("value", "") catch { std.json.Bad { .. } => "" },
+            .Some(nm) => opt_str_field(nm, "value"),
             .None => "",
         }
         let val = match node.opt_field("value") catch { std.json.Bad { .. } => .None } {
-            .Some(vc) => vc.str_or("value", "") catch { std.json.Bad { .. } => "" },
+            .Some(vc) => opt_str_field(vc, "value"),
             .None => "",
         }
-        let nid = node.str_or("nodeId", "") catch { std.json.Bad { .. } => "" }
+        let nid = opt_str_field(node, "nodeId")
         let ref_id = if nid.is_empty() { "ax${out.len() + 1}" } else { "ax$nid" }
         out.push(psy_domain.DomElement {
             ref_id,
@@ -514,9 +522,9 @@ fn record_cdp_event(mut s: CdpSession, method: str, params_raw: str) {
         }
         let bytes = std.bytes.of_str(params_raw)
         let cur = std.json.Cursor.new(bytes.view_of())
-        let req_id = cur.str_or("requestId", "") catch { std.json.Bad { .. } => "" }
+        let req_id = opt_str_field(cur, "requestId")
         let url = match cur.opt_field("request") catch { std.json.Bad { .. } => .None } {
-            .Some(rc) => rc.str_or("url", "") catch { std.json.Bad { .. } => "" },
+            .Some(rc) => opt_str_field(rc, "url"),
             .None => "",
         }
         if !req_id.is_empty() && s.pending_fetch_pauses.len() < 64 {
