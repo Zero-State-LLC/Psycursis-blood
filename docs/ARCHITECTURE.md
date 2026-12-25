@@ -58,13 +58,13 @@ Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `p
 
 ## Browser-Side Assets & Swarmsight (`/watch`)
 
-- `pkg/psy_domain/overlay_watch.blood` — Self-contained **Hallmark v2.0.0 Wayfind** dual-polarity **Swarmsight** (`/watch`) console (`scope: app`, zero CDNs, zero unsafe DOM sinks):
-  - **Dual-polarity theme:** Daylight (`#ECEFF3`, `#0D1520`, `#1B5CFF`, `#D97706`) and Obsidian Night (`#0B1018`, `#E8EEF7`, `#2E74FF`, `#F59E0B`), plus `Auto` luminance adaptation and invariant crimson/emerald **Pawl Catch** / **Ratchet 12** accents.
+- `pkg/psy_domain/overlay_watch.blood` — Self-contained **Hallmark v2.0.0 Wayfind** dual-polarity **Swarmsight** (`/watch`) console (`scope: app`, zero CDNs, zero unsafe DOM sinks, `0 REFLEX`, valid 3-field `waive 64`):
+  - **Dual-polarity theme:** Daylight (`#ECEFF3`, `#0D1520`, `#1B5CFF`, `#D97706`) and Obsidian Night (`#0B1018`, `#E8EEF7`, `#1D4ED8` cobalt fill / `#7AA2FF` cobalt text, `#F59E0B`), plus `Auto` luminance adaptation and invariant crimson/emerald **Pawl Catch** / **Ratchet 12** accents.
   - **Independent controls (`Aperture × Finish × Polarity`):** `Aperture` (`0 Quiet` · `1 Working` · `2 Forecast` · `3 Full`), `Finish` (`Line` · `Glass` · `Optic`), and `Polarity` (`Day` · `Night` · `Auto`).
-  - **Three live views:** `Viewport` (`640×360` contain projection + per-cursor RGB PNG markers via `parse_hex_rgb`), `2D Map`, and `3D Strata`.
+  - **Three live views:** `Viewport` (dynamic `getViewportTransform()` contain projection with `clampMarker()` so cursors outside `640×360` stay inside the frame, per-cursor RGB PNG markers via `parse_hex_rgb`, and Shift+click **Yield Field**), `2D Map`, and `3D Strata`.
   - **Live operational & event wiring:** Smart-Act / Direct bar (`cursor_id` + `intent`, honest `"ok":false` handling), WebMCP (`tool_name`), live `/control/view` endpoint (for `ViewLayerConfig` synchronization), Ledger **Coherence / PR** cell (`id="pr-cell"`, `id="stat-pr"`, amber alert class when `coherence.collapsed === true`, free capital tooltip), updated evidence tier classification (`EXACT`: `receipt`, `parcel`, `pawl`, `webmcp`, `expect`, `control`; `MODEL`: `conformal`, `sightlines`, `view_layer`, `swarm_step`, `trueing`; `OPEN`: `not_computable` and fallback), and continuous `/events/recent` polling carrying `parcel.acquire`, `parcel.release`, `sightlines`, `view_layer`, and `trueing` events.
 - `assets/overlay/*.js` — 9 modular WebGL2/Canvas2D closed-ShadowRoot overlay modules (compacted by `psy_domain.compact_js_module`, 0 unsafe sinks).
-- `assets/decks/*` — Unified dual-polarity interactive showcase decks (**Trace Loom** `trace_cinema.html`, **Swarm Playground** `swarm_playground.html`, and **Obstacle Course** `obstacle_course.html`, plus shared CSS/JS) served via `--serve-decks` (0 unsafe DOM sinks).
+- `assets/decks/*` — **Byte-identical** parity (`7/7` assets) with `Psycursis/examples/` Hallmark-polished dual-polarity showcase decks (**Trace Loom** `trace_cinema.html`, **Swarm Playground** `swarm_playground.html`, and **Obstacle Course** `obstacle_course.html`, plus `psycursis_chrome.css`, `psycursis_fx.js`, `psycursis_webgl.js`, `swarm_blackboard.js`), served via `--serve-decks` (0 unsafe DOM sinks, 32 inline SVGs, `0px` overflow across `375–1920px`).
 
 ## Automated Ratchet & CI (`pawl-blood`)
 
@@ -76,13 +76,13 @@ Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `p
   - `overlay_bundle_bytes` (`down`, tolerance `16384`)
 - **`PAWL_DEBT.md`:** Append-only baseline change log reviewed whenever a ratchet entry is loosened.
 - **`scripts/gates/g10_pawl_blood.sh`:** Runs `pawl-blood check --json` (writing `.pawl/last-report.json`) and, off `main`, `pawl-blood guard --base main --replay --json` (writing `.pawl/last-guard.json`). Falls back cleanly to `tomllib` validation with `SKIP` when `pawl-blood` is unavailable locally.
-- **`.github/workflows/ci.yml`:** Two `ubuntu-latest` jobs triggered on `push` / `pull_request` to `main`:
-  - `blood-gates` — runs `g1_workspace.sh` through `g6_mcp_parity.sh`, `g8_cli_daemon.sh`, and `g9_quality.sh`.
+- **`.github/workflows/ci.yml`:** Two `ubuntu-latest` jobs triggered on `push` to `main` and `pull_request` (`types: [opened, synchronize, reopened, labeled, unlabeled]` so `pawl-approved` emits a fresh guard event):
+  - `blood-gates` — runs `g1_workspace.sh` through `g6_mcp_parity.sh`, `g8_cli_daemon.sh`, and `g9_quality.sh` (`118/118` release tests).
   - `pawl-blood-ratchet` — mirrors upstream `Zero-State-LLC/pawl-blood` CI (`llvm-18` / `clang-18` / `lld-18` + pinned `jkindrix/blood` commit `3ceccbd2d0a57d43bf6d45a197fdc90d553eddf2` with SHA-256 verification), builds and unit-tests `pawl-blood`, runs `g10_pawl_blood.sh`, and uploads `.pawl/last-report.json` / `.pawl/last-guard.json` as an artifact.
 
 ## Companion Reference
 
-Maintains bidirectional **v9.0.0** parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) ([PR #42](https://github.com/Zero-State-LLC/Psycursis/pull/42), [PR #39](https://github.com/Zero-State-LLC/Psycursis/pull/39), PR #40 pure desktop sort/lanes planning, PR #41 closed CDP tab fail-fast, and LiveFrames pushed screencast `?after=`/`X-Frame`).
+Maintains bidirectional **v9.0.0** parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) ([PR #42](https://github.com/Zero-State-LLC/Psycursis/pull/42), [PR #47](https://github.com/Zero-State-LLC/Psycursis/pull/47), [PR #48](https://github.com/Zero-State-LLC/Psycursis/pull/48), [PR #39](https://github.com/Zero-State-LLC/Psycursis/pull/39), PR #40 pure desktop sort/lanes planning, PR #41 closed CDP tab fail-fast, and LiveFrames pushed screencast `?after=`/`X-Frame`; paired with [PR #1](https://github.com/Zero-State-LLC/Psycursis-blood/pull/1), [PR #3](https://github.com/Zero-State-LLC/Psycursis-blood/pull/3), and [PR #4](https://github.com/Zero-State-LLC/Psycursis-blood/pull/4)).
 
 ## Current Platform Limits
 
