@@ -2,6 +2,16 @@
 
 All notable changes to `Psycursis-blood` are documented in this file.
 
+## v9.2.2 — CDP Pipelining, Real Window Spawn, ROI Intercept & Docs Fix
+
+### Fixes & Performance
+- **Pipelined `cursor_batch` move fast path (`pkg/psy_net/cdp.blood`, `pkg/psy_coord/coord_pool_actions.blood`):** Added `CdpSession.move_batch_xy` using `send_cdp_fire_and_forget` + a single trailing ack so move-only batches flush in **1 WebSocket roundtrip** instead of `N` sequential roundtrips.
+- **Real `cdp_windows(action="spawn")` (`pkg/psy_net/cdp.blood`, `pkg/psy_coord/coord_cdp.blood`):** Added `spawn_cdp_window` via browser-level `Target.createBrowserContext` + `Target.createTarget(newWindow: true)` with graceful fallback to `new_cdp_tab`, returning `target_id`, `browser_context_id`, `ws_url`, `planned_bounds`, and optional `bind_cursors` (`c1..cN`).
+- **`vision_predict_intercept` nested `roi` support (`pkg/psy_coord/coord_swarm.blood`):** Reads `roi: {x, y, w, h}`, clamps safely inside image dimensions, and emits `intercept: {x, y}` alongside flat `pred_x`/`pred_y`.
+- **`cdp_locate_healed` live DOM refresh & aliases (`pkg/psy_coord/coord_cdp.blood`):** Refreshes live DOM via `snapshot_dom(true, 160)` when `elements` is omitted on a live CDP session and accepts `selector`/`text` anchor aliases alongside `css_path`/`label`.
+- **Docs fixes (`README.md`, `docs/MCP_TOOLS.md`):** Updated binary size line to `3.31 MB`, bumped docs to `v9.2.2`, fixed the broken `## 14 MCP Resources` table, documented `psycursis do` daemon subcommands, `--print-config` (9 harnesses), and the lightweight built-in DOM overlay vs. WebGL2 showcase decks.
+- Added 4 focused unit tests (`133/133` release tests).
+
 ## v9.2.1 — Performance & Parity Pass
 
 ### Performance

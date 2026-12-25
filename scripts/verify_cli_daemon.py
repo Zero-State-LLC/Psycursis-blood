@@ -25,10 +25,10 @@ def main() -> None:
     b = args.bin
 
     ver = run([b, "--version"]).stdout.strip()
-    assert "9.2.1" in ver, f"unexpected --version: {ver}"
+    assert "9.2.2" in ver, f"unexpected --version: {ver}"
 
     doc = run([b, "--doctor"]).stdout
-    assert "9.2.1" in doc and "75" in doc, f"unexpected --doctor: {doc}"
+    assert "9.2.2" in doc and "75" in doc, f"unexpected --doctor: {doc}"
 
     caps = json.loads(run([b, "--backend", "mock", "--check-capabilities"]).stdout)
     assert "parallel_drag_mode" in caps and "display_server" in caps

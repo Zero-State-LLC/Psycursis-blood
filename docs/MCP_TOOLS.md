@@ -1,6 +1,6 @@
-# MCP Tools, Resources & Prompts (v9.0.0)
+# MCP Tools, Resources & Prompts (v9.2.2)
 
-Exact bidirectional surface parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) **v9.0.0**, generated from the single-source registry `pkg/psy_mcp/catalog.blood`:
+Exact bidirectional surface parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) **v9.2.2**, generated from the single-source registry `pkg/psy_mcp/catalog.blood`:
 
 - **75 annotated tools** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
 - **4 profiles:** `core` (**15**), `browser` (**35**), `qa` (**47**), `full` (**75**)
@@ -23,11 +23,6 @@ Exact bidirectional surface parity with [Zero-State-LLC/Psycursis](https://githu
 |---|---|
 | `psycursis://status` | `application/json` |
 | `psycursis://capabilities` | `application/json` |
-
-## v9.0.0 Control & Batch Parity Notes
-
-- `cursor_batch` supports `desktop_sort` (`scan`/`plan`/`apply`/`undo`/`clear` on local folders via `std.sys.Fs` with crash-safe journals) and `desktop_windows` (16-window lane DAG validator/planner returning honest `background_unavailable` for Windows UI Automation on Linux).
-- HTTP `POST /control/view` synchronizes `ViewLayerConfig` (`aperture` `0..3`, `finish`, `polarity`), and `GET /stream/<cursor_id>?after=<seq>` serves pushed `Page.startScreencast` JPEGs with `X-Frame: <seq>` (returning `503` on closed tabs).
 | `psycursis://tuning` | `application/json` |
 | `psycursis://trace/latest` | `application/json` |
 | `psycursis://blackboard` | `application/json` |
@@ -40,6 +35,14 @@ Exact bidirectional surface parity with [Zero-State-LLC/Psycursis](https://githu
 | `psycursis://memory` | `application/json` |
 | `psycursis://dag` | `application/json` |
 | `psycursis://watchers` | `application/json` |
+
+## Control, CLI Daemon & Batch Notes
+
+- `cursor_batch` supports a pipelined single-roundtrip fast path for move-only batches (`move_batch_xy`) plus `desktop_sort` (`scan`/`plan`/`apply`/`undo`/`clear` on local folders via `std.sys.Fs` with crash-safe journals) and `desktop_windows` (16-window lane DAG validator/planner returning honest `background_unavailable` for Windows UI Automation on Linux).
+- HTTP `POST /control/view` synchronizes `ViewLayerConfig` (`aperture` `0..3`, `finish`, `polarity`), and `GET /stream/<cursor_id>?after=<seq>` serves pushed `Page.startScreencast` JPEGs with `X-Frame: <seq>` (returning `503` on closed tabs).
+- **Persistent CLI daemon (`psycursis do`):** `serve`, `status`, `snap`, `click`, `fill`, `annotate`, `extract`, `diff`, `webmcp`, `act`, `stop`.
+- **Harness config generator (`--print-config`):** Generates ready-to-paste MCP client configs for 9 harnesses (`claude`, `codex`, `cursor`, `hermes`, etc.).
+- **Built-in overlay vs. WebGL2 decks:** Live CDP tabs receive the lightweight `#__psycursis_overlay` DOM layer; the full WebGL2 optical effects live in the 7 showcase deck assets served via `--serve-decks`.
 
 ## 5 Workflow Prompts
 
@@ -64,5 +67,12 @@ All four `v9.2.0` math kernels are wired opt-in through existing tool parameters
 - **`swarm_matrix`:** Emits additive `topology_embeddings` (`coords` computed via regularized `diag=0` `nystrom_diag0_embed`).
 - **`cursor_trajectory_plan(style="beltrami")`:** Perturbs interior minimum-jerk waypoints with divergence-free 3D ABC flow (`beltrami_abc_3d`) while preserving exact endpoints.
 - **Diagnostics & HTTP Parity:** `--doctor` emits `tls_crypto_readiness` (tracking upstream `std.sys.Net` TLS & audited `std.crypto` issue [#8](https://github.com/Zero-State-LLC/Psycursis-blood/issues/8)); `GET /stream/<cursor_id>?after=N&unchanged=204` returns `204 No Content` with `X-Psycursis-Viewport` and `X-Psycursis-Frame-Seq`.
+
+## `v9.2.2` CDP & Docs Fixes
+
+- **`cursor_batch`:** Move-only batches pipeline through `CdpSession.move_batch_xy` in a single WebSocket roundtrip.
+- **`cdp_windows(action="spawn")`:** Creates real windows (with optional isolated `Target.createBrowserContext`) and binds `c1..cN` slots, falling back to planned bounds when offline.
+- **`vision_predict_intercept`:** Parses nested `roi: {x, y, w, h}`, clamps safely inside image dimensions, and emits `intercept: {x, y}` alongside flat `pred_x`/`pred_y`.
+- **`cdp_locate_healed`:** Refreshes live DOM when `elements` is omitted on a live CDP session and accepts `selector`/`text` anchor aliases alongside `css_path`/`label`.
 
 Exact parameter schemas for all 75 tools live in `pkg/psy_mcp/catalog.blood` and are emitted directly by `tools/list`.
