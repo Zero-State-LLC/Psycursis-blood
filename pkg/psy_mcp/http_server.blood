@@ -169,8 +169,20 @@ priv fn handle_control_post(
             e => return psy_net.HttpResponse.bad_request(e.message),
         }
         let encoded = std.json.encode(verdict)
-        psy_coord.emit_event(mut coord, "pawl", .Some(cid), encoded)
+        psy_coord.emit_event(mut coord, "pawl", .Some(cid.clone()), encoded)
+        if verdict.blocked {
+            let directive = psy_domain.directive_tag(psy_domain.directive_for_failure(.RatchetTripped { tooth: 12u8, cursor_id: cid.clone() }))
+            psy_coord.emit_event(mut coord, "trueing", .Some(cid.clone()), "{\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"directive\":\"$directive\",\"tooth\":12}")
+        }
         return psy_net.HttpResponse.ok_json(encoded)
+    }
+    if path == "/control/view" {
+        let ap_raw = psy_coord.json_u64(body, "aperture", 2)
+        let ap_u8: u8 = if ap_raw > 3u64 { 3u8 } else { ap_raw.to_u8() }
+        let finish = psy_coord.json_str(body, "finish", "glass")
+        let polarity = psy_coord.json_str(body, "polarity", "light")
+        let view_cfg = psy_coord.set_view_layer(mut coord, ap_u8, finish, polarity)
+        return psy_net.HttpResponse.ok_json(std.json.encode(view_cfg))
     }
     if path == "/control/playbook" {
         if find_tool_spec("playbook_manage") is .Some(spec) {
@@ -226,7 +238,7 @@ priv fn handle_http_connection(
 
     // 4. Route dispatch.
     if req.method == "GET" && req.path == "/" {
-        let body = "{\"name\":\"psycursis\",\"version\":\"${psy_types.VERSION}\",\"abi_version\":${psy_vision.VISION_ABI},\"tool_count\":${all_tools().len()},\"resource_count\":${all_resources().len()},\"prompt_count\":${all_prompts().len()},\"endpoints\":[\"/health\",\"/mcp\",\"/watch\",\"/metrics\",\"/events\",\"/events/recent\",\"/ag-ui\",\"/stream\",\"/control/telemetry\",\"/control/webmcp\",\"/control/playbooks\"]}"
+        let body = "{\"name\":\"psycursis\",\"version\":\"${psy_types.VERSION}\",\"abi_version\":${psy_vision.VISION_ABI},\"tool_count\":${all_tools().len()},\"resource_count\":${all_resources().len()},\"prompt_count\":${all_prompts().len()},\"endpoints\":[\"/health\",\"/mcp\",\"/watch\",\"/metrics\",\"/events\",\"/events/recent\",\"/ag-ui\",\"/stream\",\"/control/telemetry\",\"/control/webmcp\",\"/control/playbooks\",\"/control/view\"]}"
         let _ = write_resp_quiet(fd, psy_net.HttpResponse.ok_json(body))
         return
     }

@@ -38,6 +38,26 @@ pub fn tool_swarm_step(
         let slot = ensure_cursor_slot(mut c, cid)
         let ranked = psy_domain.score_smart_act_candidates(goal_text, cands.view_of(), 3)
         if ranked.len() > 0 {
+            let scands: Vec<psy_domain.SightlineCandidate> = []
+            for ri in 0..ranked.len() {
+                let cand = ranked[ri]
+                let is_denied = cand.destructive && c.policy.block_destructive && !allow_destr
+                scands.push(psy_domain.SightlineCandidate {
+                    id: cand.ref_id.clone(),
+                    label: cand.label.clone(),
+                    base_score: cand.probability,
+                    denied: is_denied,
+                    rule: if is_denied { "destructive_guard" } else { "" },
+                })
+            }
+            let seed = step_idx ^ c.tool_calls ^ 0x9F2Au64
+            let branches = psy_domain.score_sightlines_seeded(scands, seed)
+            let b_parts: Vec<str> = []
+            for bi in 0..branches.len() {
+                b_parts.push(std.json.encode(branches[bi]))
+            }
+            emit_event(mut c, "sightlines", .Some(slot.cursor_id.clone()), "{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"seed\":$seed,\"branches\":[${std.text.join(b_parts, ",")}]}")
+
             let top = ranked[0].clone()
             let blocked = top.destructive && c.policy.block_destructive && !allow_destr
             let low_conf = top.probability < threshold
@@ -47,7 +67,12 @@ pub fn tool_swarm_step(
                 c.escalations.push("${slot.cursor_id}:${goal_text}")
                 c.paused = true
                 let reason = if blocked { "destructive_guard" } else { "low_confidence" }
-                step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"escalated\",\"reason\":\"$reason\",\"top\":${std.json.encode(top)}}")
+                let directive = if blocked {
+                    psy_domain.directive_tag(psy_domain.directive_for_failure(.PolicyDenied { rule: "destructive_guard" }))
+                } else {
+                    psy_domain.directive_tag(psy_domain.directive_for_failure(.RatchetTripped { tooth: 12u8, cursor_id: slot.cursor_id.clone() }))
+                }
+                step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"escalated\",\"reason\":\"$reason\",\"directive\":\"$directive\",\"top\":${std.json.encode(top)}}")
             } else {
                 step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"acted\",\"top\":${std.json.encode(top)}}")
             }
@@ -826,7 +851,22 @@ pub fn tool_mission_control_status(mut c: Coordinator) -> str needs { std.sys.Fs
         cursor_parts.push("{\"cursor_id\":\"${psy_domain.escape_json_str(cs.cursor_id)}\",\"label\":\"${psy_domain.escape_json_str(cs.label)}\",\"color\":\"${psy_domain.escape_json_str(cs.color)}\",\"x\":${cs.x},\"y\":${cs.y},\"paused\":${cs.paused},\"active_drag\":${cs.active_drag}}")
     }
     let bubble_json = "{\"x\":${c.human_bubble.x},\"y\":${c.human_bubble.y},\"radius\":${c.human_bubble.radius},\"active\":${c.human_bubble.active}}"
-    "{\"ok\":true,\"events_published\":${c.event_bus.seq},\"sketch_rev\":${c.sketch.rev},\"checkpoints\":$cp_count,\"playbooks\":$pb_count,\"heatmap_points\":${c.heatmap.points.len()},\"paused\":${c.paused},\"escalation_count\":${c.escalations.len()},\"tool_calls\":${c.tool_calls},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(cursor_parts, ",")}],\"human_bubble\":$bubble_json}"
+    let lease_parts: Vec<str> = []
+    for i in 0..c.leases.len() {
+        let l = c.leases[i]
+        let pane_json = match l.pane {
+            .Some(p) => "\"${psy_domain.escape_json_str(p)}\"",
+            .None => "null",
+        }
+        let bounds_json = match l.bounds {
+            .Some(b) => std.json.encode(b),
+            .None => "null",
+        }
+        lease_parts.push("{\"cursor_id\":\"${psy_domain.escape_json_str(l.cursor_id)}\",\"owner\":\"${psy_domain.escape_json_str(l.owner)}\",\"pane\":$pane_json,\"bounds\":$bounds_json}")
+    }
+    let view_layer_json = "{\"aperture\":${c.view_aperture},\"finish\":\"${psy_domain.escape_json_str(c.view_finish)}\",\"polarity\":\"${psy_domain.escape_json_str(c.view_polarity)}\"}"
+    let clearance_json = "{\"pure_packages\":3,\"mode\":\"page\",\"ratchet\":\"pawl-blood\"}"
+    "{\"ok\":true,\"events_published\":${c.event_bus.seq},\"sketch_rev\":${c.sketch.rev},\"checkpoints\":$cp_count,\"playbooks\":$pb_count,\"heatmap_points\":${c.heatmap.points.len()},\"paused\":${c.paused},\"escalation_count\":${c.escalations.len()},\"tool_calls\":${c.tool_calls},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(cursor_parts, ",")}],\"human_bubble\":$bubble_json,\"leases\":[${std.text.join(lease_parts, ",")}],\"view_layer\":$view_layer_json,\"clearance\":$clearance_json}"
 }
 
 pub fn tool_native_engine_status(args: str) -> str needs { std.sys.Clock } {

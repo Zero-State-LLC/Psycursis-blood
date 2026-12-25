@@ -731,6 +731,11 @@ pub fn tool_cursor_lease(
         let _ = std.mem.replace(mut c.cursors[idx], next)
     }
     emit_event(mut c, "cursor_lease", .Some(chosen_id.clone()), "{\"owner\":\"${psy_domain.escape_json_str(owner)}\"}")
+    let bounds_json = match bounds_opt {
+        .Some(b) => std.json.encode(b),
+        .None => "null",
+    }
+    emit_event(mut c, "parcel.acquire", .Some(chosen_id.clone()), "{\"cursor_id\":\"${psy_domain.escape_json_str(chosen_id)}\",\"owner\":\"${psy_domain.escape_json_str(owner)}\",\"bounds\":$bounds_json}")
     std.json.encode(lease)
 }
 
@@ -739,6 +744,7 @@ pub fn tool_cursor_release(mut c: Coordinator, args: str) -> str needs { std.sys
     let owner_opt = json_str_opt(args, "owner")
     let kept: Vec<psy_types.CursorLease> = []
     let released: Vec<str> = []
+    let released_bounds: Vec<(str, psy_types.RegionBounds)> = []
     for i in 0..c.leases.len() {
         let l = c.leases[i]
         let match_c = match cid_opt {
@@ -751,9 +757,18 @@ pub fn tool_cursor_release(mut c: Coordinator, args: str) -> str needs { std.sys
         }
         if match_c && match_o && (cid_opt.is_some() || owner_opt.is_some()) {
             released.push(l.cursor_id.clone())
+            if l.bounds is .Some(b) {
+                released_bounds.push((l.cursor_id.clone(), b))
+            }
         } else {
             kept.push(l.clone())
         }
+    }
+    for i in 0..released_bounds.len() {
+        let (cid, b) = released_bounds[i]
+        let seal = psy_domain.ParcelSeal.new(cid.clone(), b, 1u64)
+        let payload = psy_domain.release_parcel(move seal)
+        emit_event(mut c, "parcel.release", .Some(cid.clone()), payload)
     }
     c.leases = kept
     for i in 0..released.len() {

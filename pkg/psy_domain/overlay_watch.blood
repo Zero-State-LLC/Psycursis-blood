@@ -1287,10 +1287,11 @@ r#"<!doctype html>
         <h2 class="section-heading">Clearance</h2>
         <span class="section-badge">LEDGER AUDIT</span>
       </div>
-      <div class="clearance-badges">
-        <span class="clearance-pill clearance-pill--pure">PURE · Policy &amp; Redaction</span>
-        <span class="clearance-pill clearance-pill--page">PAGE · Page Tools &amp; Stage</span>
-        <span class="clearance-pill clearance-pill--net">NET · Bearer Header · Origin Guard</span>
+      <div id="clearance-badges" class="clearance-badges">
+        <span id="clearance-pure" class="clearance-pill clearance-pill--pure">PURE · Policy &amp; Redaction</span>
+        <span id="clearance-page" class="clearance-pill clearance-pill--page">PAGE · Page Tools &amp; Stage</span>
+        <span id="clearance-net" class="clearance-pill clearance-pill--net">NET · Bearer Header · Origin Guard</span>
+        <span id="clearance-ratchet" class="clearance-pill" hidden></span>
       </div>
     </div>
     <div class="diag-grid">
@@ -1499,6 +1500,10 @@ r#"<!doctype html>
   const diagEscalations = document.getElementById('diag-escalations');
   const diagYield = document.getElementById('diag-yield');
   const diagSync = document.getElementById('diag-sync');
+  const clearancePure = document.getElementById('clearance-pure');
+  const clearancePage = document.getElementById('clearance-page');
+  const clearanceNet = document.getElementById('clearance-net');
+  const clearanceRatchet = document.getElementById('clearance-ratchet');
 
   const clearNode = (el) => { el.replaceChildren(); };
 
@@ -1573,14 +1578,36 @@ r#"<!doctype html>
     renderActiveView();
   };
 
+  const syncViewLayer = () => {
+    if (!state.connected) return;
+    fetch('/control/view', {
+      method: 'POST',
+      headers: authHeaders(true),
+      body: JSON.stringify({
+        aperture: state.aperture,
+        finish: state.finish,
+        polarity: state.polarityOpt || state.polarity,
+      }),
+    }).catch(() => {});
+  };
+
   document.querySelectorAll('#aperture-cells button[data-aperture]').forEach((b) => {
-    b.addEventListener('click', () => applyAperture(Number(b.dataset.aperture), true));
+    b.addEventListener('click', () => {
+      applyAperture(Number(b.dataset.aperture), true);
+      syncViewLayer();
+    });
   });
   document.querySelectorAll('#finish-cells button[data-finish]').forEach((b) => {
-    b.addEventListener('click', () => applyFinish(b.dataset.finish, true));
+    b.addEventListener('click', () => {
+      applyFinish(b.dataset.finish, true);
+      syncViewLayer();
+    });
   });
   document.querySelectorAll('#polarity-cells button[data-polarity-opt]').forEach((b) => {
-    b.addEventListener('click', () => applyPolarity(b.dataset.polarityOpt, true));
+    b.addEventListener('click', () => {
+      applyPolarity(b.dataset.polarityOpt, true);
+      syncViewLayer();
+    });
   });
   if (darkMql && darkMql.addEventListener) {
     darkMql.addEventListener('change', () => {
@@ -1668,6 +1695,15 @@ r#"<!doctype html>
       diagEscalations.textContent = '--';
       diagYield.textContent = 'Inactive';
       diagSync.textContent = '--';
+      if (clearancePure) clearancePure.textContent = 'PURE · Policy & Redaction';
+      if (clearancePage) clearancePage.textContent = 'PAGE · Page Tools & Stage';
+      if (clearanceNet) clearanceNet.textContent = 'NET · Bearer Header · Origin Guard';
+      if (clearanceRatchet) {
+        clearanceRatchet.hidden = true;
+        clearanceRatchet.textContent = '';
+        clearanceRatchet.style.borderColor = '';
+        clearanceRatchet.style.color = '';
+      }
       pauseBtn.disabled = true;
       pauseBtn.textContent = 'Pause';
       pauseBtn.dataset.state = 'open';
@@ -1687,6 +1723,66 @@ r#"<!doctype html>
       ? Math.round(Number(t.human_bubble.x || 0)) + ', ' + Math.round(Number(t.human_bubble.y || 0)) + ' (r' + Math.round(Number(t.human_bubble.radius || 72)) + ')'
       : 'Inactive';
     diagSync.textContent = state.lastSyncLabel;
+
+    // Wire live clearance telemetry into Aperture 3 Clearance strip
+    const cl = t.clearance;
+    if (cl && typeof cl === 'object') {
+      if (clearancePure) {
+        const pp = cl.pure_packages;
+        if (pp !== undefined && pp !== null && pp !== '') {
+          const ppText = Array.isArray(pp) ? pp.join(', ') : String(pp);
+          clearancePure.textContent = 'PURE · ' + ppText;
+        } else {
+          clearancePure.textContent = 'PURE · Policy & Redaction';
+        }
+      }
+      if (clearancePage) {
+        if (cl.mode !== undefined && cl.mode !== null && cl.mode !== '') {
+          clearancePage.textContent = 'PAGE · ' + String(cl.mode).toUpperCase();
+        } else {
+          clearancePage.textContent = 'PAGE · Page Tools & Stage';
+        }
+      }
+      if (clearanceNet) {
+        if (cl.net !== undefined && cl.net !== null && cl.net !== '') {
+          clearanceNet.textContent = 'NET · ' + String(cl.net);
+        } else {
+          clearanceNet.textContent = 'NET · Bearer Header · Origin Guard';
+        }
+      }
+      if (clearanceRatchet) {
+        if (cl.ratchet !== undefined && cl.ratchet !== null && cl.ratchet !== '') {
+          const rState = String(cl.ratchet).toLowerCase();
+          clearanceRatchet.hidden = false;
+          clearanceRatchet.textContent = 'RATCHET · ' + String(cl.ratchet).toUpperCase();
+          if (rState === 'blocked' || rState === 'tamper' || rState === 'engaged') {
+            clearanceRatchet.style.borderColor = 'var(--psy-crimson)';
+            clearanceRatchet.style.color = 'var(--psy-crimson)';
+          } else if (rState === 'tightened' || rState === 'warn') {
+            clearanceRatchet.style.borderColor = 'var(--psy-amber)';
+            clearanceRatchet.style.color = 'var(--psy-amber)';
+          } else {
+            clearanceRatchet.style.borderColor = 'var(--psy-emerald)';
+            clearanceRatchet.style.color = 'var(--psy-emerald)';
+          }
+        } else {
+          clearanceRatchet.hidden = true;
+          clearanceRatchet.textContent = '';
+          clearanceRatchet.style.borderColor = '';
+          clearanceRatchet.style.color = '';
+        }
+      }
+    } else {
+      if (clearancePure) clearancePure.textContent = 'PURE · Policy & Redaction';
+      if (clearancePage) clearancePage.textContent = 'PAGE · Page Tools & Stage';
+      if (clearanceNet) clearanceNet.textContent = 'NET · Bearer Header · Origin Guard';
+      if (clearanceRatchet) {
+        clearanceRatchet.hidden = true;
+        clearanceRatchet.textContent = '';
+        clearanceRatchet.style.borderColor = '';
+        clearanceRatchet.style.color = '';
+      }
+    }
 
     if (escCount > 0) {
       statGate.textContent = 'Blocked (' + escCount + ')';
@@ -1839,6 +1935,85 @@ r#"<!doctype html>
     }
 
     const t = state.telemetry;
+
+    // Aperture 1+: Parcel lease bounding rectangles from live leases
+    if (ap >= 1 && t && Array.isArray(t.leases)) {
+      for (const lease of t.leases) {
+        const b = lease && lease.bounds;
+        if (!b) continue;
+        const bx = Number(b.x);
+        const by = Number(b.y);
+        const bw = Number(b.width);
+        const bh = Number(b.height);
+        if (!Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bw) || !Number.isFinite(bh) || bw <= 0 || bh <= 0) {
+          continue;
+        }
+        const lx = ox + bx * scale;
+        const ly = oy + by * scale;
+        const lw = bw * scale;
+        const lh = bh * scale;
+        const parcelStroke = fin === 'optic' ? p.teal : p.accent;
+
+        ctx.save();
+        if (fin !== 'line') {
+          ctx.fillStyle = p.dark ? 'rgba(45,212,191,0.08)' : 'rgba(13,148,136,0.06)';
+          ctx.fillRect(lx, ly, lw, lh);
+        }
+        ctx.strokeStyle = parcelStroke;
+        ctx.lineWidth = fin === 'optic' ? 1.75 : 1.25;
+        if (fin === 'optic') {
+          ctx.shadowColor = p.teal;
+          ctx.shadowBlur = 6;
+        } else {
+          ctx.setLineDash([5, 3]);
+        }
+        ctx.strokeRect(lx, ly, lw, lh);
+        ctx.setLineDash([]);
+        ctx.shadowBlur = 0;
+
+        // Subtle PARCEL tag (owner or cursor_id)
+        const ownerTxt = String(lease.owner || lease.cursor_id || 'lease');
+        const pLbl = 'PARCEL · ' + ownerTxt;
+        ctx.font = '700 9px ' + p.font;
+        const ptw = ctx.measureText(pLbl).width + 10;
+        const pty = Math.max(4, ly - 15);
+        ctx.fillStyle = p.tagBg;
+        ctx.strokeStyle = parcelStroke;
+        ctx.lineWidth = 1;
+        ctx.fillRect(lx, pty, ptw, 14);
+        ctx.strokeRect(lx, pty, ptw, 14);
+        ctx.fillStyle = parcelStroke;
+        ctx.fillText(pLbl, lx + 5, pty + 10);
+
+        // Faceted diamond Parcel Seal marker in glass / optic finishes
+        if (fin === 'glass' || fin === 'optic') {
+          const sx = Math.min(w - 8, lx + lw - 2);
+          const sy = Math.max(8, ly + 2);
+          const sr = fin === 'optic' ? 6 : 5;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - sr);
+          ctx.lineTo(sx + sr, sy);
+          ctx.lineTo(sx, sy + sr);
+          ctx.lineTo(sx - sr, sy);
+          ctx.closePath();
+          ctx.fillStyle = fin === 'optic' ? p.teal : p.accent;
+          ctx.fill();
+          ctx.strokeStyle = p.dark ? '#0B1018' : '#FFFFFF';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          // Inner facet highlight
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - sr);
+          ctx.lineTo(sx + sr * 0.45, sy - sr * 0.1);
+          ctx.lineTo(sx, sy + sr * 0.35);
+          ctx.lineTo(sx - sr * 0.45, sy - sr * 0.1);
+          ctx.closePath();
+          ctx.fillStyle = fin === 'optic' ? 'rgba(255,255,255,0.62)' : 'rgba(255,255,255,0.42)';
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
 
     // Yield Field exclusion halo (always shown when active across all apertures)
     if (t && t.human_bubble && t.human_bubble.active) {

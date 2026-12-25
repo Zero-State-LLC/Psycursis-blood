@@ -23,6 +23,12 @@ Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `p
 - **`WsClient` (`pkg/psy_net/ws.blood`)**, **`CdpSession` (`pkg/psy_net/cdp.blood`)**, and **`Coordinator` (`pkg/psy_coord/coord.blood`)** are `linear struct`s.
 - Sockets cannot be silently leaked: `Coordinator.close(move c)` explicitly closes any active `CdpSession` and `WsClient`.
 - In-place CDP session calls temporarily extract `Option<CdpSession>` via `std.mem.replace`, execute, and restore via `put_cdp_session`.
+- **Pure Linear Parcel Ownership (`pkg/psy_domain/parcel_sightlines.blood`, `caps: []`):**
+  - `ParcelSeal` and `MitosisShard` are pure `linear struct`s enforcing compile-time exclusive zone ownership.
+  - `split_mitosis` consumes a parent `ParcelSeal` into left/right `MitosisShard`s preserving `epoch`; `merge_mitosis` consumes two shards into their bounding union advancing `epoch`; `release_parcel` consumes a seal to emit a redacted `parcel.release` JSON payload.
+  - `TrueingFailure` (`Occluded`, `Drifted`, `PolicyDenied`, `RatchetTripped`, `LeaseExpired`) maps exhaustively via `directive_for_failure` to `OverlayDirective` (`FocusLensPeel`, `TrueingArc`, `SightlineDenied`, `EngagePawlCatch`, `YieldAndDim`, tagged by `directive_tag`).
+  - `score_sightlines_seeded` deterministically scores `SightlineCandidate` entries into `SightlineBranch` records (`"selected"`, `"suboptimal"`, or `"denied"`) using a pure `xorshift64` PRNG (no `std.sys.Random` capability).
+  - `ViewLayerConfig` + `normalize_view_layer` clamp `aperture` to `0..=3`, normalize `finish` to `"line" | "glass" | "optic"` (default `"glass"`), and normalize `polarity` to `"light" | "dark" | "auto"` (default `"auto"`).
 
 ## Honest 4-Tier Execution Model
 
@@ -36,14 +42,32 @@ Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `p
 - **Header-only Bearer Auth:** HTTP routes (except public `GET /health`) require `Authorization: Bearer <token>` using constant-time comparison; URL query tokens (`?token=`) return `401`.
 - **Origin Allowlist & Non-Loopback Guard:** Disallowed `Origin` headers return `403`. Non-loopback HTTP binds refuse to start without `--auth-token` unless explicitly overridden.
 - **SSRF, URL & Path Traversal Guards:** `is_url_allowed`, `FleetMesh`, and `AgUiVisualBridge` reject `file:`, `javascript:`, `data:`, and `vbscript:` schemes, embedded `@` credentials, and `\` authority confusion (before any truncation), plus plaintext remote HTTP with Bearer tokens. Static deck serving rejects `..`, `%2e%2e`, `\`, null bytes, and absolute paths. `tool_fleet_manage(register_node)` forwards `auth_token`/`token`, `weight`, `max_browsers`, and `tags` to `mesh_dispatch`.
-- **Zero Unsafe DOM Sinks & Profile Guards:** `assets/overlay/*.js`, `assets/decks/*`, `WEBMCP_BOOTSTRAP_JS`, and Hallmark v2.0.0 Wayfind `/watch` HTML/JS (`sloplint`: `0 FAIL, 0 WARN`, zero external CDNs) contain zero `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval(`, or `new Function`. `/control/{act,bubble,command,approve-esc,playbook,webmcp}` enforce `--tool-profile` (`403`), and forged/unknown `Mcp-Session-Id` returns `404`.
+- **Zero Unsafe DOM Sinks & Profile Guards:** `assets/overlay/*.js`, `assets/decks/*`, `WEBMCP_BOOTSTRAP_JS`, and Hallmark v2.0.0 Wayfind **Swarmsight** `/watch` HTML/JS (`sloplint`: `0 FAIL, 0 WARN`, zero external CDNs) contain zero `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval(`, or `new Function`. `/control/{act,bubble,command,approve-esc,playbook,webmcp}` enforce `--tool-profile` (`403`), and forged/unknown `Mcp-Session-Id` returns `404`.
 - **Secret Redaction & Pre-Alpha Crypto Notice:** `TraceRecorder`, `SessionVault`, `SwarmBlackboard`, and `cdp_extract` redact tokens/keys/passwords. Blood's `std.crypto` is pre-alpha/unaudited per upstream docs; `AuthProfileStore` documents this explicitly.
 
-## Browser-Side Assets & `/watch` Mission Control
+## Browser-Side Assets & Swarmsight (`/watch`)
 
-- `pkg/psy_domain/overlay_watch.blood` — Self-contained **Hallmark v2.0.0 Wayfind** (`platform` colourway, `app` scope) `/watch` Mission Control UI: daylight cool grey paper, blue-black ink, cobalt live/primary control, amber departure-board numerals, `Viewport` (`640×360` contain projection + per-cursor RGB PNG markers via `parse_hex_rgb`), `2D Map`, `3D Strata`, Smart-Act (`cursor_id` + `intent`, honest `"ok":false` handling), WebMCP (`tool_name`), and continuous `/events/recent` polling.
+- `pkg/psy_domain/overlay_watch.blood` — Self-contained **Hallmark v2.0.0 Wayfind** dual-polarity **Swarmsight** (`/watch`) console (`scope: app`, zero CDNs, zero unsafe DOM sinks):
+  - **Dual-polarity theme:** Daylight (`#ECEFF3`, `#0D1520`, `#1B5CFF`, `#D97706`) and Obsidian Night (`#0B1018`, `#E8EEF7`, `#2E74FF`, `#F59E0B`), plus `Auto` luminance adaptation and invariant crimson/emerald **Pawl Catch** / **Ratchet 12** accents.
+  - **Independent controls (`Aperture × Finish × Polarity`):** `Aperture` (`0 Quiet` · `1 Working` · `2 Forecast` · `3 Full`), `Finish` (`Line` · `Glass` · `Optic`), and `Polarity` (`Day` · `Night` · `Auto`).
+  - **Three live views:** `Viewport` (`640×360` contain projection + per-cursor RGB PNG markers via `parse_hex_rgb`), `2D Map`, and `3D Strata`.
+  - **Live operational & event wiring:** Smart-Act / Direct bar (`cursor_id` + `intent`, honest `"ok":false` handling), WebMCP (`tool_name`), live `/control/view` endpoint (for `ViewLayerConfig` synchronization), and continuous `/events/recent` polling carrying `parcel.acquire`, `parcel.release`, `sightlines`, `view_layer`, and `trueing` events.
 - `assets/overlay/*.js` — 9 modular WebGL2/Canvas2D closed-ShadowRoot overlay modules (compacted by `psy_domain.compact_js_module`, 0 unsafe sinks).
-- `assets/decks/*` — Interactive showcase decks (`obstacle_course.html`, `swarm_playground.html`, `trace_cinema.html`, shared CSS/JS) served via `--serve-decks` (0 unsafe DOM sinks).
+- `assets/decks/*` — Unified dual-polarity interactive showcase decks (**Trace Loom** `trace_cinema.html`, **Swarm Playground** `swarm_playground.html`, and **Obstacle Course** `obstacle_course.html`, plus shared CSS/JS) served via `--serve-decks` (0 unsafe DOM sinks).
+
+## Automated Ratchet & CI (`pawl-blood`)
+
+- **`pawl.toml`:** `Zero-State-LLC/pawl-blood` (`v0.4.0` / Pawl `0.6.1` schema) configuration defining `[preflight].commands` (`blood check`, `blood test --release`), `[guard].extra_protected` (including `.github/workflows/ci.yml`, `scripts/gates/*.sh`, `pkg/psy_domain/parcel_sightlines.blood`, `pkg/psy_mcp/catalog.blood`, and `pawl.toml`), and five ratchet metrics:
+  - `overlay_unsafe_dom_sinks` (`down`, tolerance `0`)
+  - `swarmsight_forbidden_ui_labels` (`down`, tolerance `0` — scans both `render_watch_html()` in `pkg/psy_domain/overlay_watch.blood` and every `assets/decks/*.html` deck for `"Mission Control"` and `"Blood"`)
+  - `pure_caps_packages` (`up`, tolerance `0`)
+  - `mcp_tool_count` (`up`, tolerance `0`)
+  - `overlay_bundle_bytes` (`down`, tolerance `16384`)
+- **`PAWL_DEBT.md`:** Append-only baseline change log reviewed whenever a ratchet entry is loosened.
+- **`scripts/gates/g10_pawl_blood.sh`:** Runs `pawl-blood check --json` (writing `.pawl/last-report.json`) and, off `main`, `pawl-blood guard --base main --replay --json` (writing `.pawl/last-guard.json`). Falls back cleanly to `tomllib` validation with `SKIP` when `pawl-blood` is unavailable locally.
+- **`.github/workflows/ci.yml`:** Two `ubuntu-latest` jobs triggered on `push` / `pull_request` to `main`:
+  - `blood-gates` — runs `g1_workspace.sh` through `g6_mcp_parity.sh`, `g8_cli_daemon.sh`, and `g9_quality.sh`.
+  - `pawl-blood-ratchet` — mirrors upstream `Zero-State-LLC/pawl-blood` CI (`llvm-18` / `clang-18` / `lld-18` + pinned `jkindrix/blood` commit `3ceccbd2d0a57d43bf6d45a197fdc90d553eddf2` with SHA-256 verification), builds and unit-tests `pawl-blood`, runs `g10_pawl_blood.sh`, and uploads `.pawl/last-report.json` / `.pawl/last-guard.json` as an artifact.
 
 ## Companion Reference
 

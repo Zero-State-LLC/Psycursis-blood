@@ -31,7 +31,7 @@ name = "swarmsight_forbidden_ui_labels"
 command = [
     "python3",
     "-c",
-    'import json, re, sys; txt = open("pkg/psy_domain/overlay_watch.blood", encoding="utf-8").read(); m = re.search(r"pub fn render_watch_html\(\) -> str \{\s*r#\"(.*?)\"#\s*\}", txt, re.S); sys.exit(1) if not m else None; body = m.group(1); n = len(re.findall(r"Mission Control|\bBlood\b", body)); print(json.dumps({"value": n}))',
+    'import glob, json, os, re, sys; txt = open("pkg/psy_domain/overlay_watch.blood", encoding="utf-8").read(); m = re.search(r"pub fn render_watch_html\(\) -> str \{\s*r#\"(.*?)\"#\s*\}", txt, re.S); sys.exit(1) if not m else None; decks = sorted(p for p in glob.glob("assets/decks/*.html") if os.path.isfile(p)); sys.exit(1) if not decks else None; rx = re.compile(r"Mission Control|\bBlood\b"); n = len(rx.findall(m.group(1))) + sum(len(rx.findall(open(f, encoding="utf-8").read())) for f in decks); print(json.dumps({"value": n}))',
 ]
 direction = "down"
 extract = "json:value"
@@ -76,6 +76,7 @@ tolerance = 16384
 
 [guard]
 extra_protected = [
+    ".github/workflows/ci.yml",
     "scripts/gates/*.sh",
     "pkg/psy_domain/parcel_sightlines.blood",
     "pkg/psy_mcp/catalog.blood",

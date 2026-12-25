@@ -1,0 +1,169 @@
+# CI verification gates and pawl-blood ratchet for Psycursis-blood.
+# The pawl-blood-ratchet job mirrors Zero-State-LLC/pawl-blood's LLVM 18 +
+# pinned jkindrix/blood bootstrap setup.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_COMMIT: "3ceccbd2d0a57d43bf6d45a197fdc90d553eddf2"
+  BLOOD_SEED_SHA256: "ad7067b6cb3024abcdb5f7c6b1dd121839690b82f2645e1a1051a260145ca822"
+  BLOOD_RUNTIME_SHA256: "b46bfbc68f268cec4dd4fd26ea4fe9772cf435adc4cfe4d52c75d0a9ffe91ae0"
+  BLOOD_ROOT: /tmp/pawl-blood-deps/blood
+  BLOOD_RUST_RUNTIME: /tmp/pawl-blood-deps/blood/bootstrap/libblood_runtime_blood.a
+  PAWL_BLOOD_DIR: /tmp/pawl-blood-deps/pawl-blood
+
+jobs:
+  blood-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Clang and build dependencies
+        run: |
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            echo 'http://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+          fi
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|http://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
+          fi
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends clang lld python3 git curl ca-certificates
+          clang --version
+          python3 --version
+
+      - name: Check Blood workspace compiler
+        run: |
+          # Note: the upstream workspace-capable Blood CLI installer URL (e.g. anomalyco/blood)
+          # is not pinned in this repository yet. Add "$HOME/.blood/bin" to PATH and fail
+          # explicitly if `blood` is not pre-installed or provisioned by runner setup.
+          export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          if ! command -v blood >/dev/null 2>&1; then
+            echo "::error::Workspace-capable 'blood' CLI not found on PATH ($HOME/.blood/bin or $HOME/.local/bin). Pin the Blood installer step once an official release URL is published." >&2
+            exit 1
+          fi
+          blood --version
+
+      - name: Run Blood verification gates (G1-G6, G8, G9)
+        run: |
+          sh scripts/gates/g1_workspace.sh
+          sh scripts/gates/g2_vision.sh
+          sh scripts/gates/g3_domain.sh
+          sh scripts/gates/g4_storage.sh
+          sh scripts/gates/g5_net.sh
+          sh scripts/gates/g6_mcp_parity.sh
+          sh scripts/gates/g8_cli_daemon.sh
+          sh scripts/gates/g9_quality.sh
+
+  pawl-blood-ratchet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install LLVM 18
+        run: |
+          # GitHub-hosted images can stall on a slow Azure Ubuntu mirror.
+          # Prefer the main archive and bound apt waits so the 30-minute job can finish.
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            echo 'http://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+          fi
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|http://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
+          fi
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends llvm-18 clang-18 lld-18
+          test -x /usr/lib/llvm-18/bin/llc
+          test -x /usr/lib/llvm-18/bin/clang
+          test -x /usr/bin/llc-18
+          test -x /usr/bin/clang-18
+          test -x /usr/bin/ld.lld-18
+          /usr/bin/llc-18 --version
+          /usr/bin/clang-18 --version
+          /usr/bin/ld.lld-18 --version
+
+      - name: Restore pinned Blood compiler cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/pawl-blood-deps/blood
+          key: blood-${{ env.BLOOD_COMMIT }}-${{ env.BLOOD_SEED_SHA256 }}-${{ runner.arch }}
+
+      - name: Fetch and verify pinned jkindrix/blood compiler
+        run: |
+          mkdir -p /tmp/pawl-blood-deps
+          need_fetch=0
+          if [ ! -x "$BLOOD_ROOT/bootstrap/seed" ] || [ ! -f "$BLOOD_ROOT/bootstrap/libblood_runtime_blood.a" ]; then
+            need_fetch=1
+          elif ! echo "$BLOOD_SEED_SHA256  $BLOOD_ROOT/bootstrap/seed" | sha256sum -c -; then
+            need_fetch=1
+          elif ! echo "$BLOOD_RUNTIME_SHA256  $BLOOD_ROOT/bootstrap/libblood_runtime_blood.a" | sha256sum -c -; then
+            need_fetch=1
+          elif ! git -C "$BLOOD_ROOT" rev-parse --verify HEAD >/dev/null 2>&1; then
+            need_fetch=1
+          elif [ "$(git -C "$BLOOD_ROOT" rev-parse HEAD)" != "$BLOOD_COMMIT" ]; then
+            need_fetch=1
+          fi
+          if [ "$need_fetch" -eq 1 ]; then
+            rm -rf "$BLOOD_ROOT"
+            git clone --filter=blob:none --no-checkout https://github.com/jkindrix/blood.git "$BLOOD_ROOT"
+            git -C "$BLOOD_ROOT" fetch --depth 1 origin "$BLOOD_COMMIT"
+            git -C "$BLOOD_ROOT" checkout --detach "$BLOOD_COMMIT"
+          fi
+          test "$(git -C "$BLOOD_ROOT" rev-parse HEAD)" = "$BLOOD_COMMIT"
+          chmod +x "$BLOOD_ROOT/bootstrap/seed"
+          echo "$BLOOD_SEED_SHA256  $BLOOD_ROOT/bootstrap/seed" | sha256sum -c -
+          echo "$BLOOD_RUNTIME_SHA256  $BLOOD_ROOT/bootstrap/libblood_runtime_blood.a" | sha256sum -c -
+
+      - name: Checkout Zero-State-LLC/pawl-blood
+        run: |
+          rm -rf "$PAWL_BLOOD_DIR"
+          git clone --depth 1 https://github.com/Zero-State-LLC/pawl-blood.git "$PAWL_BLOOD_DIR"
+
+      - name: Build pawl-blood
+        working-directory: /tmp/pawl-blood-deps/pawl-blood
+        run: ./scripts/build.sh
+
+      - name: Run pawl-blood unit tests
+        working-directory: /tmp/pawl-blood-deps/pawl-blood
+        run: ./scripts/test_unit.sh
+
+      - name: Run G10 pawl-blood ratchet and tamper guard
+        run: |
+          # pawl.toml [preflight].commands invoke `blood check` and `blood test --release`
+          # (the workspace-capable Blood CLI, distinct from jkindrix/blood's bootstrap seed
+          # compiler used to build pawl-blood above).
+          export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
+          if ! command -v blood >/dev/null 2>&1; then
+            echo "::error::Workspace-capable 'blood' CLI not found on PATH for pawl.toml [preflight].commands." >&2
+            exit 1
+          fi
+          PAWL_BLOOD_BIN="$PAWL_BLOOD_DIR/build/pawl-blood" sh scripts/gates/g10_pawl_blood.sh
+
+      - name: Upload pawl-blood report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pawl-blood-report
+          path: |
+            .pawl/last-report.json
+            .pawl/last-guard.json
+          if-no-files-found: ignore

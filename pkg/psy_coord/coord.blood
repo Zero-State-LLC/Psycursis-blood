@@ -50,6 +50,9 @@ pub linear struct Coordinator {
     pub noca_backend: psy_backends.NocaLiteBackend,
     pub pool_active: bool,
     pub overlay_injected: bool,
+    pub view_aperture: u8 = 2u8,
+    pub view_finish: str = "glass",
+    pub view_polarity: str = "light",
     priv contexts: Map<str, str>,
     priv hotfixes: Map<str, str>,
     priv network_capturing: bool,
@@ -542,6 +545,20 @@ pub fn check_lease_access(
             return
         }
     }
+}
+
+pub fn set_view_layer(
+    mut c: Coordinator,
+    aperture: u8,
+    finish: str,
+    polarity: str,
+) -> psy_domain.ViewLayerConfig needs { std.sys.Clock } {
+    let cfg = psy_domain.normalize_view_layer(aperture, finish, polarity)
+    c.view_aperture = cfg.aperture
+    c.view_finish = cfg.finish.clone()
+    c.view_polarity = cfg.polarity.clone()
+    emit_event(mut c, "view_layer", .None, std.json.encode(cfg))
+    cfg
 }
 
 pub fn put_cdp_session(mut c: Coordinator, move s: psy_net.CdpSession) needs { std.sys.Net, std.sys.Random } {

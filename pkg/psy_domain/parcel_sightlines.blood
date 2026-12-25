@@ -9,6 +9,19 @@ pub linear struct ParcelSeal {
     pub epoch: u64,
 }
 
+/// Construct a new linear `ParcelSeal` ownership token.
+pub fn ParcelSeal.new(
+    cursor_id: str,
+    bounds: psy_types.RegionBounds,
+    epoch: u64,
+) -> ParcelSeal {
+    ParcelSeal {
+        cursor_id: cursor_id.clone(),
+        bounds,
+        epoch,
+    }
+}
+
 /// Pure linear shard produced by splitting a parent `ParcelSeal`.
 pub linear struct MitosisShard {
     pub parent_id: str,

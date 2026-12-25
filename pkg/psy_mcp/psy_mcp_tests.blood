@@ -106,3 +106,25 @@ test "run_doctor reports 15/35/47/75 and self_test ok" {
         }?
     }
 }
+
+test "POST /control/view returns normalized view layer and blocked /control/pawl emits trueing" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_mcp_view_pawl_") { root =>
+            let c = psy_coord.Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let cfg = McpServerConfig.default()
+            let view_resp = handle_control_post(mut c, cfg, "/control/view", r#"{"aperture":7,"finish":"OPTIC","polarity":"DARK"}"#)
+            assert view_resp.status == 200
+            let view_body = psy_net.bytes_to_str_lossy(view_resp.body.view_of())
+            assert view_body.contains("\"aperture\":3")
+            assert view_body.contains("\"finish\":\"optic\"")
+            assert view_body.contains("\"polarity\":\"dark\"")
+
+            let pawl_resp = handle_control_post(mut c, cfg, "/control/pawl", r#"{"cursor_id":"AI-17","schema_version":1,"kind":"guard","status":"fail","rules":[{"rule":"NEW_ERROR","message":"boom"}]}"#)
+            assert pawl_resp.status == 200
+            let trueing_evs = c.event_bus.recent(10, .Some("trueing"))
+            assert trueing_evs.len() == 1
+            assert trueing_evs[0].payload_json.contains("engage_pawl_catch")
+            c.close()
+        }?
+    }
+}
