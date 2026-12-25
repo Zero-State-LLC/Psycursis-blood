@@ -117,22 +117,47 @@ r#"<!doctype html>
 <meta name="description" content="Psycursis Swarmsight dual-polarity live cursor swarm console with Viewport, 2D Map, 3D Strata, Page Tools, Ledger, Direct bar, and Event Stream (AG-UI 1.0)." />
 <title>Psycursis Swarmsight</title>
 <style>
+  /* Hallmark · checked: 2026-12-25 · genre: modern-minimal · built: the project · redesign: polish · scope: app · v2.0.0 */
   /* Hallmark · v2.0.0 · wayfind: platform · scope: app · seed psycursis-swarmsight-live-2e9f·175c6536·2026-12-25·r0 · hero: workbench · nav: top-bar · footer: none */
   /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · dual-polarity adaptive paper/obsidian chrome, crisp Ledger departure strip, independent Aperture/Finish/Polarity dials, and square 2px bordered optical stage */
-  /* Hallmark · waive 64 · Wayfind material uses crisp geometric sans labels paired with tabular monospace telemetry figures across every departure-board cell and table */
+  /* Hallmark · waive 64 · telemetry readouts, coordinates, and live status chips are operational instrumentation · Swarmsight console chrome uses monospace for live instrument precision */
   /* Hallmark · answered F4 · edge-joined cell strips fill only the active cell; Connect is the single cobalt primary action */
-  :root,
-  [data-polarity="light"] {
+  :root {
     color-scheme: light;
     --psy-paper: #ECEFF3;
     --psy-surface: #FFFFFF;
     --psy-ink: #0D1520;
     --psy-ink-muted: #4A5568;
-    --psy-cobalt: #1B5CFF;
+    --psy-cobalt: #1d4ed8;
+    --psy-cobalt-fill: #1d4ed8;
+    --psy-cobalt-fill-hover: #0D1520;
+    --psy-cobalt-ink: #1d4ed8;
+    --psy-accent-ink: #ffffff;
     --psy-amber: #D97706;
+    --psy-amber-fill: #92400e;
+    --psy-amber-ink: #92400e;
     --psy-teal: #0D9488;
+    --psy-teal-ink: #0f766e;
     --psy-crimson: #DC2626;
+    --psy-crimson-fill: #b91c1c;
+    --psy-crimson-ink: #b91c1c;
     --psy-emerald: #059669;
+    --psy-emerald-fill: #047857;
+    --psy-emerald-ink: #047857;
+    --tier-exact-ink: #047857;
+    --tier-exact-bg: rgba(4, 120, 87, 0.08);
+    --tier-model-ink: #1d4ed8;
+    --tier-model-bg: rgba(29, 78, 216, 0.08);
+    --tier-open-ink: #92400e;
+    --tier-open-bg: rgba(146, 64, 14, 0.08);
+    --selection-ink: #0D1520;
+    --optic-sheen: rgba(255, 255, 255, 0.28);
+    --conn-live-bg: rgba(4, 120, 87, 0.26);
+    --conn-err-bg: rgba(185, 28, 28, 0.28);
+    --alert-bg: rgba(185, 28, 28, 0.12);
+    --row-hover-bg: rgba(29, 78, 216, 0.06);
+    --row-probed-bg: rgba(29, 78, 216, 0.11);
+    --pill-dark-bg: var(--psy-paper);
     --psy-rule-w: 1px;
     --psy-frame-w: 2px;
 
@@ -166,20 +191,20 @@ r#"<!doctype html>
     --color-paper-2: #DFE5EE;
     --color-paper-3: var(--psy-surface);
     --color-ink: var(--psy-ink);
-    --color-ink-2: #1E293B;
+    --color-ink-2: #1B2638;
     --color-muted: var(--psy-ink-muted);
     --color-rule: #C5CDD9;
     --color-ink-rule: rgba(236, 239, 243, 0.22);
-    --color-accent: var(--psy-cobalt);
+    --color-accent: var(--psy-cobalt-fill);
     --color-accent-2: var(--psy-amber);
-    --color-accent-ink: #FFFFFF;
-    --color-focus: var(--psy-cobalt);
-    --color-error: var(--psy-crimson);
-    --color-success: var(--psy-emerald);
-    --color-teal: var(--psy-teal);
-    --color-amber: var(--psy-amber);
-    --color-crimson: var(--psy-crimson);
-    --color-emerald: var(--psy-emerald);
+    --color-accent-ink: var(--psy-accent-ink);
+    --color-focus: var(--psy-cobalt-ink);
+    --color-error: var(--psy-crimson-ink);
+    --color-success: var(--psy-emerald-ink);
+    --color-teal: var(--psy-teal-ink);
+    --color-amber: var(--psy-amber-ink);
+    --color-crimson: var(--psy-crimson-ink);
+    --color-emerald: var(--psy-emerald-ink);
 
     --board-bg: #0D1520;
     --board-ink: #ECEFF3;
@@ -190,11 +215,11 @@ r#"<!doctype html>
     --surface-bar: rgba(223, 229, 238, 0.92);
     --surface-top: rgba(236, 239, 243, 0.92);
     --surface-glass: rgba(255, 255, 255, 0.78);
-    --optic-rim: rgba(27, 92, 255, 0.38);
-    --optic-glow: rgba(27, 92, 255, 0.14);
+    --optic-rim: rgba(29, 78, 216, 0.38);
+    --optic-glow: rgba(29, 78, 216, 0.14);
     --optic-inset: rgba(255, 255, 255, 0.9);
     --stage-grid: rgba(13, 21, 32, 0.08);
-    --yield-wash: rgba(217, 119, 6, 0.14);
+    --yield-wash: rgba(217, 119, 6, 0.12);
     --tag-bg: #FFFFFF;
     --tag-ink: #0D1520;
 
@@ -206,9 +231,9 @@ r#"<!doctype html>
     --radius-sm: 2px;
     --rule-hair: var(--psy-rule-w);
     --rule-bar: var(--psy-frame-w);
-    --tracking-display: 0.04em;
-    --tracking-label: 0.08em;
-    --display-weight: 800;
+    --tracking-display: -0.01em;
+    --tracking-label: 0;
+    --display-weight: 700;
   }
 
   [data-polarity="dark"] {
@@ -217,11 +242,36 @@ r#"<!doctype html>
     --psy-surface: #121926;
     --psy-ink: #E8EEF7;
     --psy-ink-muted: #8FA0B8;
-    --psy-cobalt: #2E74FF;
+    --psy-cobalt: #7aa2ff;
+    --psy-cobalt-fill: #1d4ed8;
+    --psy-cobalt-fill-hover: #1e40af;
+    --psy-cobalt-ink: #7aa2ff;
+    --psy-accent-ink: #ffffff;
     --psy-amber: #F59E0B;
+    --psy-amber-fill: #92400e;
+    --psy-amber-ink: #fbbf24;
     --psy-teal: #2DD4BF;
+    --psy-teal-ink: #2dd4bf;
     --psy-crimson: #EF4444;
+    --psy-crimson-fill: #b91c1c;
+    --psy-crimson-ink: #f87171;
     --psy-emerald: #10B981;
+    --psy-emerald-fill: #047857;
+    --psy-emerald-ink: #34d399;
+    --tier-exact-ink: #34d399;
+    --tier-exact-bg: rgba(16, 185, 129, 0.14);
+    --tier-model-ink: #7aa2ff;
+    --tier-model-bg: rgba(29, 78, 216, 0.22);
+    --tier-open-ink: #fbbf24;
+    --tier-open-bg: rgba(245, 158, 11, 0.14);
+    --selection-ink: #0D1520;
+    --optic-sheen: rgba(255, 255, 255, 0.25);
+    --conn-live-bg: rgba(16, 185, 129, 0.2);
+    --conn-err-bg: rgba(239, 68, 68, 0.22);
+    --alert-bg: rgba(239, 68, 68, 0.16);
+    --row-hover-bg: rgba(122, 162, 255, 0.12);
+    --row-probed-bg: rgba(122, 162, 255, 0.2);
+    --pill-dark-bg: rgba(18, 25, 38, 0.9);
     --psy-rule-w: 1px;
     --psy-frame-w: 1px;
 
@@ -233,28 +283,28 @@ r#"<!doctype html>
     --color-muted: var(--psy-ink-muted);
     --color-rule: rgba(232, 238, 247, 0.18);
     --color-ink-rule: rgba(232, 238, 247, 0.16);
-    --color-accent: var(--psy-cobalt);
+    --color-accent: var(--psy-cobalt-fill);
     --color-accent-2: var(--psy-amber);
-    --color-accent-ink: #FFFFFF;
-    --color-focus: var(--psy-cobalt);
-    --color-error: var(--psy-crimson);
-    --color-success: var(--psy-emerald);
-    --color-teal: var(--psy-teal);
-    --color-amber: var(--psy-amber);
-    --color-crimson: var(--psy-crimson);
-    --color-emerald: var(--psy-emerald);
+    --color-accent-ink: var(--psy-accent-ink);
+    --color-focus: var(--psy-cobalt-ink);
+    --color-error: var(--psy-crimson-ink);
+    --color-success: var(--psy-emerald-ink);
+    --color-teal: var(--psy-teal-ink);
+    --color-amber: var(--psy-amber-ink);
+    --color-crimson: var(--psy-crimson-ink);
+    --color-emerald: var(--psy-emerald-ink);
 
     --board-bg: #070B12;
     --board-ink: #E8EEF7;
     --board-muted: #8FA0B8;
     --board-rule: rgba(232, 238, 247, 0.14);
     --board-alert-bg: rgba(239, 68, 68, 0.18);
-    --board-alert-ink: #EF4444;
+    --board-alert-ink: #f87171;
     --surface-bar: rgba(24, 34, 51, 0.86);
     --surface-top: rgba(11, 16, 24, 0.88);
     --surface-glass: rgba(18, 25, 38, 0.78);
     --optic-rim: rgba(45, 212, 191, 0.42);
-    --optic-glow: rgba(46, 116, 255, 0.22);
+    --optic-glow: rgba(29, 78, 216, 0.24);
     --optic-inset: rgba(232, 238, 247, 0.12);
     --stage-grid: rgba(232, 238, 247, 0.06);
     --yield-wash: rgba(245, 158, 11, 0.14);
@@ -277,10 +327,10 @@ r#"<!doctype html>
     caret-color: var(--color-accent);
     transition: background-color var(--dur-short) var(--ease-out), color var(--dur-short) var(--ease-out);
   }
-  ::selection { background: var(--color-accent-2); color: #0D1520; }
+  ::selection { background: var(--color-accent-2); color: var(--selection-ink); }
   :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
   a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 0.16em; }
-  a:hover { color: var(--color-accent); }
+  a:hover { color: var(--color-focus); }
   h1, h2, h3 {
     margin: 0;
     font-family: var(--font-display);
@@ -288,6 +338,7 @@ r#"<!doctype html>
     font-synthesis: none;
     letter-spacing: var(--tracking-display);
     line-height: 1.1;
+    text-wrap: balance;
     overflow-wrap: break-word;
     min-width: 0;
   }
@@ -333,38 +384,39 @@ r#"<!doctype html>
     align-items: center;
     justify-content: space-between;
     gap: var(--space-xs) var(--space-md);
-    padding-block: 10px;
+    padding-block: var(--space-xs);
   }
   .brand {
     display: inline-flex;
-    align-items: baseline;
+    align-items: center;
     gap: var(--space-xs);
     white-space: nowrap;
   }
-  .brand-org {
-    font-size: 0.68rem;
-    font-weight: 700;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: var(--color-muted);
-  }
   .wordmark {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--space-2xs);
     font-size: var(--text-xl);
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-weight: 700;
+    letter-spacing: -0.01em;
     line-height: 1;
     color: var(--color-ink);
+  }
+  .brand-org {
+    font-size: inherit;
+    font-weight: inherit;
+    letter-spacing: inherit;
+    color: inherit;
   }
   .brand-mark {
     display: inline-block;
     width: 8px;
     height: 8px;
-    background: var(--color-accent);
-    transform: translateY(-1px);
+    background: var(--psy-cobalt-fill);
+    flex-shrink: 0;
   }
   [data-finish="optic"] .brand-mark {
-    box-shadow: 0 0 8px var(--color-accent);
+    box-shadow: 0 0 8px var(--psy-cobalt-ink);
   }
 
   .view-cells,
@@ -380,9 +432,8 @@ r#"<!doctype html>
     background: transparent;
     color: var(--color-ink);
     font-size: var(--text-xs);
-    font-weight: 800;
-    letter-spacing: var(--tracking-label);
-    text-transform: uppercase;
+    font-weight: 700;
+    letter-spacing: 0;
     line-height: 1;
     white-space: nowrap;
     cursor: pointer;
@@ -409,12 +460,12 @@ r#"<!doctype html>
     color: var(--color-paper);
   }
   [data-polarity="dark"] .view-cell[aria-pressed="true"] {
-    background: var(--color-accent);
-    border-color: var(--color-accent);
-    color: var(--color-accent-ink);
+    background: var(--psy-cobalt-fill);
+    border-color: var(--psy-cobalt-fill);
+    color: var(--psy-accent-ink);
   }
   [data-finish="optic"] .view-cell[aria-pressed="true"] {
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 0 10px var(--optic-glow);
+    box-shadow: inset 0 1px 0 var(--optic-sheen), 0 0 10px var(--optic-glow);
   }
   .view-cell[data-view="strata"][data-dim="true"] {
     color: var(--color-muted);
@@ -442,7 +493,7 @@ r#"<!doctype html>
     align-items: center;
     justify-content: space-between;
     gap: var(--space-xs) var(--space-md);
-    padding-block: 6px;
+    padding-block: var(--space-xs);
   }
   .dial-group-row {
     display: flex;
@@ -456,25 +507,25 @@ r#"<!doctype html>
     gap: var(--space-xs);
   }
   .dial-label {
-    font-size: 0.66rem;
-    font-weight: 800;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    font-family: var(--font-ui);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0;
     color: var(--color-muted);
     white-space: nowrap;
   }
   .dial-cell {
     height: var(--dial-h);
-    padding-inline: 9px;
+    padding-inline: var(--space-xs);
     border: var(--rule-hair) solid var(--color-ink);
     border-radius: var(--radius-card);
     background: var(--color-paper-3);
     color: var(--color-ink-2);
-    font-family: var(--font-mono);
-    font-size: 0.69rem;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    font-family: var(--font-ui);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0;
     line-height: 1;
     white-space: nowrap;
     cursor: pointer;
@@ -495,9 +546,9 @@ r#"<!doctype html>
   .dial-cell[aria-pressed="true"] {
     position: relative;
     z-index: var(--z-raised);
-    background: var(--color-accent);
-    border-color: var(--color-accent);
-    color: var(--color-accent-ink);
+    background: var(--psy-cobalt-fill);
+    border-color: var(--psy-cobalt-fill);
+    color: var(--psy-accent-ink);
   }
   [data-finish="line"] .dial-cell[aria-pressed="true"] {
     background: var(--color-ink);
@@ -505,16 +556,22 @@ r#"<!doctype html>
     color: var(--color-paper);
   }
   [data-finish="optic"] .dial-cell[aria-pressed="true"] {
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    box-shadow: inset 0 1px 0 var(--optic-sheen);
   }
   .dial-readout {
-    font-family: var(--font-mono);
-    font-size: 0.69rem;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-xs);
+    font-family: var(--font-ui);
+    font-size: 0.6875rem;
     font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    letter-spacing: 0;
     color: var(--color-muted);
     white-space: nowrap;
+  }
+  .dial-readout-seg + .dial-readout-seg {
+    padding-left: var(--space-xs);
+    border-left: var(--rule-hair) solid var(--color-rule);
   }
 
   .field {
@@ -553,9 +610,8 @@ r#"<!doctype html>
     background: transparent;
     color: var(--color-ink);
     font-size: var(--text-xs);
-    font-weight: 800;
-    letter-spacing: var(--tracking-label);
-    text-transform: uppercase;
+    font-weight: 700;
+    letter-spacing: 0;
     line-height: 1;
     white-space: nowrap;
     cursor: pointer;
@@ -572,31 +628,31 @@ r#"<!doctype html>
   }
   .btn[aria-busy="true"] { cursor: progress; }
   .btn--primary {
-    background: var(--color-accent);
-    border-color: var(--color-accent);
-    color: var(--color-accent-ink);
+    background: var(--psy-cobalt-fill);
+    border-color: var(--psy-cobalt-fill);
+    color: var(--psy-accent-ink);
   }
   .btn--primary:hover:not(:disabled) {
-    background: var(--color-ink);
-    border-color: var(--color-ink);
-    color: var(--color-paper);
+    background: var(--psy-cobalt-fill-hover);
+    border-color: var(--psy-cobalt-fill-hover);
+    color: var(--psy-accent-ink);
   }
   [data-polarity="dark"] .btn--primary:hover:not(:disabled) {
-    background: #1B5CFF;
-    border-color: #1B5CFF;
-    color: #FFFFFF;
+    background: var(--psy-cobalt-fill-hover);
+    border-color: var(--psy-cobalt-fill-hover);
+    color: var(--psy-accent-ink);
   }
   [data-finish="optic"] .btn--primary {
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 0 12px var(--optic-glow);
+    box-shadow: inset 0 1px 0 var(--optic-sheen), 0 0 12px var(--optic-glow);
   }
   .btn--sm {
     height: 28px;
-    padding-inline: 10px;
-    font-size: 0.68rem;
+    padding-inline: var(--space-sm);
+    font-size: 0.6875rem;
   }
   .btn[data-state="paused"] {
-    border-color: var(--color-crimson);
-    color: var(--color-crimson);
+    border-color: var(--color-error);
+    color: var(--color-error);
   }
 
   /* Ledger departure-board telemetry band */
@@ -620,8 +676,8 @@ r#"<!doctype html>
     display: flex;
     flex-direction: column;
     justify-content: center;
-    gap: 3px;
-    padding-block: 10px;
+    gap: var(--space-2xs);
+    padding-block: var(--space-xs);
     padding-inline: var(--space-md);
     border-right: var(--rule-hair) solid var(--board-rule);
     min-width: 0;
@@ -629,16 +685,16 @@ r#"<!doctype html>
   .board-cell:first-child { padding-left: 0; }
   .board-cell:last-child { border-right: 0; padding-right: 0; align-items: flex-end; text-align: right; }
   .board-label {
-    font-size: 0.66rem;
-    font-weight: 700;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    font-family: var(--font-ui);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0;
     color: var(--board-muted);
   }
   .board-value {
     font-family: var(--font-mono);
     font-size: var(--text-2xl);
-    font-weight: 800;
+    font-weight: 700;
     line-height: 1;
     color: var(--psy-amber);
     font-variant-numeric: tabular-nums;
@@ -646,8 +702,7 @@ r#"<!doctype html>
   .board-value--state {
     font-size: var(--text-lg);
     color: var(--psy-emerald);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    letter-spacing: 0;
   }
   .board-cell--alert {
     background: var(--board-alert-bg);
@@ -658,15 +713,14 @@ r#"<!doctype html>
   .conn-badge {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding-block: 3px;
-    padding-inline: 8px;
+    gap: var(--space-xs);
+    padding-block: var(--space-2xs);
+    padding-inline: var(--space-xs);
     border: var(--rule-hair) solid var(--board-rule);
-    font-family: var(--font-mono);
-    font-size: 0.68rem;
-    font-weight: 800;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-family: var(--font-ui);
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0;
     color: var(--board-ink);
     white-space: nowrap;
   }
@@ -678,23 +732,23 @@ r#"<!doctype html>
   }
   .conn-badge[data-status="live"] {
     border-color: var(--psy-emerald);
-    color: #FFFFFF;
-    background: rgba(16, 185, 129, 0.2);
+    color: var(--psy-accent-ink);
+    background: var(--conn-live-bg);
   }
   .conn-badge[data-status="live"]::before {
     background: var(--psy-emerald);
   }
   .conn-badge[data-status="error"] {
     border-color: var(--psy-crimson);
-    color: #FFFFFF;
-    background: rgba(239, 68, 68, 0.22);
+    color: var(--psy-accent-ink);
+    background: var(--conn-err-bg);
   }
   .conn-badge[data-status="error"]::before {
     background: var(--psy-crimson);
   }
   .conn-meta {
-    font-family: var(--font-mono);
-    font-size: 0.68rem;
+    font-family: var(--font-ui);
+    font-size: 0.6875rem;
     color: var(--board-muted);
   }
 
@@ -706,7 +760,7 @@ r#"<!doctype html>
     grid-template-columns: minmax(140px, 1fr) minmax(190px, 1fr);
   }
   [data-aperture="0"] .board-cell {
-    padding-block: 7px;
+    padding-block: var(--space-xs);
   }
 
   /* Main workspace */
@@ -730,10 +784,10 @@ r#"<!doctype html>
     gap: var(--space-xs);
   }
   .command-label {
+    font-family: var(--font-ui);
     font-size: var(--text-xs);
-    font-weight: 800;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    font-weight: 700;
+    letter-spacing: 0;
     color: var(--color-ink);
     padding-right: var(--space-xs);
     white-space: nowrap;
@@ -745,7 +799,7 @@ r#"<!doctype html>
     min-height: 1.4em;
     font-family: var(--font-mono);
     font-size: var(--text-xs);
-    font-weight: 500;
+    font-weight: 400;
     color: var(--color-muted);
     overflow-wrap: break-word;
   }
@@ -803,9 +857,8 @@ r#"<!doctype html>
   }
   .stage-title {
     font-size: var(--text-md);
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-weight: 700;
+    letter-spacing: 0;
   }
   .stage-readout {
     font-family: var(--font-mono);
@@ -877,24 +930,33 @@ r#"<!doctype html>
   .clearance-pill {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 3px 9px;
+    gap: var(--space-xs);
+    padding: var(--space-2xs) var(--space-xs);
     border: var(--rule-hair) solid var(--color-ink);
-    font-family: var(--font-mono);
-    font-size: 0.69rem;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-family: var(--font-ui);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0;
     color: var(--color-ink);
     background: var(--color-paper);
   }
   [data-polarity="dark"] .clearance-pill {
     border-color: var(--color-rule);
-    background: rgba(18, 25, 38, 0.9);
+    background: var(--pill-dark-bg);
   }
-  .clearance-pill--pure { border-color: var(--psy-emerald); color: var(--psy-emerald); }
-  .clearance-pill--page { border-color: var(--psy-teal); color: var(--psy-teal); }
-  .clearance-pill--net { border-color: var(--psy-cobalt); color: var(--psy-cobalt); }
+  .pill-tag {
+    font-weight: 700;
+  }
+  .pill-sep {
+    display: inline-block;
+    width: 1px;
+    height: 12px;
+    background: currentColor;
+    opacity: 0.35;
+  }
+  .clearance-pill--pure { border-color: var(--psy-emerald-ink); color: var(--psy-emerald-ink); }
+  .clearance-pill--page { border-color: var(--psy-teal-ink); color: var(--psy-teal-ink); }
+  .clearance-pill--net { border-color: var(--psy-cobalt-ink); color: var(--psy-cobalt-ink); }
   .diag-grid {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -905,14 +967,14 @@ r#"<!doctype html>
   .diag-item {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--space-3xs);
     min-width: 0;
   }
   .diag-k {
-    font-size: 0.65rem;
-    font-weight: 700;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
+    font-family: var(--font-ui);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0;
     color: var(--color-muted);
   }
   .diag-v {
@@ -971,18 +1033,17 @@ r#"<!doctype html>
   }
   .section-heading {
     font-size: var(--text-sm);
-    font-weight: 800;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    font-weight: 700;
+    letter-spacing: 0;
   }
   .section-badge {
     display: inline-block;
-    padding: 2px 6px;
+    padding: var(--space-3xs) var(--space-xs);
     border: var(--rule-hair) solid var(--color-rule);
-    font-family: var(--font-mono);
-    font-size: 0.65rem;
-    font-weight: 700;
-    letter-spacing: 0.06em;
+    font-family: var(--font-ui);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0;
     color: var(--color-muted);
   }
   .section-count {
@@ -1015,10 +1076,10 @@ r#"<!doctype html>
     padding-block: var(--space-xs);
     padding-inline: var(--space-xs);
     border-bottom: var(--rule-bar) solid var(--color-ink);
-    font-size: 0.68rem;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-family: var(--font-ui);
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0;
     color: var(--color-ink);
     white-space: nowrap;
   }
@@ -1058,13 +1119,12 @@ r#"<!doctype html>
   }
   .state-tag {
     display: inline-block;
-    padding: 2px 7px;
+    padding: var(--space-3xs) var(--space-xs);
     border: var(--rule-hair) solid var(--color-ink);
-    font-family: var(--font-mono);
-    font-size: 0.68rem;
+    font-family: var(--font-ui);
+    font-size: 0.6875rem;
     font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    letter-spacing: 0;
     color: var(--color-ink);
     white-space: nowrap;
   }
@@ -1072,82 +1132,81 @@ r#"<!doctype html>
     border-color: var(--color-rule);
   }
   .state-tag--alert {
-    background: rgba(220, 38, 38, 0.14);
-    border-color: var(--psy-crimson);
-    color: var(--psy-crimson);
+    background: var(--alert-bg);
+    border-color: var(--psy-crimson-ink);
+    color: var(--psy-crimson-ink);
   }
   .state-tag--live {
-    background: var(--color-accent);
-    border-color: var(--color-accent);
-    color: var(--color-accent-ink);
+    background: var(--psy-cobalt-fill);
+    border-color: var(--psy-cobalt-fill);
+    color: var(--psy-accent-ink);
   }
   .tier-pill {
     display: inline-flex;
     align-items: center;
-    padding: 1px 5px;
-    margin-left: 6px;
+    padding: var(--space-3xs) var(--space-xs);
+    margin-left: var(--space-xs);
     border: var(--rule-hair) solid var(--color-rule);
     font-family: var(--font-mono);
-    font-size: 0.6rem;
-    font-weight: 800;
-    letter-spacing: 0.06em;
-    line-height: 1.3;
-    text-transform: uppercase;
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0;
+    line-height: 1.25;
     vertical-align: middle;
     white-space: nowrap;
     color: var(--color-muted);
     background: var(--color-paper);
   }
   [data-polarity="dark"] .tier-pill {
-    background: rgba(18, 25, 38, 0.85);
+    background: var(--pill-dark-bg);
     border-color: var(--color-rule);
   }
   .tier-pill--exact {
-    border-color: var(--psy-emerald);
-    color: var(--psy-emerald);
-    background: rgba(5, 150, 105, 0.09);
+    border-color: var(--tier-exact-ink);
+    color: var(--tier-exact-ink);
+    background: var(--tier-exact-bg);
   }
   [data-polarity="dark"] .tier-pill--exact {
-    border-color: var(--psy-emerald);
-    color: var(--psy-emerald);
-    background: rgba(16, 185, 129, 0.14);
+    border-color: var(--tier-exact-ink);
+    color: var(--tier-exact-ink);
+    background: var(--tier-exact-bg);
   }
   .tier-pill--model {
-    border-color: var(--psy-cobalt);
-    color: var(--psy-cobalt);
-    background: rgba(27, 92, 255, 0.08);
+    border-color: var(--tier-model-ink);
+    color: var(--tier-model-ink);
+    background: var(--tier-model-bg);
   }
   [data-polarity="dark"] .tier-pill--model {
-    border-color: var(--psy-cobalt);
-    color: var(--psy-cobalt);
-    background: rgba(46, 116, 255, 0.16);
+    border-color: var(--tier-model-ink);
+    color: var(--tier-model-ink);
+    background: var(--tier-model-bg);
   }
   .tier-pill--open {
-    border-color: var(--psy-amber);
-    color: var(--psy-amber);
-    background: rgba(217, 119, 6, 0.1);
+    border-color: var(--tier-open-ink);
+    color: var(--tier-open-ink);
+    background: var(--tier-open-bg);
   }
   [data-polarity="dark"] .tier-pill--open {
-    border-color: var(--psy-amber);
-    color: var(--psy-amber);
-    background: rgba(245, 158, 11, 0.14);
+    border-color: var(--tier-open-ink);
+    color: var(--tier-open-ink);
+    background: var(--tier-open-bg);
   }
   tbody tr.cursor-row {
     cursor: pointer;
     transition: background-color var(--dur-micro) var(--ease-out);
   }
   tbody tr.cursor-row:hover td {
-    background: rgba(27, 92, 255, 0.06);
+    background: var(--row-hover-bg);
   }
   [data-polarity="dark"] tbody tr.cursor-row:hover td {
-    background: rgba(46, 116, 255, 0.12);
+    background: var(--row-hover-bg);
   }
   tbody tr.cursor-row[data-probed="true"] td {
-    background: rgba(27, 92, 255, 0.11);
+    background: var(--row-probed-bg);
     color: var(--color-ink);
   }
   [data-polarity="dark"] tbody tr.cursor-row[data-probed="true"] td {
-    background: rgba(46, 116, 255, 0.2);
+    background: var(--row-probed-bg);
     color: var(--color-ink);
   }
   .detail-cell {
@@ -1176,21 +1235,20 @@ r#"<!doctype html>
   .alert-chip {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border: var(--rule-hair) solid var(--psy-amber);
+    gap: var(--space-xs);
+    padding: var(--space-2xs) var(--space-xs);
+    border: var(--rule-hair) solid var(--psy-amber-ink);
     background: var(--yield-wash);
-    color: var(--psy-amber);
-    font-family: var(--font-mono);
+    color: var(--psy-amber-ink);
+    font-family: var(--font-ui);
     font-size: 0.72rem;
     font-weight: 700;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
+    letter-spacing: 0;
   }
   .alert-chip--catch {
-    border-color: var(--psy-crimson);
-    background: rgba(220, 38, 38, 0.14);
-    color: var(--psy-crimson);
+    border-color: var(--psy-crimson-ink);
+    background: var(--alert-bg);
+    color: var(--psy-crimson-ink);
   }
 
   @media (max-width: 60rem) {
@@ -1216,9 +1274,17 @@ r#"<!doctype html>
     .canvas-wrap { height: 340px; }
   }
   @media (max-width: 40rem) {
-    .field--token { width: 136px; }
-    .board-cell { padding-inline: var(--space-xs); }
+    .topbar-inner { padding-block: var(--space-2xs); gap: var(--space-2xs) var(--space-xs); }
+    .dial-strip-inner { padding-block: var(--space-2xs); gap: var(--space-2xs) var(--space-xs); }
+    .dial-group-row { gap: var(--space-2xs) var(--space-sm); }
+    .dial-readout { display: none; }
+    .view-cell { height: 32px; padding-inline: var(--space-sm); }
+    .dial-cell { height: 24px; padding-inline: var(--space-xs); }
+    .field--token { width: 136px; height: 32px; }
+    .btn { height: 32px; padding-inline: var(--space-sm); }
+    .board-cell { padding-block: var(--space-2xs); padding-inline: var(--space-xs); }
     .board-cell:first-child { padding-left: 0; }
+    .board-value { font-size: var(--text-xl); }
     .canvas-wrap { height: 280px; }
     .brand-org { display: none; }
   }
@@ -1237,8 +1303,7 @@ r#"<!doctype html>
   <div class="container topbar-inner">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true"></span>
-      <span class="brand-org">PSYCURSIS</span>
-      <h1 class="wordmark">SWARMSIGHT</h1>
+      <h1 class="wordmark"><span class="brand-org">Psycursis</span> Swarmsight</h1>
     </div>
     <div class="view-cells" role="tablist" aria-label="Workspace view">
       <button type="button" role="tab" class="view-cell" data-view="viewport" aria-pressed="true" aria-selected="true">Viewport</button>
@@ -1281,7 +1346,11 @@ r#"<!doctype html>
           </div>
         </div>
       </div>
-      <span id="dial-readout" class="dial-readout">L2 FORECAST · GLASS · LIGHT</span>
+      <span id="dial-readout" class="dial-readout" aria-live="polite">
+        <span id="dial-readout-ap" class="dial-readout-seg">L2 Forecast</span>
+        <span id="dial-readout-fin" class="dial-readout-seg">Glass</span>
+        <span id="dial-readout-pol" class="dial-readout-seg">Light</span>
+      </span>
     </div>
   </div>
 </header>
@@ -1360,12 +1429,12 @@ r#"<!doctype html>
     <div class="clearance-row">
       <div class="table-head-group">
         <h2 class="section-heading">Clearance</h2>
-        <span class="section-badge">LEDGER AUDIT</span>
+        <span class="section-badge">Ledger audit</span>
       </div>
       <div id="clearance-badges" class="clearance-badges">
-        <span id="clearance-pure" class="clearance-pill clearance-pill--pure">PURE · Policy &amp; Redaction</span>
-        <span id="clearance-page" class="clearance-pill clearance-pill--page">PAGE · Page Tools &amp; Stage</span>
-        <span id="clearance-net" class="clearance-pill clearance-pill--net">NET · Bearer Header · Origin Guard</span>
+        <span id="clearance-pure" class="clearance-pill clearance-pill--pure"><span class="pill-tag">Pure</span><span class="pill-sep" aria-hidden="true"></span><span class="pill-val">Policy &amp; Redaction</span></span>
+        <span id="clearance-page" class="clearance-pill clearance-pill--page"><span class="pill-tag">Page</span><span class="pill-sep" aria-hidden="true"></span><span class="pill-val">Page Tools &amp; Stage</span></span>
+        <span id="clearance-net" class="clearance-pill clearance-pill--net"><span class="pill-tag">Net</span><span class="pill-sep" aria-hidden="true"></span><span class="pill-val">Bearer header, Origin guard</span></span>
         <span id="clearance-ratchet" class="clearance-pill" hidden></span>
       </div>
     </div>
@@ -1505,12 +1574,14 @@ r#"<!doctype html>
       ink2: tokCss('--color-ink-2', dark ? '#C8D4E6' : '#1E293B'),
       muted: tokCss('--color-muted', dark ? '#8FA0B8' : '#4A5568'),
       rule: tokCss('--color-rule', dark ? 'rgba(232,238,247,0.18)' : '#C5CDD9'),
-      accent: tokCss('--color-accent', dark ? '#2E74FF' : '#1B5CFF'),
+      accent: tokCss('--psy-cobalt-fill', '#1d4ed8'),
+      accentInk: tokCss('--psy-accent-ink', '#ffffff'),
+      accentText: tokCss('--psy-cobalt-ink', dark ? '#7aa2ff' : '#1d4ed8'),
       accent2: tokCss('--color-accent-2', dark ? '#F59E0B' : '#D97706'),
-      accentInk: tokCss('--color-accent-ink', '#FFFFFF'),
-      teal: tokCss('--psy-teal', dark ? '#2DD4BF' : '#0D9488'),
-      crimson: tokCss('--psy-crimson', dark ? '#EF4444' : '#DC2626'),
-      emerald: tokCss('--psy-emerald', dark ? '#10B981' : '#059669'),
+      teal: tokCss('--psy-teal-ink', dark ? '#2dd4bf' : '#0f766e'),
+      crimson: tokCss('--psy-crimson-fill', '#b91c1c'),
+      crimsonText: tokCss('--psy-crimson-ink', dark ? '#f87171' : '#b91c1c'),
+      emerald: tokCss('--psy-emerald-ink', dark ? '#34d399' : '#047857'),
       grid: tokCss('--stage-grid', dark ? 'rgba(232,238,247,0.06)' : 'rgba(13,21,32,0.08)'),
       yieldWash: tokCss('--yield-wash', 'rgba(217,119,6,0.14)'),
       tagBg: tokCss('--tag-bg', dark ? 'rgba(11,16,24,0.88)' : '#FFFFFF'),
@@ -1520,7 +1591,7 @@ r#"<!doctype html>
     };
   };
 
-  const APERTURE_LABELS = ['QUIET', 'WORKING', 'FORECAST', 'FULL'];
+  const APERTURE_LABELS = ['Quiet', 'Working', 'Forecast', 'Full'];
   const state = {
     view: 'viewport',
     aperture: Number(readPref('swarmsight.aperture', '2')),
@@ -1571,6 +1642,9 @@ r#"<!doctype html>
   const motionToggle = document.getElementById('motion-toggle');
   const strataReset = document.getElementById('strata-reset');
   const dialReadout = document.getElementById('dial-readout');
+  const dialReadoutAp = document.getElementById('dial-readout-ap');
+  const dialReadoutFin = document.getElementById('dial-readout-fin');
+  const dialReadoutPol = document.getElementById('dial-readout-pol');
   const cursorCountEl = document.getElementById('cursor-count');
   const cursorsBody = document.getElementById('cursors-body');
   const webmcpCountEl = document.getElementById('webmcp-count');
@@ -1613,14 +1687,40 @@ r#"<!doctype html>
     return opt === 'dark' ? 'dark' : 'light';
   };
 
+  const capWord = (s) => s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
   const updateDialReadout = () => {
     const resolved = document.documentElement.dataset.polarity || 'light';
-    const polText = state.polarityOpt === 'auto' ? 'AUTO(' + resolved.toUpperCase() + ')' : resolved.toUpperCase();
-    dialReadout.textContent = 'L' + state.aperture + ' ' + APERTURE_LABELS[state.aperture] + ' · ' + state.finish.toUpperCase() + ' · ' + polText;
+    const polText = state.polarityOpt === 'auto' ? 'Auto (' + capWord(resolved) + ')' : capWord(resolved);
+    const apText = 'L' + state.aperture + ' ' + APERTURE_LABELS[state.aperture];
+    const finText = capWord(state.finish);
+    if (dialReadoutAp && dialReadoutFin && dialReadoutPol) {
+      dialReadoutAp.textContent = apText;
+      dialReadoutFin.textContent = finText;
+      dialReadoutPol.textContent = polText;
+    } else if (dialReadout) {
+      dialReadout.textContent = apText + ' / ' + finText + ' / ' + polText;
+    }
     const strataBtn = document.querySelector('button[data-view="strata"]');
     if (strataBtn) {
       strataBtn.dataset.dim = state.aperture < 2 ? 'true' : 'false';
     }
+  };
+
+  const setClearancePill = (el, tagText, valText) => {
+    if (!el) return;
+    el.replaceChildren();
+    const tag = document.createElement('span');
+    tag.className = 'pill-tag';
+    tag.textContent = tagText;
+    const sep = document.createElement('span');
+    sep.className = 'pill-sep';
+    sep.setAttribute('aria-hidden', 'true');
+    const val = document.createElement('span');
+    val.className = 'pill-val';
+    val.textContent = valText;
+    el.appendChild(tag);
+    el.appendChild(sep);
+    el.appendChild(val);
   };
 
   const applyAperture = (level, persist) => {
@@ -1797,14 +1897,14 @@ r#"<!doctype html>
     if (escCount > 0 || t.paused) {
       const chip = document.createElement('span');
       chip.className = 'alert-chip alert-chip--catch';
-      chip.textContent = escCount > 0 ? 'PAWL CATCH · BLOCKED (' + escCount + ')' : 'PAWL CATCH · PAUSED';
+      chip.textContent = escCount > 0 ? 'Pawl Catch: Blocked (' + escCount + ')' : 'Pawl Catch: Paused';
       quietAlerts.appendChild(chip);
       any = true;
     }
     if (t.human_bubble && t.human_bubble.active) {
       const chip = document.createElement('span');
       chip.className = 'alert-chip';
-      chip.textContent = 'YIELD FIELD · ' + Math.round(Number(t.human_bubble.x || 0)) + ', ' + Math.round(Number(t.human_bubble.y || 0));
+      chip.textContent = 'Yield Field: ' + Math.round(Number(t.human_bubble.x || 0)) + ', ' + Math.round(Number(t.human_bubble.y || 0));
       quietAlerts.appendChild(chip);
       any = true;
     }
@@ -1830,9 +1930,9 @@ r#"<!doctype html>
       diagEscalations.textContent = '--';
       diagYield.textContent = 'Inactive';
       diagSync.textContent = '--';
-      if (clearancePure) clearancePure.textContent = 'PURE · Policy & Redaction';
-      if (clearancePage) clearancePage.textContent = 'PAGE · Page Tools & Stage';
-      if (clearanceNet) clearanceNet.textContent = 'NET · Bearer Header · Origin Guard';
+      setClearancePill(clearancePure, 'Pure', 'Policy & Redaction');
+      setClearancePill(clearancePage, 'Page', 'Page Tools & Stage');
+      setClearancePill(clearanceNet, 'Net', 'Bearer header, Origin guard');
       if (clearanceRatchet) {
         clearanceRatchet.hidden = true;
         clearanceRatchet.textContent = '';
@@ -1887,39 +1987,39 @@ r#"<!doctype html>
         const pp = cl.pure_packages;
         if (pp !== undefined && pp !== null && pp !== '') {
           const ppText = Array.isArray(pp) ? pp.join(', ') : String(pp);
-          clearancePure.textContent = 'PURE · ' + ppText;
+          setClearancePill(clearancePure, 'Pure', ppText);
         } else {
-          clearancePure.textContent = 'PURE · Policy & Redaction';
+          setClearancePill(clearancePure, 'Pure', 'Policy & Redaction');
         }
       }
       if (clearancePage) {
         if (cl.mode !== undefined && cl.mode !== null && cl.mode !== '') {
-          clearancePage.textContent = 'PAGE · ' + String(cl.mode).toUpperCase();
+          setClearancePill(clearancePage, 'Page', capWord(String(cl.mode)));
         } else {
-          clearancePage.textContent = 'PAGE · Page Tools & Stage';
+          setClearancePill(clearancePage, 'Page', 'Page Tools & Stage');
         }
       }
       if (clearanceNet) {
         if (cl.net !== undefined && cl.net !== null && cl.net !== '') {
-          clearanceNet.textContent = 'NET · ' + String(cl.net);
+          setClearancePill(clearanceNet, 'Net', String(cl.net));
         } else {
-          clearanceNet.textContent = 'NET · Bearer Header · Origin Guard';
+          setClearancePill(clearanceNet, 'Net', 'Bearer header, Origin guard');
         }
       }
       if (clearanceRatchet) {
         if (cl.ratchet !== undefined && cl.ratchet !== null && cl.ratchet !== '') {
           const rState = String(cl.ratchet).toLowerCase();
           clearanceRatchet.hidden = false;
-          clearanceRatchet.textContent = 'RATCHET · ' + String(cl.ratchet).toUpperCase();
+          setClearancePill(clearanceRatchet, 'Ratchet', capWord(String(cl.ratchet)));
           if (rState === 'blocked' || rState === 'tamper' || rState === 'engaged') {
-            clearanceRatchet.style.borderColor = 'var(--psy-crimson)';
-            clearanceRatchet.style.color = 'var(--psy-crimson)';
+            clearanceRatchet.style.borderColor = 'var(--psy-crimson-ink)';
+            clearanceRatchet.style.color = 'var(--psy-crimson-ink)';
           } else if (rState === 'tightened' || rState === 'warn') {
-            clearanceRatchet.style.borderColor = 'var(--psy-amber)';
-            clearanceRatchet.style.color = 'var(--psy-amber)';
+            clearanceRatchet.style.borderColor = 'var(--psy-amber-ink)';
+            clearanceRatchet.style.color = 'var(--psy-amber-ink)';
           } else {
-            clearanceRatchet.style.borderColor = 'var(--psy-emerald)';
-            clearanceRatchet.style.color = 'var(--psy-emerald)';
+            clearanceRatchet.style.borderColor = 'var(--psy-emerald-ink)';
+            clearanceRatchet.style.color = 'var(--psy-emerald-ink)';
           }
         } else {
           clearanceRatchet.hidden = true;
@@ -1929,9 +2029,9 @@ r#"<!doctype html>
         }
       }
     } else {
-      if (clearancePure) clearancePure.textContent = 'PURE · Policy & Redaction';
-      if (clearancePage) clearancePage.textContent = 'PAGE · Page Tools & Stage';
-      if (clearanceNet) clearanceNet.textContent = 'NET · Bearer Header · Origin Guard';
+      setClearancePill(clearancePure, 'Pure', 'Policy & Redaction');
+      setClearancePill(clearancePage, 'Page', 'Page Tools & Stage');
+      setClearancePill(clearanceNet, 'Net', 'Bearer header, Origin guard');
       if (clearanceRatchet) {
         clearanceRatchet.hidden = true;
         clearanceRatchet.textContent = '';
@@ -2064,6 +2164,53 @@ r#"<!doctype html>
     return { ctx, w, h };
   };
 
+  const getViewportTransform = (w, h, t, hasFrame) => {
+    let logW = 640;
+    let logH = 360;
+    if (!hasFrame && t) {
+      let maxX = 640;
+      let maxY = 360;
+      if (Array.isArray(t.cursors)) {
+        for (const c of t.cursors) {
+          const cx = Number(c && c.x);
+          const cy = Number(c && c.y);
+          if (Number.isFinite(cx) && cx > maxX) maxX = cx;
+          if (Number.isFinite(cy) && cy > maxY) maxY = cy;
+        }
+      }
+      if (Array.isArray(t.leases)) {
+        for (const lease of t.leases) {
+          const b = lease && lease.bounds;
+          if (!b) continue;
+          const bx2 = Number(b.x) + Number(b.width);
+          const by2 = Number(b.y) + Number(b.height);
+          if (Number.isFinite(bx2) && bx2 > maxX) maxX = bx2;
+          if (Number.isFinite(by2) && by2 > maxY) maxY = by2;
+        }
+      }
+      if (t.human_bubble && t.human_bubble.active) {
+        const rad = Number(t.human_bubble.radius || 72);
+        const hbx = Number(t.human_bubble.x || 0) + rad;
+        const hby = Number(t.human_bubble.y || 0) + rad;
+        if (Number.isFinite(hbx) && hbx > maxX) maxX = hbx;
+        if (Number.isFinite(hby) && hby > maxY) maxY = hby;
+      }
+      if (maxX > 640) logW = Math.ceil(maxX + 40);
+      if (maxY > 360) logH = Math.ceil(maxY + 40);
+    }
+    const scale = Math.min(w / logW, h / logH);
+    const dw = logW * scale;
+    const dh = logH * scale;
+    const ox = (w - dw) * 0.5;
+    const oy = (h - dh) * 0.5;
+    return { logW, logH, scale, dw, dh, ox, oy };
+  };
+
+  const clampMarker = (val, lo, hi) => {
+    if (lo > hi) return (lo + hi) * 0.5;
+    return Math.max(lo, Math.min(hi, val));
+  };
+
   const drawViewport = () => {
     const canvas = document.getElementById('viewport-canvas');
     const { ctx, w, h } = sizeCanvas(canvas);
@@ -2078,7 +2225,7 @@ r#"<!doctype html>
     // Subtle optic background ambient wash
     if (fin === 'optic') {
       const g = ctx.createRadialGradient(w * 0.5, h * 0.45, 24, w * 0.5, h * 0.5, Math.max(w, h) * 0.6);
-      g.addColorStop(0, p.dark ? 'rgba(46,116,255,0.10)' : 'rgba(27,92,255,0.06)');
+      g.addColorStop(0, p.dark ? 'rgba(46,116,255,0.10)' : 'rgba(29,78,216,0.06)');
       g.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, w, h);
@@ -2095,11 +2242,11 @@ r#"<!doctype html>
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
     }
 
-    const scale = Math.min(w / 640, h / 360);
-    const dw = 640 * scale;
-    const dh = 360 * scale;
-    const ox = (w - dw) * 0.5;
-    const oy = (h - dh) * 0.5;
+    const t = state.telemetry;
+    const { logW, logH, scale, dw, dh, ox, oy } = getViewportTransform(w, h, t, Boolean(state.frameImg));
+    if (state.view === 'viewport' && stageReadout) {
+      stageReadout.textContent = logW + ' x ' + logH;
+    }
 
     if (state.frameImg) {
       ctx.save();
@@ -2109,8 +2256,6 @@ r#"<!doctype html>
       ctx.drawImage(state.frameImg, ox, oy, dw, dh);
       ctx.restore();
     }
-
-    const t = state.telemetry;
 
     // Aperture 1+: Parcel lease bounding rectangles from live leases
     if (ap >= 1 && t && Array.isArray(t.leases)) {
@@ -2147,10 +2292,10 @@ r#"<!doctype html>
         ctx.setLineDash([]);
         ctx.shadowBlur = 0;
 
-        // Subtle PARCEL tag (owner or cursor_id)
+        // Subtle Parcel tag (owner or cursor_id)
         const ownerTxt = String(lease.owner || lease.cursor_id || 'lease');
-        const pLbl = 'PARCEL · ' + ownerTxt;
-        ctx.font = '700 9px ' + p.font;
+        const pLbl = 'Parcel: ' + ownerTxt;
+        ctx.font = '700 10px ' + p.font;
         const ptw = ctx.measureText(pLbl).width + 10;
         const pty = Math.max(4, ly - 15);
         ctx.fillStyle = p.tagBg;
@@ -2265,11 +2410,11 @@ r#"<!doctype html>
       ctx.restore();
     }
 
-    ctx.font = '800 11px ' + p.font;
+    ctx.font = '700 11px ' + p.font;
     for (let idx = 0; idx < cursors.length; idx++) {
       const c = cursors[idx];
-      const cx = Math.max(8, Math.min(w - 8, ox + Number(c.x || 0) * scale));
-      const cy = Math.max(8, Math.min(h - 8, oy + Number(c.y || 0) * scale));
+      const cx = clampMarker(ox + Number(c.x || 0) * scale, ox + 12, ox + dw - 12);
+      const cy = clampMarker(oy + Number(c.y || 0) * scale, oy + 12, oy + dh - 12);
       const isPaused = Boolean(c.paused);
       const markerColor = isPaused ? p.crimson : p.accent;
 
@@ -2357,12 +2502,12 @@ r#"<!doctype html>
         ctx.beginPath();
         ctx.arc(cx, cy, 14, 0, Math.PI * 2);
         ctx.stroke();
-        // Compact PROBE readout tag
-        const pTag = 'PROBE · ' + String(c.cursor_id || 'c');
-        ctx.font = '800 9px ' + p.font;
+        // Compact Probe readout tag
+        const pTag = 'Probe: ' + String(c.cursor_id || 'c');
+        ctx.font = '700 10px ' + p.font;
         const pTw = ctx.measureText(pTag).width + 10;
-        const pTx = Math.max(4, Math.min(w - pTw - 4, ex - pTw * 0.5));
-        const pTy = Math.max(4, ey - ry - 18);
+        const pTx = clampMarker(ex - pTw * 0.5, ox + 4, ox + dw - pTw - 4);
+        const pTy = clampMarker(ey - ry - 18, oy + 4, oy + dh - 18);
         ctx.fillStyle = p.accent;
         ctx.fillRect(pTx, pTy, pTw, 14);
         ctx.fillStyle = p.accentInk;
@@ -2373,7 +2518,7 @@ r#"<!doctype html>
       if (!state.frameImg) {
         ctx.save();
         if (fin === 'optic' && !isPaused) {
-          ctx.shadowColor = p.dark ? p.accent : 'rgba(27,92,255,0.45)';
+          ctx.shadowColor = p.dark ? p.accent : 'rgba(29,78,216,0.45)';
           ctx.shadowBlur = 10;
         }
         ctx.fillStyle = markerColor;
@@ -2391,15 +2536,15 @@ r#"<!doctype html>
         ? idTxt + ' ' + Math.round(Number(c.x || 0)) + ',' + Math.round(Number(c.y || 0))
         : idTxt;
       const tw = ctx.measureText(lbl).width + 12;
-      const tx = cx + 10;
-      const ty = cy - 9;
+      const tx = clampMarker(cx + 10, ox + 4, ox + dw - tw - 4);
+      const ty = clampMarker(cy - 9, oy + 4, oy + dh - 22);
       ctx.save();
       ctx.fillStyle = isPaused ? p.crimson : p.tagBg;
       ctx.strokeStyle = isPaused ? p.crimson : (fin === 'optic' ? p.teal : p.ink);
       ctx.lineWidth = 1;
       ctx.fillRect(tx, ty, tw, 18);
       ctx.strokeRect(tx, ty, tw, 18);
-      ctx.fillStyle = isPaused ? '#FFFFFF' : p.tagInk;
+      ctx.fillStyle = isPaused ? p.accentInk : p.tagInk;
       ctx.fillText(lbl, tx + 6, ty + 13);
       ctx.restore();
     }
@@ -2407,7 +2552,7 @@ r#"<!doctype html>
     if (ap >= 3 && cursors.length > 0) {
       ctx.fillStyle = p.muted;
       ctx.font = '600 10px ' + p.font;
-      ctx.fillText('SWARMSIGHT · L3 FULL · ' + fin.toUpperCase() + ' · ' + (p.dark ? 'OBSIDIAN' : 'DAYLIGHT'), 14, h - 12);
+      ctx.fillText('Swarmsight / L3 Full / ' + capWord(fin) + ' / ' + (p.dark ? 'Obsidian' : 'Daylight'), 14, h - 12);
     }
 
     if (!state.frameImg && cursors.length === 0) {
@@ -2415,10 +2560,10 @@ r#"<!doctype html>
       ctx.lineWidth = fin === 'line' ? 1 : 2;
       ctx.strokeRect(24, 24, w - 48, h - 48);
       ctx.fillStyle = p.ink;
-      ctx.font = '800 13px ' + p.fontUi;
-      ctx.fillText('LIVE VIEWPORT IDLE', 42, h / 2 - 6);
+      ctx.font = '700 13px ' + p.fontUi;
+      ctx.fillText('Live viewport idle', 42, h / 2 - 6);
       ctx.fillStyle = p.muted;
-      ctx.font = '500 12px ' + p.font;
+      ctx.font = '400 12px ' + p.font;
       ctx.fillText('Enter a Bearer token and select Connect to load /stream/c1 and Ledger telemetry.', 42, h / 2 + 16);
     }
   };
@@ -2434,11 +2579,11 @@ r#"<!doctype html>
 
     const t = state.telemetry || {};
     const sectors = [
-      { label: 'CURSORS', value: Number(t.cursor_count || 0), fill: fin === 'line' ? p.paper3 : (p.dark ? '#182233' : '#0D1520'), text: fin === 'line' ? p.ink : '#E8EEF7', fig: p.amber, stroke: p.ink },
-      { label: 'TOOL CALLS', value: Number(t.tool_calls || 0), fill: fin === 'line' ? p.paper3 : p.accent, text: fin === 'line' ? p.ink : '#FFFFFF', fig: fin === 'line' ? p.accent : '#FFFFFF', stroke: fin === 'optic' ? p.teal : p.ink },
-      { label: 'EVENTS', value: Number(t.events_published || 0), fill: fin === 'line' ? p.paper3 : p.paper2, text: p.ink, fig: p.ink, stroke: p.ink },
-      { label: 'CHECKPOINTS', value: Number(t.checkpoints || 0) + Number(t.playbooks || 0), fill: fin === 'line' ? p.paper3 : p.paper, text: p.ink, fig: p.teal, stroke: p.ink },
-      { label: 'ESCALATIONS', value: Number(t.escalation_count || 0), fill: fin === 'line' ? p.paper3 : (Number(t.escalation_count || 0) > 0 ? p.crimson : p.paper2), text: fin === 'line' ? p.ink : (Number(t.escalation_count || 0) > 0 ? '#FFFFFF' : p.ink), fig: fin === 'line' ? p.crimson : (Number(t.escalation_count || 0) > 0 ? '#FFFFFF' : p.amber), stroke: p.ink },
+      { label: 'Cursors', value: Number(t.cursor_count || 0), fill: fin === 'line' ? p.paper3 : (p.dark ? '#182233' : '#0D1520'), text: fin === 'line' ? p.ink : '#E8EEF7', fig: p.amber, stroke: p.ink },
+      { label: 'Tool calls', value: Number(t.tool_calls || 0), fill: fin === 'line' ? p.paper3 : p.accent, text: fin === 'line' ? p.ink : '#FFFFFF', fig: fin === 'line' ? p.accentText : '#FFFFFF', stroke: fin === 'optic' ? p.teal : p.ink },
+      { label: 'Events', value: Number(t.events_published || 0), fill: fin === 'line' ? p.paper3 : p.paper2, text: p.ink, fig: p.ink, stroke: p.ink },
+      { label: 'Checkpoints', value: Number(t.checkpoints || 0) + Number(t.playbooks || 0), fill: fin === 'line' ? p.paper3 : p.paper, text: p.ink, fig: p.teal, stroke: p.ink },
+      { label: 'Escalations', value: Number(t.escalation_count || 0), fill: fin === 'line' ? p.paper3 : (Number(t.escalation_count || 0) > 0 ? p.crimson : p.paper2), text: fin === 'line' ? p.ink : (Number(t.escalation_count || 0) > 0 ? '#FFFFFF' : p.ink), fig: fin === 'line' ? p.crimsonText : (Number(t.escalation_count || 0) > 0 ? '#FFFFFF' : p.amber), stroke: p.ink },
     ];
     const weights = sectors.map((s) => Math.max(1, s.value));
     const total = weights.reduce((a, b) => a + b, 0);
@@ -2480,7 +2625,7 @@ r#"<!doctype html>
       ctx.fillText(r.s.label, r.x + 14, r.y + 26);
 
       ctx.fillStyle = r.s.fig;
-      ctx.font = '800 32px ' + p.font;
+      ctx.font = '700 32px ' + p.font;
       const fig = state.telemetry ? String(r.s.value) : '--';
       ctx.fillText(fig, r.x + 14, r.y + 68);
     }
@@ -2505,10 +2650,10 @@ r#"<!doctype html>
 
     const t = state.telemetry || {};
     const layers = [
-      { name: 'PAGE', detail: (t.cursor_count || 0) + ' cursors', fill: fin === 'line' ? p.paper3 : p.paper, text: p.ink, stroke: fin === 'optic' ? p.teal : p.ink },
-      { name: 'PAGE TOOLS', detail: state.tools.length + ' tools', fill: fin === 'line' ? p.paper3 : p.accent, text: fin === 'line' ? p.accent : '#FFFFFF', stroke: fin === 'optic' ? p.teal : p.ink },
-      { name: 'STREAM', detail: (t.events_published || 0) + ' events', fill: fin === 'line' ? p.paper3 : p.paper2, text: p.ink, stroke: fin === 'optic' ? p.accent : p.ink },
-      { name: 'PAWL CATCH', detail: t.paused ? 'Paused' : 'Open', fill: fin === 'line' ? p.paper3 : (t.paused ? p.crimson : (p.dark ? '#070B12' : '#0D1520')), text: fin === 'line' ? (t.paused ? p.crimson : p.emerald) : '#FFFFFF', stroke: t.paused ? p.crimson : p.emerald },
+      { name: 'Page', detail: (t.cursor_count || 0) + ' cursors', fill: fin === 'line' ? p.paper3 : p.paper, text: p.ink, stroke: fin === 'optic' ? p.teal : p.ink },
+      { name: 'Page Tools', detail: state.tools.length + ' tools', fill: fin === 'line' ? p.paper3 : p.accent, text: fin === 'line' ? p.accentText : '#FFFFFF', stroke: fin === 'optic' ? p.teal : p.ink },
+      { name: 'Stream', detail: (t.events_published || 0) + ' events', fill: fin === 'line' ? p.paper3 : p.paper2, text: p.ink, stroke: fin === 'optic' ? p.accent : p.ink },
+      { name: 'Pawl Catch', detail: t.paused ? 'Paused' : 'Open', fill: fin === 'line' ? p.paper3 : (t.paused ? p.crimson : (p.dark ? '#070B12' : '#0D1520')), text: fin === 'line' ? (t.paused ? p.crimsonText : p.emerald) : '#FFFFFF', stroke: t.paused ? p.crimson : p.emerald },
     ];
     const yaw = state.strata.yaw;
     const pitch = state.strata.pitch;
@@ -2568,7 +2713,7 @@ r#"<!doctype html>
 
       const mid = proj(0, 0, z);
       ctx.fillStyle = layer.text;
-      ctx.font = '800 12px ' + p.fontUi;
+      ctx.font = '700 12px ' + p.fontUi;
       ctx.textAlign = 'center';
       ctx.fillText(layer.name, mid.x, mid.y - 2);
       ctx.font = '600 11px ' + p.font;
@@ -2603,7 +2748,7 @@ r#"<!doctype html>
           ctx.stroke();
         }
         const lbl = String(pc.cursor_id || state.probedCursorId);
-        ctx.font = '800 10px ' + p.font;
+        ctx.font = '700 10px ' + p.font;
         const lw = ctx.measureText(lbl).width + 10;
         const lx = Math.max(4, Math.min(w - lw - 4, pTop.x - lw * 0.5));
         const ly = Math.max(4, pTop.y - 22);
@@ -2736,16 +2881,14 @@ r#"<!doctype html>
     const t = state.telemetry;
     if (!t || !Array.isArray(t.cursors) || !t.cursors.length) return null;
     const rect = viewportCanvas.getBoundingClientRect();
-    const scale = Math.min(Math.max(1, rect.width) / 640, Math.max(1, rect.height) / 360);
-    const ox = (rect.width - 640 * scale) * 0.5;
-    const oy = (rect.height - 360 * scale) * 0.5;
+    const { scale, dw, dh, ox, oy } = getViewportTransform(Math.max(1, rect.width), Math.max(1, rect.height), t, Boolean(state.frameImg));
     const mx = clientX - rect.left;
     const my = clientY - rect.top;
     let bestId = null;
     let bestD = maxDistPx;
     for (const c of t.cursors) {
-      const cx = Math.max(8, Math.min(rect.width - 8, ox + Number(c.x || 0) * scale));
-      const cy = Math.max(8, Math.min(rect.height - 8, oy + Number(c.y || 0) * scale));
+      const cx = clampMarker(ox + Number(c.x || 0) * scale, ox + 12, ox + dw - 12);
+      const cy = clampMarker(oy + Number(c.y || 0) * scale, oy + 12, oy + dh - 12);
       const d = Math.hypot(mx - cx, my - cy);
       if (d <= bestD) {
         bestD = d;
@@ -2781,11 +2924,9 @@ r#"<!doctype html>
       return;
     }
     const rect = viewportCanvas.getBoundingClientRect();
-    const scale = Math.min(Math.max(1, rect.width) / 640, Math.max(1, rect.height) / 360);
-    const ox = (rect.width - 640 * scale) * 0.5;
-    const oy = (rect.height - 360 * scale) * 0.5;
-    const x = Math.max(0, Math.min(640, Math.round((e.clientX - rect.left - ox) / scale)));
-    const y = Math.max(0, Math.min(360, Math.round((e.clientY - rect.top - oy) / scale)));
+    const { logW, logH, scale, ox, oy } = getViewportTransform(Math.max(1, rect.width), Math.max(1, rect.height), state.telemetry, Boolean(state.frameImg));
+    const x = Math.max(0, Math.min(logW, Math.round((e.clientX - rect.left - ox) / scale)));
+    const y = Math.max(0, Math.min(logH, Math.round((e.clientY - rect.top - oy) / scale)));
     try {
       const r = await fetch('/control/bubble', {
         method: 'POST',
