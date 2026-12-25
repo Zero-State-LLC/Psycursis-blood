@@ -184,8 +184,9 @@ priv fn normalize_tool_args(tool_name: str, args_json: str) -> str {
         let steps = psy_coord.json_u64(args, "steps", 16)
         let dur = psy_coord.json_u64(args, "duration_ms", 180)
         let avoid = psy_coord.json_bool(args, "avoid_human_bubble", true)
+        let style = psy_coord.json_str(args, "style", "min_jerk")
         let apply = psy_coord.json_bool(args, "apply", false)
-        return "{\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"x\":$tx,\"y\":$ty,\"steps\":$steps,\"duration_ms\":$dur,\"avoid_human_bubble\":$avoid,\"apply\":$apply}"
+        return "{\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"x\":$tx,\"y\":$ty,\"steps\":$steps,\"duration_ms\":$dur,\"avoid_human_bubble\":$avoid,\"style\":\"${psy_domain.escape_json_str(style)}\",\"apply\":$apply}"
     }
     args
 }

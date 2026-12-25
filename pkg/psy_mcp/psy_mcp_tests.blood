@@ -102,6 +102,11 @@ test "run_doctor reports 15/35/47/75 and self_test ok" {
             assert doc.contains("\"full\":75")
             assert doc.contains("\"core\":15")
             assert doc.contains("\"ok\":true")
+            assert doc.contains("\"tls_crypto_readiness\"")
+            assert doc.contains("\"tls_client\":\"pending_upstream_std_sys_net\"")
+            assert doc.contains("\"crypto_provider\":\"embedded_pure_blood_pending_upstream_std_crypto\"")
+            assert doc.contains("\"pbkdf2_iterations\":120000")
+            assert doc.contains("\"tracking_issue\":\"https://github.com/Zero-State-LLC/Psycursis-blood/issues/8\"")
             c.close()
         }?
     }
@@ -190,6 +195,75 @@ test "GET /stream/c1?after=5 includes X-Frame and Cache-Control no-store" {
             assert cc == .Some("no-store")
             assert xf == .Some("5")
             assert blen > 8
+        }?
+    }
+}
+
+test "parse_stream_query and format_viewport_header parse after/unchanged=204 cleanly" {
+    let q0 = parse_stream_query("")
+    assert q0.after == .None && !q0.unchanged_204
+
+    let q1 = parse_stream_query("after=42&unchanged=204")
+    assert q1.after == .Some(42u64) && q1.unchanged_204
+
+    let q2 = parse_stream_query("?unchanged=204&after=7")
+    assert q2.after == .Some(7u64) && q2.unchanged_204
+
+    let q3 = parse_stream_query("after=notanumber&unchanged=200")
+    assert q3.after == .None && !q3.unchanged_204
+
+    assert format_viewport_header(0u64, 0u64) == "640x360"
+    assert format_viewport_header(1280u64, 0u64) == "1280x360"
+    assert format_viewport_header(1440u64, 900u64) == "1440x900"
+}
+
+priv fn fetch_stream_unchanged_204(port: u16) -> (u16, Option<str>, Option<str>, Option<str>, u64) needs { std.sys.Net, std.sys.Dns } {
+    let r_opt = try psy_net.http_request("GET", "http://127.0.0.1:$port/stream/c1?after=1&unchanged=204", [], [], 3000)
+    match r_opt {
+        .Ok(resp) => (
+            resp.status,
+            resp.header("x-psycursis-viewport"),
+            resp.header("x-psycursis-frame-seq"),
+            resp.header("cache-control"),
+            resp.body.len(),
+        ),
+        .Err(_) => (0u16, .None, .None, .None, 999u64),
+    }
+}
+
+test "GET /stream/c1?after=1&unchanged=204 returns 204 with viewport and frame-seq headers" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0),
+            std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 4 },
+        ) catch { _ => { assert false; return } }
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener) catch {
+            _ => { assert false; return }
+        }
+        std.test.with_temp_dir("psy_mcp_stream204_") { root =>
+            let status: u16 = 0
+            let vp: Option<str> = .None
+            let seq: Option<str> = .None
+            let cc: Option<str> = .None
+            let blen: u64 = 999
+            scope {
+                let cli = fork {
+                    fetch_stream_unchanged_204(port)
+                }
+                let _ = serve_one_stream_req(listener, root)
+                let tup = cli.join_ok()
+                status = tup.0
+                vp = tup.1
+                seq = tup.2
+                cc = tup.3
+                blen = tup.4
+            }
+            assert status == 204
+            assert vp == .Some("640x360")
+            assert seq == .Some("1")
+            assert cc == .Some("no-store")
+            assert blen == 0
         }?
     }
 }

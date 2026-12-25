@@ -1,5 +1,51 @@
 namespace psy_mcp
 
+/// Parsed query options for `GET /stream` and `GET /stream/<cursor>`.
+@derive(Copy, Eq, Show)
+pub struct StreamQuery {
+    pub after: Option<u64>,
+    pub unchanged_204: bool,
+}
+
+/// Pure helper parsing `after=<n>` and `unchanged=204` from a `/stream` query string.
+pub fn parse_stream_query(query: str) -> StreamQuery {
+    let after: Option<u64> = .None
+    let unchanged_204 = false
+    let trimmed = query.trim()
+    let q = if trimmed.starts_with("?") { trimmed[1..trimmed.len()].clone() } else { trimmed }
+    if q.is_empty() {
+        return StreamQuery { after, unchanged_204 }
+    }
+    let pairs = q.split("&")
+    for i in 0..pairs.len() {
+        let p = pairs[i]
+        if p.is_empty() {
+            continue
+        }
+        let eq = p.find("=") catch { NotFound => p.len() }
+        let raw_k = if eq < p.len() { p[0..eq].clone() } else { p.clone() }
+        let raw_v = if eq < p.len() { p[(eq + 1)..p.len()].clone() } else { "" }
+        let k = psy_net.url_decode(raw_k)
+        let v = psy_net.url_decode(raw_v)
+        if k == "after" {
+            let parsed_a: Option<u64> = try std.text.parse_u64(v.trim())
+            if parsed_a is .Some(n) {
+                after = .Some(n)
+            }
+        } else if k == "unchanged" && v.trim() == "204" {
+            unchanged_204 = true
+        }
+    }
+    StreamQuery { after, unchanged_204 }
+}
+
+/// Format the `X-Psycursis-Viewport` header value, falling back to `640x360` when unknown.
+pub fn format_viewport_header(width: u64, height: u64) -> str {
+    let w = if width > 0 { width } else { 640 }
+    let h = if height > 0 { height } else { 360 }
+    "${w}x${h}"
+}
+
 priv fn is_loopback_host(host: str) -> bool {
     let h = psy_domain.ascii_lower(host.trim())
     h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
@@ -396,13 +442,9 @@ priv fn handle_http_connection(
             return
         }
 
-        let after_opt: Option<u64> = match req.query_param("after") {
-            .Some(raw_a) => {
-                let parsed_a: Option<u64> = try std.text.parse_u64(raw_a.trim())
-                parsed_a
-            },
-            .None => .None,
-        }
+        let sq = parse_stream_query(req.query)
+        let after_opt = sq.after
+        let vp_hdr = format_viewport_header(coord.viewport_width, coord.viewport_height)
 
         if coord.cdp_session.is_some() {
             if psy_coord.is_cdp_session_closed(mut coord) {
@@ -418,6 +460,7 @@ priv fn handle_http_connection(
                 .Some(s_val) => {
                     let s = move s_val
                     let pushed_resp: Option<psy_net.HttpResponse> = .None
+                    let unchanged_resp: Option<psy_net.HttpResponse> = .None
                     let closed_now = false
                     if after_opt is .Some(after_seq) {
                         if !s.screencast_active {
@@ -435,13 +478,23 @@ priv fn handle_http_connection(
                         }
                         if s.screencast_active && s.is_available() {
                             let fr = try s.next_screencast_frame(after_seq, 350)
+                            let s_vp = format_viewport_header(s.viewport_width, s.viewport_height)
                             match fr {
                                 .Ok((seq, jpeg)) => {
                                     if seq > after_seq && jpeg.len() > 0 {
                                         let r = psy_net.HttpResponse.new(200, "image/jpeg", jpeg)
                                         r.headers.push(psy_net.HttpHeader { name: "Cache-Control", value: "no-store" })
                                         r.headers.push(psy_net.HttpHeader { name: "X-Frame", value: "$seq" })
+                                        r.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Frame-Seq", value: "$seq" })
+                                        r.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Viewport", value: s_vp })
                                         pushed_resp = .Some(r)
+                                    } else if sq.unchanged_204 {
+                                        let r204 = psy_net.HttpResponse.no_content()
+                                        r204.headers.push(psy_net.HttpHeader { name: "Cache-Control", value: "no-store" })
+                                        r204.headers.push(psy_net.HttpHeader { name: "X-Frame", value: "$after_seq" })
+                                        r204.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Frame-Seq", value: "$after_seq" })
+                                        r204.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Viewport", value: s_vp })
+                                        unchanged_resp = .Some(r204)
                                     }
                                 },
                                 .Err(_) => {
@@ -459,6 +512,11 @@ priv fn handle_http_connection(
                         let _ = write_resp_quiet(fd, resp)
                         return
                     }
+                    if unchanged_resp is .Some(resp) {
+                        psy_coord.put_cdp_session(mut coord, move s)
+                        let _ = write_resp_quiet(fd, resp)
+                        return
+                    }
                     if closed_now {
                         psy_coord.put_cdp_session(mut coord, move s)
                         let _ = psy_coord.is_cdp_session_closed(mut coord)
@@ -471,6 +529,8 @@ priv fn handle_http_connection(
                     }
                     let shot_res = try s.capture_screenshot_png(false)
                     let shot_closed = !s.is_available()
+                    let s_vp = format_viewport_header(s.viewport_width, s.viewport_height)
+                    let s_seq = s.screencast_seq
                     psy_coord.put_cdp_session(mut coord, move s)
                     match shot_res {
                         .Ok(png_bytes) => {
@@ -478,7 +538,11 @@ priv fn handle_http_connection(
                             resp.headers.push(psy_net.HttpHeader { name: "Cache-Control", value: "no-store" })
                             if after_opt is .Some(after_seq) {
                                 resp.headers.push(psy_net.HttpHeader { name: "X-Frame", value: "$after_seq" })
+                                resp.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Frame-Seq", value: "$after_seq" })
+                            } else {
+                                resp.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Frame-Seq", value: "$s_seq" })
                             }
+                            resp.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Viewport", value: s_vp })
                             let _ = write_resp_quiet(fd, resp)
                             return
                         },
@@ -499,12 +563,29 @@ priv fn handle_http_connection(
             }
         }
 
+        let mock_seq = coord.event_bus.seq + 1
+        if sq.unchanged_204 {
+            if after_opt is .Some(after_seq) {
+                if mock_seq <= after_seq {
+                    let r204 = psy_net.HttpResponse.no_content()
+                    r204.headers.push(psy_net.HttpHeader { name: "Cache-Control", value: "no-store" })
+                    r204.headers.push(psy_net.HttpHeader { name: "X-Frame", value: "$mock_seq" })
+                    r204.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Frame-Seq", value: "$mock_seq" })
+                    r204.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Viewport", value: vp_hdr })
+                    let _ = write_resp_quiet(fd, r204)
+                    return
+                }
+            }
+        }
         let png = render_overlay_png(coord, 640, 360)
         let resp = psy_net.HttpResponse.new(200, "image/png", png)
         resp.headers.push(psy_net.HttpHeader { name: "Cache-Control", value: "no-store" })
         if after_opt is .Some(after_seq) {
-            resp.headers.push(psy_net.HttpHeader { name: "X-Frame", value: "$after_seq" })
+            let x_frame_val = if sq.unchanged_204 { "$mock_seq" } else { "$after_seq" }
+            resp.headers.push(psy_net.HttpHeader { name: "X-Frame", value: x_frame_val })
         }
+        resp.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Frame-Seq", value: "$mock_seq" })
+        resp.headers.push(psy_net.HttpHeader { name: "X-Psycursis-Viewport", value: vp_hdr })
         let _ = write_resp_quiet(fd, resp)
         return
     }

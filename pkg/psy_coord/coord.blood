@@ -53,6 +53,8 @@ pub linear struct Coordinator {
     pub view_aperture: u8 = 2u8,
     pub view_finish: str = "glass",
     pub view_polarity: str = "light",
+    pub viewport_width: u64 = 0u64,
+    pub viewport_height: u64 = 0u64,
     pub conformal_residuals: Vec<f64>,
     pub intervention_budget: psy_domain.InterventionBudget,
     pub step_latencies_ms: Vec<f64>,
@@ -572,6 +574,10 @@ pub fn set_view_layer(
 }
 
 pub fn put_cdp_session(mut c: Coordinator, move s: psy_net.CdpSession) needs { std.sys.Net, std.sys.Random } {
+    if s.viewport_width > 0 && s.viewport_height > 0 {
+        c.viewport_width = s.viewport_width
+        c.viewport_height = s.viewport_height
+    }
     let old = std.mem.replace(mut c.cdp_session, .Some(s))
     match move old {
         .Some(prev) => prev.close(),

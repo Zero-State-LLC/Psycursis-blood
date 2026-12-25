@@ -58,7 +58,7 @@ Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `p
 
 ## Browser-Side Assets & Swarmsight (`/watch`)
 
-- `pkg/psy_domain/overlay_watch.blood` — Self-contained **Hallmark v2.0.0 Wayfind** dual-polarity **Swarmsight** (`/watch`) console (`scope: app`, zero CDNs, zero unsafe DOM sinks, `sloplint`: `0 FAIL, 0 REFLEX, 0 REJECTED`, `--font-outlier: var(--font-mono)`, `:root` `--dark-*` colour aliases, valid 3-field `waive 64`; the 6 Python-only `/watch` DOM IDs `frame`, `orb-canvas`, `panel-*`, `psy-boot-data` are intentionally omitted on Blood):
+- `pkg/psy_domain/overlay_watch.blood` — Self-contained **Hallmark v2.0.0 Wayfind** dual-polarity **Swarmsight** (`/watch`) console (`scope: app`, zero CDNs, zero unsafe DOM sinks, `sloplint`: `0 FAIL, 0 REFLEX, 0 REJECTED`, `--font-outlier: var(--font-mono)`, `:root` `--dark-*` colour aliases, valid 3-field `waive 64`; `<img id="frame">` is present, while the 5 Python-only `/watch` DOM IDs `orb-canvas`, `panel-*`, `psy-boot-data` are intentionally omitted on Blood):
   - **Dual-polarity theme:** Daylight (`#ECEFF3`, `#0D1520`, `#1B5CFF`, `#D97706`) and Obsidian Night (`#0B1018`, `#E8EEF7`, `#1D4ED8` cobalt fill / `#7AA2FF` cobalt text, `#F59E0B`), plus `Auto` luminance adaptation and invariant crimson/emerald **Pawl Catch** / **Ratchet 12** accents.
   - **Independent controls (`Aperture × Finish × Polarity`):** `Aperture` (`0 Quiet` · `1 Working` · `2 Forecast` · `3 Full`), `Finish` (`Line` · `Glass` · `Optic`), and `Polarity` (`Day` · `Night` · `Auto`).
   - **Three live views:** `Viewport` (dynamic `getViewportTransform()` contain projection with `clampMarker()` so cursors outside `640×360` stay inside the frame, per-cursor RGB PNG markers via `parse_hex_rgb`, and Shift+click **Yield Field**), `2D Map`, and `3D Strata`.
@@ -77,7 +77,7 @@ Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `p
 - **`PAWL_DEBT.md`:** Append-only baseline change log reviewed whenever a ratchet entry is loosened.
 - **`scripts/gates/g10_pawl_blood.sh`:** Runs `pawl-blood check --json` (writing `.pawl/last-report.json`) and, off `main`, `pawl-blood guard --base main --replay --json` (writing `.pawl/last-guard.json`). Falls back cleanly to `tomllib` validation with `SKIP` when `pawl-blood` is unavailable locally.
 - **`.github/workflows/ci.yml`:** Two `ubuntu-latest` jobs triggered on `push` to `main` and `pull_request` (`types: [opened, synchronize, reopened, labeled, unlabeled]` so `pawl-approved` emits a fresh guard event):
-  - `blood-gates` — runs `g1_workspace.sh` through `g6_mcp_parity.sh`, `g8_cli_daemon.sh`, and `g9_quality.sh` (`119/119` release tests).
+  - `blood-gates` — runs `g1_workspace.sh` through `g6_mcp_parity.sh`, `g8_cli_daemon.sh`, and `g9_quality.sh` (`126/126` release tests).
   - `pawl-blood-ratchet` — mirrors upstream `Zero-State-LLC/pawl-blood` CI (`llvm-18` / `clang-18` / `lld-18` + pinned `jkindrix/blood` commit `3ceccbd2d0a57d43bf6d45a197fdc90d553eddf2` with SHA-256 verification), builds and unit-tests `pawl-blood`, runs `g10_pawl_blood.sh`, and uploads `.pawl/last-report.json` / `.pawl/last-guard.json` as an artifact.
 
 ## Companion Reference

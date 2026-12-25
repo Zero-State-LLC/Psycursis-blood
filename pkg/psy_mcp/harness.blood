@@ -79,5 +79,6 @@ pub fn run_doctor(
     }
     let caps = psy_coord.capabilities_now(coord)
     let self_ok = init_ok && list_ok && n_core == 15 && n_browser == 35 && n_qa == 47 && n_full == 75 && n_res == 14 && n_prompts == 5
-    "{\"version\":\"${psy_types.VERSION}\",\"abi_version\":${psy_vision.VISION_ABI},\"tool_profile\":\"${tool_profile.as_str()}\",\"profile_counts\":{\"core\":$n_core,\"browser\":$n_browser,\"qa\":$n_qa,\"full\":$n_full},\"resources\":$n_res,\"prompts\":$n_prompts,\"self_test\":{\"ok\":$self_ok,\"initialize\":$init_ok,\"tools_list\":$list_ok},\"capabilities\":${std.json.encode(caps)}}"
+    let tls_crypto = "{\"tls_client\":\"pending_upstream_std_sys_net\",\"crypto_provider\":\"embedded_pure_blood_pending_upstream_std_crypto\",\"pbkdf2_iterations\":${psy_storage.DEFAULT_PBKDF2_ITERS},\"tracking_issue\":\"https://github.com/Zero-State-LLC/Psycursis-blood/issues/8\"}"
+    "{\"version\":\"${psy_types.VERSION}\",\"abi_version\":${psy_vision.VISION_ABI},\"tool_profile\":\"${tool_profile.as_str()}\",\"profile_counts\":{\"core\":$n_core,\"browser\":$n_browser,\"qa\":$n_qa,\"full\":$n_full},\"resources\":$n_res,\"prompts\":$n_prompts,\"self_test\":{\"ok\":$self_ok,\"initialize\":$init_ok,\"tools_list\":$list_ok},\"tls_crypto_readiness\":$tls_crypto,\"capabilities\":${std.json.encode(caps)}}"
 }

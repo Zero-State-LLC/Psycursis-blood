@@ -357,6 +357,8 @@ pub linear struct CdpSession {
     pub screencast_seq: u64,
     pub screencast_last_session_id: Option<u64>,
     pub screencast_last_jpeg_b64: str,
+    pub viewport_width: u64,
+    pub viewport_height: u64,
 }
 
 /// Returns `true` while the backing CDP tab session is open and usable.
@@ -411,6 +413,8 @@ pub fn CdpSession.connect(
         screencast_seq: 0,
         screencast_last_session_id: .None,
         screencast_last_jpeg_b64: "",
+        viewport_width: 0,
+        viewport_height: 0,
     }
     let _ = sess.send_command("Page.enable", "{}") catch {
         err => {
@@ -475,6 +479,15 @@ fn record_cdp_event(mut s: CdpSession, method: str, params_raw: str) {
         let sid_opt: Option<u64> = match cur.opt_field("sessionId") catch { std.json.Bad { .. } => .None } {
             .Some(sc) => .Some(sc.as_u64() catch { std.json.Bad { .. } => 0 }),
             .None => .None,
+        }
+        let meta_opt = cur.opt_field("metadata") catch { std.json.Bad { .. } => .None }
+        if meta_opt is .Some(mc) {
+            let dw = mc.u64_or("deviceWidth", 0) catch { std.json.Bad { .. } => 0 }
+            let dh = mc.u64_or("deviceHeight", 0) catch { std.json.Bad { .. } => 0 }
+            if dw > 0 && dh > 0 {
+                s.viewport_width = dw
+                s.viewport_height = dh
+            }
         }
         if data_opt is .Some(data_b64) {
             s.screencast_seq = s.screencast_seq + 1
