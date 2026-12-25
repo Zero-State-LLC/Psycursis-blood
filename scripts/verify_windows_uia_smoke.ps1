@@ -135,62 +135,11 @@ try {
 # 5. Exercise psycursis.exe desktop_windows inspect/read and destructive guard
 #    via MCP stdio JSON-RPC (must never crash and must emit structured JSON).
 # ---------------------------------------------------------------------------
-$rpcRequests = @(
-    @{
-        jsonrpc = '2.0'
-        id      = 1
-        method  = 'initialize'
-        params  = @{
-            protocolVersion = '2025-11-25'
-            capabilities    = @{}
-            clientInfo      = @{ name = 'win-uia-smoke'; version = '1.0' }
-        }
-    },
-    @{
-        jsonrpc = '2.0'
-        id      = 2
-        method  = 'tools/call'
-        params  = @{
-            name      = 'cursor_batch'
-            arguments = @{
-                actions = @(
-                    @{
-                        action   = 'desktop_windows'
-                        mode     = 'read'
-                        windows  = @('PsycursisSmokeNoSuchWindow')
-                        controls = @('Display')
-                    }
-                )
-            }
-        }
-    },
-    @{
-        jsonrpc = '2.0'
-        id      = 3
-        method  = 'tools/call'
-        params  = @{
-            name      = 'cursor_batch'
-            arguments = @{
-                actions = @(
-                    @{
-                        action = 'desktop_windows'
-                        mode   = 'run'
-                        lanes  = @(
-                            @{
-                                window = 'Admin'
-                                steps  = @(
-                                    @{ press = 'Delete Account' }
-                                )
-                            }
-                        )
-                    }
-                )
-            }
-        }
-    }
+$stdinLines = @(
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"win-uia-smoke","version":"1.0"}}}'
+    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cursor_batch","arguments":{"actions":[{"action":"desktop_windows","mode":"read","windows":["PsycursisSmokeNoSuchWindow"],"controls":["Display"]}]}}}'
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cursor_batch","arguments":{"actions":[{"action":"desktop_windows","mode":"run","lanes":[{"window":"Admin","steps":[{"press":"Delete Account"}]}]}]}}}'
 )
-
-$stdinLines = @($rpcRequests | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 12 })
 $stdinPayload = ($stdinLines -join "`n") + "`n"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -230,6 +179,9 @@ foreach ($line in @($stdoutText -split "`r?`n")) {
 }
 
 if (-not $byId.ContainsKey(1)) {
+    $hexHead = [System.BitConverter]::ToString($inBytes, 0, [Math]::Min(16, $inBytes.Length))
+    Write-Host "inBytes[0..15]: $hexHead"
+    Write-Host "stdinLines[0]: $($stdinLines[0])"
     Write-Host "raw stdout: $stdoutText"
     Write-Host "raw stderr: $stderrText"
 }

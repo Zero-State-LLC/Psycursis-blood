@@ -13,12 +13,19 @@ priv fn write_ndjson_line(line: str) -> bool needs { std.sys.Stdio } {
     ok
 }
 
+priv fn strip_utf8_bom(s: str) -> str {
+    if s.len() >= 3 && s.byte(0) == 0xEFu8 && s.byte(1) == 0xBBu8 && s.byte(2) == 0xBFu8 {
+        return s[3..s.len()].clone()
+    }
+    s.clone()
+}
+
 priv fn process_stdio_line(
     mut coord: psy_coord.Coordinator,
     cfg: McpServerConfig,
     line: str,
 ) -> bool needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
-    let trimmed = line.trim()
+    let trimmed = strip_utf8_bom(line).trim()
     if trimmed.is_empty() {
         return true
     }
