@@ -49,7 +49,7 @@ pub fn discover_browser(
                     return .Some(p.trim())
                 }
             }
-            // Prefer native system browsers on PATH, then Playwright Chromium builds.
+            // Prefer native system browsers on PATH, then OS install paths and Playwright builds.
             let names = [
                 "google-chrome",
                 "google-chrome-stable",
@@ -57,27 +57,46 @@ pub fn discover_browser(
                 "chromium-browser",
                 "microsoft-edge",
                 "brave-browser",
+                "chrome.exe",
+                "msedge.exe",
             ]
             for i in 0..names.len() {
                 if find_in_path(names[i]) is .Some(found) {
                     return .Some(found)
                 }
             }
-            // Check known Playwright Chromium locations.
-            let pw_paths = [
+            // Check known native OS & Playwright Chromium locations (Linux, macOS, Windows).
+            let fixed_chrome = [
                 "/home/myslef/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome",
                 "/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome",
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Chromium.app/Contents/MacOS/Chromium",
+                "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+                "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+                "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+                "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+                "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
             ]
-            for i in 0..pw_paths.len() {
-                if file_exists_quiet(pw_paths[i]) {
-                    return .Some(pw_paths[i].clone())
+            for i in 0..fixed_chrome.len() {
+                if file_exists_quiet(fixed_chrome[i]) {
+                    return .Some(fixed_chrome[i].clone())
                 }
             }
-            // Dynamic home dir fallback for any Playwright chromium-* build.
+            // Dynamic home dir fallback for Playwright chromium-* build.
             if std.sys.Env.var("HOME") is .Some(h) {
                 let c1 = "$h/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome"
                 if file_exists_quiet(c1) {
                     return .Some(c1)
+                }
+            }
+            if std.sys.Env.var("LOCALAPPDATA") is .Some(la) {
+                let w1 = "$la\\Google\\Chrome\\Application\\chrome.exe"
+                if file_exists_quiet(w1) {
+                    return .Some(w1)
+                }
+                let w2 = "$la\\ms-playwright\\chromium-1255\\chrome-win64\\chrome.exe"
+                if file_exists_quiet(w2) {
+                    return .Some(w2)
                 }
             }
             // WSL Windows host fallback paths.
@@ -100,13 +119,15 @@ fn find_in_path(exe: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
         .Some(p) => p,
         .None => return .None,
     }
-    let dirs = path_var.split(":")
+    let sep = if path_var.contains(";") && !path_var.starts_with("/") { ";" } else { ":" }
+    let slash = if sep == ";" { "\\" } else { "/" }
+    let dirs = path_var.split(sep)
     for i in 0..dirs.len() {
         let d = dirs[i].trim()
         if d.is_empty() {
             continue
         }
-        let cand = "$d/$exe"
+        let cand = "$d$slash$exe"
         if file_exists_quiet(cand) {
             return .Some(cand)
         }
