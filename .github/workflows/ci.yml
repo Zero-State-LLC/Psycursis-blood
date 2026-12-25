@@ -198,3 +198,90 @@ jobs:
             .pawl/last-report.json
             .pawl/last-guard.json
           if-no-files-found: ignore
+
+  windows-gates:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      ANOMALY_BLOOD_WINDOWS_SHA256: "52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore Anomaly Blood CLI cache (Windows)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.blood
+          key: anomaly-blood-${{ env.ANOMALY_BLOOD_VERSION }}-windows-x86_64-${{ env.ANOMALY_BLOOD_WINDOWS_SHA256 }}-${{ runner.arch }}
+
+      - name: Install verified Anomaly Blood CLI (Windows)
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:ANOMALY_BLOOD_VERSION
+          $tc = Join-Path $env:USERPROFILE ".blood\toolchains\v$ver"
+          $bloodExe = $null
+          if (Test-Path $tc) {
+            $bloodExe = Get-ChildItem -Path $tc -Recurse -Filter 'blood.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if ($null -eq $bloodExe) {
+            $zip = Join-Path $env:TEMP "blood-$ver-windows-x86_64.zip"
+            $url = "https://github.com/anomalyco/blood/releases/download/v$ver/blood-$ver-windows-x86_64.zip"
+            Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+            $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            $expected = $env:ANOMALY_BLOOD_WINDOWS_SHA256.ToLowerInvariant()
+            if ($actual -ne $expected) {
+              Remove-Item -Force $zip -ErrorAction SilentlyContinue
+              throw "SHA256 mismatch for ${zip}: expected $expected, got $actual"
+            }
+            if (Test-Path $tc) {
+              Remove-Item -Recurse -Force $tc
+            }
+            New-Item -ItemType Directory -Force -Path $tc | Out-Null
+            Expand-Archive -Path $zip -DestinationPath $tc -Force
+            Remove-Item -Force $zip
+            $bloodExe = Get-ChildItem -Path $tc -Recurse -Filter 'blood.exe' | Select-Object -First 1
+            if ($null -eq $bloodExe) {
+              throw "Extracted archive did not contain blood.exe under $tc"
+            }
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $bloodExe.DirectoryName
+          & $bloodExe.FullName --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "blood.exe --version exited with code $LASTEXITCODE"
+          }
+
+      - name: Run Blood check, release tests, and build psycursis.exe
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          blood check
+          if ($LASTEXITCODE -ne 0) {
+            throw "blood check exited with code $LASTEXITCODE"
+          }
+          blood test --release
+          if ($LASTEXITCODE -ne 0) {
+            throw "blood test --release exited with code $LASTEXITCODE"
+          }
+          blood build psycursis.main --opt 3 -o psycursis.exe
+          if ($LASTEXITCODE -ne 0) {
+            throw "blood build exited with code $LASTEXITCODE"
+          }
+          .\psycursis.exe --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "psycursis.exe --version exited with code $LASTEXITCODE"
+          }
+          .\psycursis.exe --doctor
+          if ($LASTEXITCODE -ne 0) {
+            throw "psycursis.exe --doctor exited with code $LASTEXITCODE"
+          }
+
+      - name: Run headless-safe Windows UIA smoke test
+        shell: powershell
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          & scripts\verify_windows_uia_smoke.ps1 -Bin .\psycursis.exe
