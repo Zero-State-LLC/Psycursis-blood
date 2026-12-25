@@ -363,3 +363,134 @@ test "discover_browser finds Playwright Chromium on host" {
         }
     }
 }
+
+priv fn fake_ws_accept_header(req_text: str) -> str {
+    let lines = req_text.split("\r\n")
+    let key = ""
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if psy_domain.ascii_lower(l).starts_with("sec-websocket-key:") {
+            let idx = l.find(":") catch { NotFound => continue }
+            key = l[(idx + 1)..l.len()].clone().trim()
+            break
+        }
+    }
+    compute_ws_accept(key)
+}
+
+priv fn fake_ws_read_client_frame(fd: std.os.Fd) -> Option<str> needs { std.sys.Net } {
+    let rx = std.bytes.Bytes.with_capacity(4096)
+    while rx.len() < 2 {
+        let n = std.sys.Net.recv_upto(fd, mut rx, 4096) catch { std.sys.IoError { .. } => return .None }
+        if n == 0 { return .None }
+    }
+    let hdr_opt = decode_ws_frame_header(rx.view_of(), 65536) catch { psy_types.PsyError { .. } => return .None }
+    while hdr_opt is .None {
+        let n = std.sys.Net.recv_upto(fd, mut rx, 4096) catch { std.sys.IoError { .. } => return .None }
+        if n == 0 { return .None }
+        hdr_opt = decode_ws_frame_header(rx.view_of(), 65536) catch { psy_types.PsyError { .. } => return .None }
+    }
+    let .Some(hdr) = hdr_opt else { return .None }
+    let need = hdr.header_len + hdr.payload_len
+    while rx.len() < need {
+        let n = std.sys.Net.recv_upto(fd, mut rx, 8192) catch { std.sys.IoError { .. } => return .None }
+        if n == 0 { return .None }
+    }
+    let view = rx.view_of()
+    let payload = slice_to_vec(view[hdr.header_len..need])
+    if hdr.masked {
+        for i in 0..payload.len() {
+            payload[i] = payload[i] ^ hdr.mask_key[i & 3]
+        }
+    }
+    .Some(bytes_to_str_lossy(payload.view_of()))
+}
+
+priv fn serve_fake_cdp_screencast_and_detach(listener: std.os.Fd) -> bool needs { std.sys.Net } {
+    let conn = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => return false }
+    defer std.sys.Net.close_quiet(move conn)
+    let rx = std.bytes.Bytes.with_capacity(1024)
+    let _ = std.sys.Net.recv_upto(conn, mut rx, 1024) catch { std.sys.IoError { .. } => return false }
+    let accept = fake_ws_accept_header(bytes_to_str_lossy(rx.view_of()))
+    let hs = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"
+    send_all_bytes(conn, std.bytes.of_str(hs).view_of()) catch { psy_types.PsyError { .. } => return false }
+    for _ in 0..4 {
+        let msg_opt = fake_ws_read_client_frame(conn)
+        if msg_opt is .Some(m) {
+            let mb = std.bytes.of_str(m)
+            let mc = std.json.Cursor.new(mb.view_of())
+            let id = mc.u64_or("id", 0) catch { std.json.Bad { .. } => 0 }
+            let reply = "{\"id\":$id,\"result\":{}}"
+            let frame = encode_ws_frame(WS_OP_TEXT, std.bytes.of_str(reply).view_of(), [0u8, 0u8, 0u8, 0u8], false, true)
+            send_all_bytes(conn, frame.view_of()) catch { psy_types.PsyError { .. } => return false }
+        }
+    }
+    let sc_opt = fake_ws_read_client_frame(conn)
+    if sc_opt is .Some(m) {
+        let mb = std.bytes.of_str(m)
+        let mc = std.json.Cursor.new(mb.view_of())
+        let id = mc.u64_or("id", 0) catch { std.json.Bad { .. } => 0 }
+        let r1 = encode_ws_frame(WS_OP_TEXT, std.bytes.of_str("{\"id\":$id,\"result\":{}}").view_of(), [0u8, 0u8, 0u8, 0u8], false, true)
+        let _ = try send_all_bytes(conn, r1.view_of())
+        let pf = "{\"method\":\"Page.screencastFrame\",\"params\":{\"data\":\"/9j/\",\"sessionId\":7}}"
+        let r2 = encode_ws_frame(WS_OP_TEXT, std.bytes.of_str(pf).view_of(), [0u8, 0u8, 0u8, 0u8], false, true)
+        let _ = try send_all_bytes(conn, r2.view_of())
+        let _ = fake_ws_read_client_frame(conn)
+    }
+    let _ = fake_ws_read_client_frame(conn)
+    let det = "{\"method\":\"Inspector.detached\",\"params\":{\"reason\":\"target_closed\"}}"
+    let df = encode_ws_frame(WS_OP_TEXT, std.bytes.of_str(det).view_of(), [0u8, 0u8, 0u8, 0u8], false, true)
+    let _ = try send_all_bytes(conn, df.view_of())
+    true
+}
+
+test "CdpSession fails fast on Inspector.detached target_closed and recv_text_timeout returns None" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0),
+            std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 4 },
+        ) catch { _ => { assert false; return } }
+        let port = std.sys.Net.local_port(listener) catch {
+            _ => { std.sys.Net.close_quiet(move listener); assert false; return }
+        }
+        let got_closed_err = false
+        let got_timeout_none = false
+        let got_frame_ok = false
+        scope {
+            let srv = fork {
+                serve_fake_cdp_screencast_and_detach(listener)
+            }
+            let sess_res = try CdpSession.connect("ws://127.0.0.1:$port/devtools/page/1", "t1")
+            match move sess_res {
+                .Ok(sess_val) => {
+                    let sess = move sess_val
+                    assert sess.is_available()
+                    let _ = try sess.start_screencast(70)
+                    let fr = try sess.next_screencast_frame(0, 500)
+                    if fr is .Ok(pair) {
+                        got_frame_ok = pair.0 == 1 && pair.1.len() == 3
+                    }
+                    let t_opt = try sess.ws.recv_text_timeout(40)
+                    if t_opt is .Ok(.None) {
+                        got_timeout_none = true
+                    }
+                    let cmd_res = try sess.send_command("Runtime.evaluate", "{}")
+                    if cmd_res is .Err(e) {
+                        got_closed_err = e.message.contains("tab was closed")
+                    }
+                    assert !sess.is_available()
+                    assert sess.closed
+                    let second_res = try sess.send_command("Runtime.evaluate", "{}")
+                    assert second_res is .Err(_)
+                    sess.close()
+                },
+                .Err(_) => {},
+            }
+            let _ = srv.join_ok()
+        }
+        std.sys.Net.close_quiet(move listener)
+        assert got_frame_ok
+        assert got_timeout_none
+        assert got_closed_err
+    }
+}

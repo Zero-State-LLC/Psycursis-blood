@@ -128,3 +128,68 @@ test "POST /control/view returns normalized view layer and blocked /control/pawl
         }?
     }
 }
+
+priv fn serve_one_stream_req(
+    listener: std.os.Fd,
+    root: str,
+) -> bool needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
+    let conn = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => return false }
+    let c = psy_coord.Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+    let cfg = McpServerConfig.default()
+    let sessions: Set<str> = Set.new()
+    let sid_seq: u64 = 0
+    handle_http_connection(move conn, mut c, cfg, mut sessions, mut sid_seq)
+    c.close()
+    true
+}
+
+priv fn fetch_stream_after_5(port: u16) -> (u16, Option<str>, Option<str>, Option<str>, u64) needs { std.sys.Net, std.sys.Dns } {
+    let r_opt = try psy_net.http_request("GET", "http://127.0.0.1:$port/stream/c1?after=5", [], [], 3000)
+    match r_opt {
+        .Ok(resp) => (
+            resp.status,
+            resp.header("content-type"),
+            resp.header("cache-control"),
+            resp.header("x-frame"),
+            resp.body.len(),
+        ),
+        .Err(_) => (0u16, .None, .None, .None, 0u64),
+    }
+}
+
+test "GET /stream/c1?after=5 includes X-Frame and Cache-Control no-store" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0),
+            std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 4 },
+        ) catch { _ => { assert false; return } }
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener) catch {
+            _ => { assert false; return }
+        }
+        std.test.with_temp_dir("psy_mcp_stream_") { root =>
+            let status: u16 = 0
+            let ct: Option<str> = .None
+            let cc: Option<str> = .None
+            let xf: Option<str> = .None
+            let blen: u64 = 0
+            scope {
+                let cli = fork {
+                    fetch_stream_after_5(port)
+                }
+                let _ = serve_one_stream_req(listener, root)
+                let tup = cli.join_ok()
+                status = tup.0
+                ct = tup.1
+                cc = tup.2
+                xf = tup.3
+                blen = tup.4
+            }
+            assert status == 200
+            assert ct == .Some("image/png")
+            assert cc == .Some("no-store")
+            assert xf == .Some("5")
+            assert blen > 8
+        }?
+    }
+}

@@ -1,5 +1,49 @@
 namespace psy_coord
 
+/// Returns `true` if a CDP session is attached and has been marked closed.
+pub fn is_cdp_session_closed(mut c: Coordinator) -> bool needs { std.sys.Net, std.sys.Random } {
+    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+    match move sess_opt {
+        .Some(s_val) => {
+            let closed = !s_val.is_available()
+            put_cdp_session(mut c, move s_val)
+            if closed {
+                c.last_dom_elements_json = "[]"
+                c.last_dom_url = ""
+            }
+            closed
+        },
+        .None => false,
+    }
+}
+
+/// Fail fast with `CDP_TAB_CLOSED_MSG` if the attached CDP tab is closed,
+/// clearing cached DOM refs so stale refs are never reused on another tab or desktop.
+pub fn check_cdp_available_or_fail(
+    mut c: Coordinator,
+) needs { std.sys.Net, std.sys.Random } fails { psy_types.PsyError } {
+    if is_cdp_session_closed(mut c) {
+        fail psy_types.PsyError.net(psy_net.CDP_TAB_CLOSED_MSG)
+    }
+}
+
+/// Drop a closed CDP session so a fresh attach can reconnect cleanly.
+pub fn drop_closed_cdp_session(mut c: Coordinator) needs { std.sys.Net, std.sys.Random } {
+    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
+    match move sess_opt {
+        .Some(s_val) => {
+            if s_val.is_available() {
+                put_cdp_session(mut c, move s_val)
+            } else {
+                s_val.close()
+                c.last_dom_elements_json = "[]"
+                c.last_dom_url = ""
+            }
+        },
+        .None => {},
+    }
+}
+
 pub fn tool_cdp_list_tabs(
     mut c: Coordinator,
     args: str,
@@ -122,6 +166,7 @@ pub fn tool_cdp_attach_tabs(
         }
     }
     c.cdp_pool = .Some(pool)
+    drop_closed_cdp_session(mut c)
     let connected = ensure_cdp_connected(mut c)
     emit_event(mut c, "cdp_attach_tabs", .None, "{\"attached\":$attached,\"connected\":$connected}")
     "{\"ok\":true,\"connected\":$connected,\"attached\":$attached,\"mode\":\"${psy_domain.escape_json_str(c.cdp_mode)}\",\"assignments\":{${std.text.join(assign_parts, ",")}}}"
@@ -131,6 +176,7 @@ pub fn tool_cdp_navigate(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    check_cdp_available_or_fail(mut c)?
     let url = json_str(args, "url", "")
     if url.trim().is_empty() {
         fail psy_types.PsyError.invalid("cdp_navigate requires non-empty 'url'")
@@ -171,6 +217,7 @@ pub fn tool_cdp_snapshot(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    check_cdp_available_or_fail(mut c)?
     let fmt = psy_domain.ascii_lower(json_str(args, "format", "json"))
     let max_els = json_u64(args, "max_elements", c.tuning.max_elements_per_snapshot)
     let interactive_only = json_bool(args, "interactive_only", false)
@@ -284,6 +331,7 @@ pub fn tool_cdp_press_key(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    check_cdp_available_or_fail(mut c)?
     let key = json_str(args, "key", "")
     if key.is_empty() {
         fail psy_types.PsyError.invalid("cdp_press_key requires 'key'")
@@ -317,6 +365,7 @@ pub fn tool_cdp_select_option(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    check_cdp_available_or_fail(mut c)?
     let ref_id = json_str(args, "ref", "")
     let value = json_str(args, "value", "")
     if ref_id.is_empty() {
@@ -352,6 +401,9 @@ pub fn tool_cdp_wait_for(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } {
+    if is_cdp_session_closed(mut c) {
+        return "{\"ok\":false,\"found\":false,\"reason\":\"no_live_cdp_tab\",\"error\":\"${psy_net.CDP_TAB_CLOSED_MSG}\"}"
+    }
     let sel = json_str(args, "selector", "")
     let text = json_str(args, "text", "")
     let timeout_ms = json_u64(args, "timeout_ms", 5000)
@@ -404,6 +456,7 @@ pub fn tool_cdp_extract(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    check_cdp_available_or_fail(mut c)?
     let mode = json_str(args, "mode", "text")
     let max_chars = json_u64(args, "max_chars", 4000)
     let raw_content = ""
@@ -481,6 +534,7 @@ pub fn tool_cdp_screenshot(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    check_cdp_available_or_fail(mut c)?
     let out_path_opt = json_str_opt(args, "out_path")
     let hide_overlay = json_bool(args, "hide_overlay", true)
     let annotate = json_bool(args, "annotate", false)
@@ -566,6 +620,7 @@ pub fn tool_fill_form_parallel(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    check_cdp_available_or_fail(mut c)?
     let fields = json_raw_array(args, "fields")
     let observe = json_bool(args, "observe", false)
     let results: Vec<str> = []

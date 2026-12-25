@@ -679,3 +679,169 @@ test "transfer failure tags interference modes and neutral tap ripple" {
     let probe = build_neutral_tap_probe(0u64, 0.25, false, true)
     assert probe.verdict == "occluded"
 }
+
+test "desktop_sort plan is deterministic with assign keep collision and undo journal" {
+    let items: Vec<DesktopSortItem> = [
+        DesktopSortItem { name: "a.png", is_folder: false, size: 100, modified_ns: 1000 },
+        DesktopSortItem { name: "b.png", is_folder: false, size: 200, modified_ns: 1000 },
+        DesktopSortItem { name: "report.pdf", is_folder: false, size: 300, modified_ns: 1000 },
+        DesktopSortItem { name: "budget.xlsx", is_folder: false, size: 400, modified_ns: 1000 },
+        DesktopSortItem { name: "partial.crdownload", is_folder: false, size: 50, modified_ns: 1000 },
+        DesktopSortItem { name: "stay.txt", is_folder: false, size: 10, modified_ns: 1000 },
+        DesktopSortItem { name: "sub", is_folder: true, size: 0, modified_ns: 1000 },
+    ]
+    let assigns: Vec<DesktopSortAssign> = [
+        DesktopSortAssign { name: "stay.txt", folder: .None },
+    ]
+    let p1 = plan_desktop_sort("/tmp/desk", items, assigns, [], false, 2) catch {
+        _ => { assert false; return }
+    }
+    let p2 = plan_desktop_sort("/tmp/desk", items, assigns, [], false, 2) catch {
+        _ => { assert false; return }
+    }
+    assert p1.plan_id == p2.plan_id
+    assert p1.plan_id.len() == 12
+    // a.png + b.png -> Pictures; budget.xlsx (Spreadsheets singleton) folds into Documents with report.pdf
+    assert p1.move_count == 4
+    let p_folders = plan_desktop_sort("/tmp/desk", items, [], [], true, 1) catch {
+        _ => { assert false; return }
+    }
+    assert p_folders.move_count == 6
+
+    verify_sort_plan(p1, items) catch {
+        _ => { assert false; return }
+    }
+    let stale_items: Vec<DesktopSortItem> = [
+        DesktopSortItem { name: "a.png", is_folder: false, size: 999, modified_ns: 1000 },
+    ]
+    let stale_err = try {
+        verify_sort_plan(p1, stale_items)?
+        false
+    } catch {
+        psy_types.PsyError { .. } => true,
+    }
+    assert stale_err
+
+    assert free_collision_name("a.png", ["A.PNG", "a (2).png"]) == "a (3).png"
+    assert free_collision_name("notes", ["notes"]) == "notes (2)"
+
+    let bad_name = try {
+        let _ = check_desktop_folder_name("CON")?
+        false
+    } catch {
+        psy_types.PsyError { .. } => true,
+    }
+    assert bad_name
+
+    let journal = DesktopSortJournal {
+        sort_id: "s1",
+        plan_id: p1.plan_id,
+        root: "/tmp/desk",
+        status: "done",
+        created_folders: ["Pictures"],
+        moves: [
+            DesktopSortMoveRecord { from_rel: "a.png", to_rel: "Pictures/a.png", state: "moved" },
+            DesktopSortMoveRecord { from_rel: "b.png", to_rel: "Pictures/b.png", state: "planned" },
+            DesktopSortMoveRecord { from_rel: "c.png", to_rel: "Pictures/c.png", state: "failed" },
+        ],
+    }
+    let rev = reverse_sort_journal(journal)
+    assert rev.len() == 2
+    assert rev[0].from_rel == "Pictures/b.png" && rev[0].to_rel == "b.png"
+    assert rev[1].from_rel == "Pictures/a.png" && rev[1].to_rel == "a.png"
+}
+
+test "desktop_windows lane DAG ordering, single-pass interpolation, and cycle detection" {
+    let vars: Vec<(str, str)> = [
+        ("total", "{{secret}}"),
+        ("secret", "LEAK"),
+    ]
+    assert interpolate_lane_text("val={{total}}", vars) == "val={{secret}}"
+
+    let lanes: Vec<DesktopWindowLane> = [
+        DesktopWindowLane {
+            window: "Sheet",
+            steps: [
+                DesktopLaneStep { kind: "write", text: "{{total}}", into: "Cell A1" },
+                DesktopLaneStep { kind: "wait_for", text: "Saved" },
+            ],
+        },
+        DesktopWindowLane {
+            window: "Calc",
+            steps: [
+                DesktopLaneStep { kind: "read", text: "Display", save_as: "total" },
+            ],
+        },
+    ]
+    let plan = plan_desktop_window_lanes(lanes) catch {
+        _ => { assert false; return }
+    }
+    assert plan.execution_order.len() == 2
+    assert plan.execution_order[0] == 1 && plan.execution_order[1] == 0
+    assert plan.produced_vars.len() == 1 && plan.produced_vars[0] == "total"
+
+    // Placeholder in press must be rejected.
+    let bad_press: Vec<DesktopWindowLane> = [
+        DesktopWindowLane {
+            window: "App",
+            steps: [DesktopLaneStep { kind: "press", text: "{{btn}}" }],
+        },
+    ]
+    let press_err = try {
+        let _ = plan_desktop_window_lanes(bad_press)?
+        false
+    } catch {
+        psy_types.PsyError { .. } => true,
+    }
+    assert press_err
+
+    // Circular wait must be rejected.
+    let cyc: Vec<DesktopWindowLane> = [
+        DesktopWindowLane {
+            window: "A",
+            steps: [
+                DesktopLaneStep { kind: "write", text: "{{b}}", into: "in" },
+                DesktopLaneStep { kind: "read", text: "out", save_as: "a" },
+            ],
+        },
+        DesktopWindowLane {
+            window: "B",
+            steps: [
+                DesktopLaneStep { kind: "write", text: "{{a}}", into: "in" },
+                DesktopLaneStep { kind: "read", text: "out", save_as: "b" },
+            ],
+        },
+    ]
+    let cyc_err = try {
+        let _ = plan_desktop_window_lanes(cyc)?
+        false
+    } catch {
+        psy_types.PsyError { .. } => true,
+    }
+    assert cyc_err
+
+    // Max 16 lanes enforced.
+    let too_many: Vec<DesktopWindowLane> = []
+    for i in 0..17 {
+        too_many.push(DesktopWindowLane {
+            window: "W$i",
+            steps: [DesktopLaneStep { kind: "press", text: "OK" }],
+        })
+    }
+    let cap_err = try {
+        let _ = plan_desktop_window_lanes(too_many)?
+        false
+    } catch {
+        psy_types.PsyError { .. } => true,
+    }
+    assert cap_err
+}
+
+test "watch HTML includes LiveFrames after=/X-Frame, No live picture, and zero unsafe sinks" {
+    let html = render_watch_html()
+    assert html.contains("?after=")
+    assert html.contains("x-frame")
+    assert html.contains("No live picture")
+    let sinks = verify_no_unsafe_dom_sinks(html)
+    assert sinks.is_empty()
+}

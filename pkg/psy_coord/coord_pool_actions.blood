@@ -131,15 +131,24 @@ pub fn tool_cursor_move(
     let mode = "mock"
     let warn_opt: Option<str> = .None
     if c.cdp_session.is_some() {
+        check_cdp_available_or_fail(mut c)?
         let sess_opt = std.mem.replace(mut c.cdp_session, .None)
         match move sess_opt {
             .Some(s_val) => {
                 let s = move s_val
                 let res = try s.move_xy(x, y)
+                let became_closed = !s.is_available()
                 put_cdp_session(mut c, move s)
                 match res {
                     .Ok(_) => { mode = "cdp" },
-                    .Err(e) => { warn_opt = .Some(e.message) },
+                    .Err(e) => {
+                        if became_closed {
+                            c.last_dom_elements_json = "[]"
+                            c.last_dom_url = ""
+                            fail e
+                        }
+                        warn_opt = .Some(e.message)
+                    },
                 }
             },
             .None => {},
@@ -269,6 +278,7 @@ pub fn tool_cursor_click(
 
     let mode = "mock"
     if c.cdp_session.is_some() {
+        check_cdp_available_or_fail(mut c)?
         let sess_opt = std.mem.replace(mut c.cdp_session, .None)
         match move sess_opt {
             .Some(s_val) => {
@@ -284,10 +294,17 @@ pub fn tool_cursor_click(
                         "cdp_skipped"
                     }
                 }
+                let became_closed = !s.is_available()
                 put_cdp_session(mut c, move s)
                 match cdp_res {
                     .Ok(m) => { mode = m },
-                    .Err(e) => fail e,
+                    .Err(e) => {
+                        if became_closed {
+                            c.last_dom_elements_json = "[]"
+                            c.last_dom_url = ""
+                        }
+                        fail e
+                    },
                 }
             },
             .None => {},
@@ -350,13 +367,24 @@ pub fn tool_cursor_drag(
     let spec = psy_types.DragSpec { cursor_id: slot.cursor_id.clone(), from_x, from_y, to_x, to_y, steps, duration_ms, button: button.clone() }
     let mode = "mock"
     if c.cdp_session.is_some() {
+        check_cdp_available_or_fail(mut c)?
         let sess_opt = std.mem.replace(mut c.cdp_session, .None)
         match move sess_opt {
             .Some(s_val) => {
                 let s = move s_val
                 let res = try s.drag_xy(from_x, from_y, to_x, to_y, steps, button)
+                let became_closed = !s.is_available()
                 put_cdp_session(mut c, move s)
-                match res { .Ok(_) => { mode = "cdp" }, .Err(e) => fail e }
+                match res {
+                    .Ok(_) => { mode = "cdp" },
+                    .Err(e) => {
+                        if became_closed {
+                            c.last_dom_elements_json = "[]"
+                            c.last_dom_url = ""
+                        }
+                        fail e
+                    },
+                }
             },
             .None => {},
         }
@@ -383,13 +411,24 @@ pub fn tool_cursor_scroll(
 
     let mode = "mock"
     if c.cdp_session.is_some() {
+        check_cdp_available_or_fail(mut c)?
         let sess_opt = std.mem.replace(mut c.cdp_session, .None)
         match move sess_opt {
             .Some(s_val) => {
                 let s = move s_val
                 let res = try s.scroll_xy(x, y, dx, dy)
+                let became_closed = !s.is_available()
                 put_cdp_session(mut c, move s)
-                match res { .Ok(_) => { mode = "cdp" }, .Err(e) => fail e }
+                match res {
+                    .Ok(_) => { mode = "cdp" },
+                    .Err(e) => {
+                        if became_closed {
+                            c.last_dom_elements_json = "[]"
+                            c.last_dom_url = ""
+                        }
+                        fail e
+                    },
+                }
             },
             .None => {},
         }
@@ -422,6 +461,7 @@ pub fn tool_cursor_type(
 
     let mode = "mock"
     if c.cdp_session.is_some() {
+        check_cdp_available_or_fail(mut c)?
         let sess_opt = std.mem.replace(mut c.cdp_session, .None)
         match move sess_opt {
             .Some(s_val) => {
@@ -438,8 +478,18 @@ pub fn tool_cursor_type(
                         "cdp_type"
                     }
                 }
+                let became_closed = !s.is_available()
                 put_cdp_session(mut c, move s)
-                match res { .Ok(m) => { mode = m }, .Err(e) => fail e }
+                match res {
+                    .Ok(m) => { mode = m },
+                    .Err(e) => {
+                        if became_closed {
+                            c.last_dom_elements_json = "[]"
+                            c.last_dom_url = ""
+                        }
+                        fail e
+                    },
+                }
             },
             .None => {},
         }
@@ -453,10 +503,347 @@ pub fn tool_cursor_type(
     "{\"ok\":${mr.ok},\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"typed_chars\":${text.len()},\"redacted\":true,\"mode\":\"$mode\",\"check\":$expect_json}"
 }
 
+priv fn desktop_store_dir(item: str) -> str needs { std.sys.Env } {
+    if json_str_opt(item, "store_dir") is .Some(sd) {
+        if !sd.trim().is_empty() {
+            return sd.trim()
+        }
+    }
+    psy_storage.join_path(psy_storage.default_state_dir(), "desktop")
+}
+
+priv fn scan_desktop_folder_fs(root: str) -> Vec<psy_domain.DesktopSortItem> needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let entries = std.sys.Fs.list(root) catch {
+        err => fail psy_types.PsyError.io("failed to list folder '$root': ${err.kind.message()}")
+    }
+    let out: Vec<psy_domain.DesktopSortItem> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.name.starts_with(".") || e.hidden {
+            continue
+        }
+        let full = psy_storage.join_path(root, e.name)
+        let st_res = try std.sys.Fs.stat(full)
+        let is_folder = e.kind == .Dir
+        let is_link = e.kind == .Symlink
+        let size: u64 = 0
+        let mod_ns: i64 = 0
+        if st_res is .Ok(st) {
+            is_folder = st.kind == .Dir
+            is_link = st.kind == .Symlink
+            size = if is_folder { 0 } else { st.len }
+            mod_ns = st.modified.ns
+        }
+        out.push(psy_domain.DesktopSortItem {
+            name: e.name.clone(),
+            is_folder,
+            is_link,
+            size,
+            modified_ns: mod_ns,
+            target: "",
+            store_tool: false,
+        })
+    }
+    out
+}
+
+priv fn handle_desktop_sort_action(
+    item: str,
+) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let mode = psy_domain.ascii_lower(json_str(item, "mode", json_str(item, "op", "scan")))
+    let store = desktop_store_dir(item)
+    let plans_dir = psy_storage.join_path(store, "plans")
+    let journal_dir = psy_storage.join_path(store, "journal")
+
+    if mode == "scan" {
+        let root = json_str(item, "folder", json_str(item, "root", json_str(item, "path", "")))
+        if root.trim().is_empty() {
+            fail psy_types.PsyError.invalid("desktop_sort scan requires 'folder' or 'root'")
+        }
+        let items = scan_desktop_folder_fs(root.trim())?
+        let parts: Vec<str> = []
+        for i in 0..items.len() { parts.push(std.json.encode(items[i])) }
+        return "{\"ok\":true,\"mode\":\"scan\",\"root\":\"${psy_domain.escape_json_str(root.trim())}\",\"count\":${items.len()},\"items\":[${std.text.join(parts, ",")}]}"
+    }
+
+    if mode == "plan" {
+        let root = json_str(item, "folder", json_str(item, "root", json_str(item, "path", "")))
+        if root.trim().is_empty() {
+            fail psy_types.PsyError.invalid("desktop_sort plan requires 'folder' or 'root'")
+        }
+        let items = scan_desktop_folder_fs(root.trim())?
+        let keep = json_str_array(item, "keep")
+        let include_folders = json_bool(item, "include_folders", false)
+        let min_group = json_u64(item, "min_group", 2)
+        let assigns: Vec<psy_domain.DesktopSortAssign> = []
+        if json_field_raw(item, "assign") is .Some(araw) {
+            let ab = std.bytes.of_str(araw)
+            let acur = std.json.Cursor.new(ab.view_of())
+            if (acur.kind() catch { std.json.Bad { .. } => .Null }) == .Object {
+                while true {
+                    let nf = acur.next_field() catch { std.json.Bad { .. } => break }
+                    let .Some(field) = nf else { break }
+                    let k = field.key_str() catch { std.json.Bad { .. } => continue }
+                    let fk = field.value.kind() catch { std.json.Bad { .. } => .Null }
+                    if fk == .Null {
+                        assigns.push(psy_domain.DesktopSortAssign { name: k, folder: .None })
+                    } else if fk == .Str {
+                        let fv = field.value.as_str() catch { std.json.Bad { .. } => continue }
+                        assigns.push(psy_domain.DesktopSortAssign { name: k, folder: .Some(fv) })
+                    }
+                }
+            }
+        }
+        let plan = psy_domain.plan_desktop_sort(root.trim(), items, assigns, keep, include_folders, min_group)?
+        let ppath = psy_storage.join_path(plans_dir, "${plan.plan_id}.json")
+        psy_storage.atomic_write_text(ppath, std.json.encode(plan))?
+        return "{\"ok\":true,\"mode\":\"plan\",\"plan\":${std.json.encode(plan)}}"
+    }
+
+    if mode == "apply" {
+        let plan_id = json_str(item, "plan_id", "")
+        if plan_id.trim().is_empty() {
+            fail psy_types.PsyError.invalid("desktop_sort apply requires 'plan_id'")
+        }
+        let ppath = psy_storage.join_path(plans_dir, "${plan_id.trim()}.json")
+        let raw_plan = std.sys.Fs.read_text(ppath) catch {
+            _ => fail psy_types.PsyError.not_found("No plan '${plan_id.trim()}'. Make one first with mode 'plan'.")
+        }
+        let plan = std.json.decode<psy_domain.DesktopSortPlan>(raw_plan) catch {
+            _ => fail psy_types.PsyError.malformed("stored plan '${plan_id.trim()}' is malformed")
+        }
+        let cur_items = scan_desktop_folder_fs(plan.root)?
+        psy_domain.verify_sort_plan(plan, cur_items)?
+
+        let sort_digest = psy_domain.sha256_hex("${plan.plan_id}:${psy_storage.monotonic_ns()}")
+        let sort_id = if sort_digest.len() >= 12 { sort_digest[0..12].clone() } else { sort_digest }
+        let created_folders: Vec<str> = []
+        let moves: Vec<psy_domain.DesktopSortMoveRecord> = []
+        for fi in 0..plan.folders.len() {
+            let pf = plan.folders[fi]
+            let dest_dir = psy_storage.join_path(plan.root, pf.name)
+            let exists_now = std.sys.Fs.exists(dest_dir) catch {
+                std.sys.IoError { .. } => false,
+            }
+            if !exists_now {
+                created_folders.push(pf.name.clone())
+            }
+            let taken: Vec<str> = []
+            if exists_now {
+                let dlist = std.sys.Fs.list(dest_dir) catch {
+                    std.sys.IoError { .. } => [],
+                }
+                for di in 0..dlist.len() { taken.push(dlist[di].name.clone()) }
+            }
+            for mi in 0..plan.moves.len() {
+                let pm = plan.moves[mi]
+                if pm.folder == pf.name {
+                    let chosen_name = psy_domain.free_collision_name(pm.name, taken)
+                    taken.push(chosen_name.clone())
+                    moves.push(psy_domain.DesktopSortMoveRecord {
+                        from_rel: pm.name.clone(),
+                        to_rel: "${pf.name}/$chosen_name",
+                        state: "planned",
+                        error: "",
+                    })
+                }
+            }
+        }
+        let journal = psy_domain.DesktopSortJournal {
+            sort_id: sort_id.clone(),
+            plan_id: plan.plan_id.clone(),
+            root: plan.root.clone(),
+            status: "moving",
+            created_folders,
+            moves,
+        }
+        let jpath = psy_storage.join_path(journal_dir, "${sort_id}.json")
+        // Write journal before touching any file so undo is always possible.
+        psy_storage.atomic_write_text(jpath, std.json.encode(journal))?
+
+        for fi in 0..journal.created_folders.len() {
+            let dest_dir = psy_storage.join_path(journal.root, journal.created_folders[fi])
+            std.sys.Fs.make_dir_all(dest_dir) catch {
+                err => fail psy_types.PsyError.io("failed to create folder '$dest_dir': ${err.kind.message()}")
+            }
+        }
+        let moved_count: u64 = 0
+        let failed_count: u64 = 0
+        for mi in 0..journal.moves.len() {
+            let rec = journal.moves[mi].clone()
+            let src = psy_storage.join_path(journal.root, rec.from_rel)
+            let dst = psy_storage.join_path(journal.root, rec.to_rel)
+            let dst_exists = std.sys.Fs.exists(dst) catch {
+                std.sys.IoError { .. } => false,
+            }
+            if dst_exists {
+                rec.state = "failed"
+                rec.error = "destination already exists"
+                failed_count = failed_count + 1
+            } else {
+                let r = try std.sys.Fs.rename(src, dst)
+                match r {
+                    .Ok(_) => {
+                        rec.state = "moved"
+                        moved_count = moved_count + 1
+                    },
+                    .Err(err) => {
+                        rec.state = "failed"
+                        rec.error = err.kind.message()
+                        failed_count = failed_count + 1
+                    },
+                }
+            }
+            journal.moves[mi] = rec
+            psy_storage.atomic_write_text(jpath, std.json.encode(journal))?
+        }
+        journal.status = if failed_count > 0 { "stopped" } else { "done" }
+        psy_storage.atomic_write_text(jpath, std.json.encode(journal))?
+        return "{\"ok\":${failed_count == 0},\"mode\":\"apply\",\"sort_id\":\"${psy_domain.escape_json_str(sort_id)}\",\"status\":\"${journal.status}\",\"moved\":$moved_count,\"failed\":$failed_count,\"journal_path\":\"${psy_domain.escape_json_str(jpath)}\"}"
+    }
+
+    if mode == "undo" {
+        let sort_id = json_str(item, "sort_id", "")
+        let chosen_id = sort_id.trim()
+        if chosen_id.is_empty() {
+            let jentries = std.sys.Fs.list(journal_dir) catch {
+                std.sys.IoError { .. } => [],
+            }
+            for ji in 0..jentries.len() {
+                let jn = jentries[ji].name
+                if jn.ends_with(".json") {
+                    let jp = psy_storage.join_path(journal_dir, jn)
+                    let txt = std.sys.Fs.read_text(jp) catch {
+                        std.sys.IoError { .. } => continue,
+                        std.Malformed { .. } => continue,
+                    }
+                    let jj = std.json.decode<psy_domain.DesktopSortJournal>(txt) catch {
+                        std.json.Bad { .. } => continue,
+                    }
+                    if jj.status != "undone" {
+                        chosen_id = jj.sort_id.clone()
+                    }
+                }
+            }
+        }
+        if chosen_id.is_empty() {
+            fail psy_types.PsyError.not_found("There is no sort to undo")
+        }
+        let jpath = psy_storage.join_path(journal_dir, "${chosen_id}.json")
+        let raw_j = std.sys.Fs.read_text(jpath) catch {
+            _ => fail psy_types.PsyError.not_found("No sort '$chosen_id'")
+        }
+        let journal = std.json.decode<psy_domain.DesktopSortJournal>(raw_j) catch {
+            _ => fail psy_types.PsyError.malformed("journal '$chosen_id' is malformed")
+        }
+        if journal.status == "undone" {
+            fail psy_types.PsyError.invalid("Sort '$chosen_id' was already undone")
+        }
+        let undo_moves = psy_domain.reverse_sort_journal(journal)
+        let restored: u64 = 0
+        let left_count: u64 = 0
+        for ui in 0..undo_moves.len() {
+            let um = undo_moves[ui]
+            let src = psy_storage.join_path(journal.root, um.from_rel)
+            let dst = psy_storage.join_path(journal.root, um.to_rel)
+            let src_exists = std.sys.Fs.exists(src) catch {
+                std.sys.IoError { .. } => false,
+            }
+            let dst_exists = std.sys.Fs.exists(dst) catch {
+                std.sys.IoError { .. } => false,
+            }
+            if !src_exists || dst_exists {
+                left_count = left_count + 1
+                continue
+            }
+            let r = try std.sys.Fs.rename(src, dst)
+            if r is .Ok(_) {
+                restored = restored + 1
+                for mi in 0..journal.moves.len() {
+                    if journal.moves[mi].from_rel == um.to_rel && journal.moves[mi].to_rel == um.from_rel {
+                        let upd = journal.moves[mi].clone()
+                        upd.state = "restored"
+                        journal.moves[mi] = upd
+                    }
+                }
+            } else {
+                left_count = left_count + 1
+            }
+        }
+        for fi in 0..journal.created_folders.len() {
+            let dp = psy_storage.join_path(journal.root, journal.created_folders[fi])
+            let rem = std.sys.Fs.list(dp) catch {
+                std.sys.IoError { .. } => continue,
+            }
+            if rem.is_empty() {
+                let rm_res = try std.sys.Fs.remove(dp)
+                if rm_res is .Err(_) {
+                    continue
+                }
+            }
+        }
+        journal.status = if left_count > 0 { "partly_undone" } else { "undone" }
+        psy_storage.atomic_write_text(jpath, std.json.encode(journal))?
+        return "{\"ok\":${left_count == 0},\"mode\":\"undo\",\"sort_id\":\"${psy_domain.escape_json_str(chosen_id)}\",\"status\":\"${journal.status}\",\"restored\":$restored,\"left_in_place\":$left_count}"
+    }
+
+    if mode == "clear" {
+        let removed: u64 = 0
+        let dirs: Vec<str> = [plans_dir, journal_dir]
+        for di in 0..dirs.len() {
+            let entries = std.sys.Fs.list(dirs[di]) catch {
+                std.sys.IoError { .. } => [],
+            }
+            for ei in 0..entries.len() {
+                let fp = psy_storage.join_path(dirs[di], entries[ei].name)
+                if (try std.sys.Fs.remove(fp)) is .Ok(_) {
+                    removed = removed + 1
+                }
+            }
+        }
+        return "{\"ok\":true,\"mode\":\"clear\",\"removed\":$removed}"
+    }
+
+    fail psy_types.PsyError.invalid("unknown desktop_sort mode '$mode'")
+}
+
+priv fn handle_desktop_windows_action(item: str) -> str fails { psy_types.PsyError } {
+    let raw_lanes = json_raw_array(item, "lanes")
+    let lanes: Vec<psy_domain.DesktopWindowLane> = []
+    for li in 0..raw_lanes.len() {
+        let lj = raw_lanes[li]
+        let win = json_str(lj, "window", "")
+        let raw_steps = json_raw_array(lj, "steps")
+        let steps: Vec<psy_domain.DesktopLaneStep> = []
+        for si in 0..raw_steps.len() {
+            let sj = raw_steps[si]
+            let kind = json_str(sj, "kind", "")
+            let text = json_str(sj, "text", "")
+            if kind.is_empty() {
+                if json_str_opt(sj, "press") is .Some(v) { kind = "press"; text = v }
+                else if json_str_opt(sj, "write") is .Some(v) { kind = "write"; text = v }
+                else if json_str_opt(sj, "read") is .Some(v) { kind = "read"; text = v }
+                else if json_str_opt(sj, "wait_for") is .Some(v) { kind = "wait_for"; text = v }
+                else if json_str_opt(sj, "wait_gone") is .Some(v) { kind = "wait_gone"; text = v }
+            }
+            steps.push(psy_domain.DesktopLaneStep {
+                kind,
+                text,
+                into: json_str(sj, "into", ""),
+                save_as: json_str(sj, "as", json_str(sj, "save_as", "")),
+                timeout_s: json_f64(sj, "timeout_s", 30.0),
+            })
+        }
+        lanes.push(psy_domain.DesktopWindowLane { window: win, steps })
+    }
+    let plan = psy_domain.plan_desktop_window_lanes(lanes)?
+    "{\"ok\":false,\"error\":\"background_unavailable\",\"message\":\"Windows UI Automation is unavailable on this host\",\"plan\":${std.json.encode(plan)}}"
+}
+
 pub fn tool_cursor_batch(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
+) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
     let actions = json_raw_array(args, "actions")
     let observe = json_bool(args, "observe", false)
     let results: Vec<str> = []
@@ -475,6 +862,10 @@ pub fn tool_cursor_batch(
                 tool_cursor_scroll(mut c, item)?
             } else if act == "type" || act == "type_text" {
                 tool_cursor_type(mut c, item)?
+            } else if act == "desktop_sort" {
+                handle_desktop_sort_action(item)?
+            } else if act == "desktop_windows" {
+                handle_desktop_windows_action(item)?
             } else if act == "webmcp_call" {
                 let tname = json_str(item, "tool_name", "")
                 let targs = match json_field_raw(item, "arguments") {
@@ -555,6 +946,9 @@ pub fn tool_cursor_parallel_drag(
     // Tier 1: live CDP browser parallel drag
     let cdp_warn: Option<str> = .None
     if c.cdp_session.is_some() && (preferred == "auto" || preferred == "cdp_browser") {
+        if is_cdp_session_closed(mut c) {
+            return "{\"ok\":false,\"tier\":\"cdp_browser\",\"execution_mode\":\"none\",\"reason\":\"no_live_cdp_tab\",\"error\":\"${psy_net.CDP_TAB_CLOSED_MSG}\",\"count\":0}"
+        }
         let sess_opt = std.mem.replace(mut c.cdp_session, .None)
         match move sess_opt {
             .Some(s_val) => {
@@ -566,6 +960,7 @@ pub fn tool_cursor_parallel_drag(
                         s.parallel_drag_pointer(specs)?
                     }
                 }
+                let became_closed = !s.is_available()
                 put_cdp_session(mut c, move s)
                 match res {
                     .Ok(dispatched) => {
@@ -576,6 +971,11 @@ pub fn tool_cursor_parallel_drag(
                         return "{\"ok\":true,\"tier\":\"cdp_browser\",\"execution_mode\":\"cdp_${psy_domain.escape_json_str(c.cdp_mode)}\",\"count\":$dispatched,\"warning\":null}"
                     },
                     .Err(e) => {
+                        if became_closed {
+                            c.last_dom_elements_json = "[]"
+                            c.last_dom_url = ""
+                            return "{\"ok\":false,\"tier\":\"cdp_browser\",\"execution_mode\":\"none\",\"reason\":\"no_live_cdp_tab\",\"error\":\"${psy_domain.escape_json_str(e.message)}\",\"count\":0}"
+                        }
                         cdp_warn = .Some(e.message)
                     },
                 }
