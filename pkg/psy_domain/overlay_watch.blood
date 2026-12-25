@@ -1652,8 +1652,12 @@ r#"<!doctype html>
     lastSyncLabel: '--',
     frameImg: null,
     frameUrl: null,
+    frameIsBitmap: false,
+    frameViewport: null,
     frameNumber: 0,
     frameLoopActive: false,
+    frameLoopGen: 0,
+    frameAbort: null,
     frameTimer: null,
     probedCursorId: null,
     probedLocked: false,
@@ -2210,10 +2214,33 @@ r#"<!doctype html>
     return { ctx, w, h };
   };
 
+  const parseViewportHeader = (raw) => {
+    if (!raw || typeof raw !== 'string') return null;
+    const m = /^(\d+)\s*[xX]\s*(\d+)$/.exec(raw.trim());
+    if (!m) return null;
+    const vw = Number(m[1]);
+    const vh = Number(m[2]);
+    if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw <= 0 || vh <= 0) return null;
+    return { width: vw, height: vh };
+  };
+
   const getViewportTransform = (w, h, t, hasFrame) => {
     let logW = 640;
     let logH = 360;
-    if (!hasFrame && t) {
+    if (hasFrame && state.frameViewport && state.frameViewport.width > 0 && state.frameViewport.height > 0) {
+      logW = state.frameViewport.width;
+      logH = state.frameViewport.height;
+    } else if (t && t.viewport && Number.isFinite(Number(t.viewport.width)) && Number.isFinite(Number(t.viewport.height)) && Number(t.viewport.width) > 0 && Number(t.viewport.height) > 0) {
+      logW = Number(t.viewport.width);
+      logH = Number(t.viewport.height);
+    } else if (hasFrame && state.frameImg) {
+      const nw = Number(state.frameImg.naturalWidth || state.frameImg.width || 0);
+      const nh = Number(state.frameImg.naturalHeight || state.frameImg.height || 0);
+      if (Number.isFinite(nw) && Number.isFinite(nh) && nw > 0 && nh > 0) {
+        logW = nw;
+        logH = nh;
+      }
+    } else if (!hasFrame && t) {
       let maxX = 640;
       let maxY = 360;
       if (Array.isArray(t.cursors)) {
@@ -2771,8 +2798,9 @@ r#"<!doctype html>
     if (state.probedCursorId !== null && Array.isArray(t.cursors)) {
       const pc = t.cursors.find((c) => String(c.cursor_id || 'c') === state.probedCursorId);
       if (pc) {
-        const u = Math.max(-0.88, Math.min(0.88, ((Number(pc.x || 320) / 640) - 0.5) * 2)) * hw;
-        const v = Math.max(-0.88, Math.min(0.88, ((Number(pc.y || 180) / 360) - 0.5) * 2)) * hd;
+        const vp = getViewportTransform(w, h, t, Boolean(state.frameImg));
+        const u = Math.max(-0.88, Math.min(0.88, ((Number(pc.x || (vp.logW * 0.5)) / vp.logW) - 0.5) * 2)) * hw;
+        const v = Math.max(-0.88, Math.min(0.88, ((Number(pc.y || (vp.logH * 0.5)) / vp.logH) - 0.5) * 2)) * hd;
         const pBot = proj(u, v, -1.5 * 82);
         const pTop = proj(u, v, 1.5 * 82);
         ctx.save();
@@ -2815,7 +2843,10 @@ r#"<!doctype html>
     if (state.view === 'viewport') {
       stageTitle.textContent = 'Viewport';
       stageNote.textContent = 'Shift+click stage to place Yield Field';
-      stageReadout.textContent = '640 x 360';
+      const vpInfo = state.frameViewport || (state.telemetry && state.telemetry.viewport);
+      stageReadout.textContent = (vpInfo && vpInfo.width > 0 && vpInfo.height > 0)
+        ? (vpInfo.width + ' x ' + vpInfo.height)
+        : '640 x 360';
       drawViewport();
     } else if (state.view === 'map') {
       stageTitle.textContent = '2D Map';
@@ -2868,6 +2899,9 @@ r#"<!doctype html>
       window.history.replaceState({}, '', u.toString());
     }
     stopStrataLoop();
+    if (view !== 'viewport') {
+      stopFrameLoop();
+    }
     renderActiveView();
     if (view === 'viewport' && state.connected && !document.hidden) {
       scheduleFrameLoop();
@@ -2982,7 +3016,7 @@ r#"<!doctype html>
       if (r.ok) {
         setStatus('Yield Field set at ' + x + ', ' + y + '.', 'ok');
         await fetchTelemetry();
-        await fetchFrame();
+        await fetchFrame({ force: true });
       } else {
         setStatus('Yield Field update refused: HTTP ' + r.status, 'error');
       }
@@ -3015,12 +3049,21 @@ r#"<!doctype html>
     }
   };
 
+  const closeFrameImg = () => {
+    if (state.frameImg && state.frameIsBitmap && typeof state.frameImg.close === 'function') {
+      try { state.frameImg.close(); } catch (_) {}
+    }
+    state.frameImg = null;
+    state.frameIsBitmap = false;
+  };
+
   const clearLiveFrame = (message) => {
     if (state.frameUrl) {
       URL.revokeObjectURL(state.frameUrl);
       state.frameUrl = null;
     }
-    state.frameImg = null;
+    closeFrameImg();
+    state.frameViewport = null;
     state.frameNumber = 0;
     const frameEl = document.getElementById('frame');
     if (frameEl) {
@@ -3032,30 +3075,89 @@ r#"<!doctype html>
     if (state.view === 'viewport') drawViewport();
   };
 
-  const refreshFrame = async () => {
+  const stopFrameLoop = () => {
+    state.frameLoopGen += 1;
+    state.frameLoopActive = false;
+    if (state.frameTimer !== null) {
+      clearTimeout(state.frameTimer);
+      state.frameTimer = null;
+    }
+    if (state.frameAbort) {
+      try { state.frameAbort.abort(); } catch (_) {}
+      state.frameAbort = null;
+    }
+  };
+
+  const applyFrameHeaders = (r) => {
+    const vp = parseViewportHeader(r.headers.get('x-psycursis-viewport'));
+    if (vp) state.frameViewport = vp;
+    const seqHdr = r.headers.get('x-psycursis-frame-seq') || r.headers.get('x-frame');
+    if (seqHdr !== null && seqHdr !== '') {
+      const parsedSeq = Number(seqHdr);
+      if (Number.isFinite(parsedSeq) && parsedSeq >= 0) {
+        state.frameNumber = parsedSeq;
+      }
+    }
+  };
+
+  const refreshFrame = async (opts) => {
+    const o = opts || {};
+    const gen = o.gen;
+    if (gen !== undefined && gen !== state.frameLoopGen) return false;
     try {
-      const useAfter = !document.hidden && state.view === 'viewport' && state.connected;
-      const url = useAfter ? ('/stream/c1?after=' + String(state.frameNumber)) : '/stream/c1';
-      const r = await fetch(url, { method: 'GET', headers: authHeaders(false) });
+      const useAfter = !o.force && !document.hidden && state.view === 'viewport' && state.connected;
+      const url = useAfter
+        ? ('/stream/c1?after=' + String(state.frameNumber) + '&unchanged=204')
+        : '/stream/c1';
+      const fetchOpts = { method: 'GET', headers: authHeaders(false) };
+      if (o.signal) fetchOpts.signal = o.signal;
+      const r = await fetch(url, fetchOpts);
+      if (gen !== undefined && gen !== state.frameLoopGen) return false;
+      applyFrameHeaders(r);
+      if (r.status === 204) {
+        return true;
+      }
       const ct = (r.headers.get('content-type') || '').toLowerCase();
       if (!r.ok || !ct.startsWith('image/')) {
         clearLiveFrame('No live picture');
         return false;
       }
-      const xFrame = r.headers.get('x-frame');
-      if (xFrame !== null && xFrame !== '') {
-        const parsedSeq = Number(xFrame);
-        if (Number.isFinite(parsedSeq) && parsedSeq >= 0) {
-          state.frameNumber = parsedSeq;
-        }
-      }
       const blob = await r.blob();
+      if (gen !== undefined && gen !== state.frameLoopGen) return false;
+      if (typeof createImageBitmap === 'function') {
+        try {
+          const bmp = await createImageBitmap(blob);
+          if (gen !== undefined && gen !== state.frameLoopGen) {
+            if (typeof bmp.close === 'function') bmp.close();
+            return false;
+          }
+          const nextUrl = URL.createObjectURL(blob);
+          if (state.frameUrl) URL.revokeObjectURL(state.frameUrl);
+          closeFrameImg();
+          state.frameUrl = nextUrl;
+          state.frameImg = bmp;
+          state.frameIsBitmap = true;
+          const frameEl = document.getElementById('frame');
+          if (frameEl) frameEl.src = nextUrl;
+          if (stageNote && state.view === 'viewport') {
+            stageNote.textContent = 'Shift+click stage to place Yield Field';
+          }
+          if (state.view === 'viewport') drawViewport();
+          return true;
+        } catch (_) {}
+      }
       const nextUrl = URL.createObjectURL(blob);
       const img = new Image();
       img.onload = () => {
+        if (gen !== undefined && gen !== state.frameLoopGen) {
+          URL.revokeObjectURL(nextUrl);
+          return;
+        }
         if (state.frameUrl) URL.revokeObjectURL(state.frameUrl);
+        closeFrameImg();
         state.frameUrl = nextUrl;
         state.frameImg = img;
+        state.frameIsBitmap = false;
         const frameEl = document.getElementById('frame');
         if (frameEl) frameEl.src = nextUrl;
         if (stageNote && state.view === 'viewport') {
@@ -3069,7 +3171,8 @@ r#"<!doctype html>
       };
       img.src = nextUrl;
       return true;
-    } catch (_) {
+    } catch (err) {
+      if (err && err.name === 'AbortError') return false;
       clearLiveFrame('No live picture');
       return false;
     }
@@ -3078,15 +3181,24 @@ r#"<!doctype html>
   const fetchFrame = refreshFrame;
 
   const scheduleFrameLoop = () => {
-    if (state.frameLoopActive) return;
+    stopFrameLoop();
     if (!state.connected || state.view !== 'viewport' || document.hidden) return;
+    const gen = state.frameLoopGen;
     state.frameLoopActive = true;
     const step = async () => {
+      if (gen !== state.frameLoopGen || !state.connected || state.view !== 'viewport' || document.hidden) {
+        if (gen === state.frameLoopGen) state.frameLoopActive = false;
+        return;
+      }
+      const ctrl = new AbortController();
+      state.frameAbort = ctrl;
+      const ok = await refreshFrame({ signal: ctrl.signal, gen });
+      if (gen !== state.frameLoopGen) return;
+      if (state.frameAbort === ctrl) state.frameAbort = null;
       if (!state.connected || state.view !== 'viewport' || document.hidden) {
         state.frameLoopActive = false;
         return;
       }
-      const ok = await refreshFrame();
       const delayMs = ok ? 16 : 500;
       state.frameTimer = setTimeout(step, delayMs);
     };
@@ -3202,8 +3314,7 @@ r#"<!doctype html>
     await fetchRecentEvents();
 
     if (state.pollTimer) clearInterval(state.pollTimer);
-    if (state.frameTimer) { clearTimeout(state.frameTimer); state.frameTimer = null; }
-    state.frameLoopActive = false;
+    stopFrameLoop();
     scheduleFrameLoop();
     state.pollTimer = setInterval(() => {
       if (state.connected) {
@@ -3280,9 +3391,11 @@ r#"<!doctype html>
   });
 
   connectBtn.addEventListener('click', connectAgUi);
-  refreshFrameBtn.addEventListener('click', refreshFrame);
+  refreshFrameBtn.addEventListener('click', () => refreshFrame({ force: true }));
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && state.connected && state.view === 'viewport') {
+    if (document.hidden) {
+      stopFrameLoop();
+    } else if (state.connected && state.view === 'viewport') {
       scheduleFrameLoop();
     }
   });

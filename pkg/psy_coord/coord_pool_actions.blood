@@ -1243,6 +1243,7 @@ pub fn tool_cursor_trajectory_plan(
     let steps = json_u64(args, "steps", 16)
     let duration_ms = json_u64(args, "duration_ms", 180)
     let avoid = json_bool(args, "avoid_human_bubble", true)
+    let style = psy_domain.ascii_lower(json_str(args, "style", "min_jerk"))
     let apply = json_bool(args, "apply", false)
 
     let shield: Option<(f64, f64, f64)> = if avoid && c.human_bubble.active {
@@ -1250,7 +1251,42 @@ pub fn tool_cursor_trajectory_plan(
     } else {
         .None
     }
-    let pts = psy_vision.smooth_trajectory(slot.x, slot.y, to_x, to_y, steps, shield)
+    let pts: Vec<psy_vision.TrajectoryPoint> = if style == "beltrami" {
+        let n = if steps < 2 { 2 } else if steps > 512 { 512 } else { steps }
+        let out_b: Vec<psy_vision.TrajectoryPoint> = []
+        let denom = (n - 1).to_f64()
+        let dx = to_x - slot.x
+        let dy = to_y - slot.y
+        for i in 0..n {
+            if i == 0 {
+                out_b.push(psy_vision.TrajectoryPoint { x: slot.x, y: slot.y, t: 0.0 })
+            } else if i + 1 == n {
+                out_b.push(psy_vision.TrajectoryPoint { x: to_x, y: to_y, t: 1.0 })
+            } else {
+                let t = i.to_f64() / denom
+                let s = t * t * t * (10.0 - 15.0 * t + 6.0 * t * t)
+                let bx = slot.x + dx * s
+                let by = slot.y + dy * s
+                let env = (3.141592653589793 * t).sin()
+                let abc = psy_vision.beltrami_abc_3d(bx * 0.01, by * 0.01, t * 2.0, 1.0)
+                let amp = 12.0 * env
+                let px = bx + abc.0 * amp
+                let py = by + abc.1 * amp
+                if shield is .Some(sh) {
+                    let clear_r = sh.2 + 1.5
+                    if sh.2 > 0.0 {
+                        let routed = psy_vision.kerr_laminar_deflect(px, py, to_x, to_y, sh.0, sh.1, clear_r, 0.9)
+                        px = routed.0
+                        py = routed.1
+                    }
+                }
+                out_b.push(psy_vision.TrajectoryPoint { x: px, y: py, t })
+            }
+        }
+        out_b
+    } else {
+        psy_vision.smooth_trajectory(slot.x, slot.y, to_x, to_y, steps, shield)
+    }
     if apply && pts.len() > 0 {
         let last = pts[pts.len() - 1]
         update_cursor_pos(mut c, slot.cursor_id, last.x, last.y)
@@ -1272,5 +1308,6 @@ pub fn tool_cursor_trajectory_plan(
         let p = pts[i]
         parts.push("{\"x\":${p.x},\"y\":${p.y},\"t\":${p.t}}")
     }
-    "{\"ok\":true,\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"from_x\":${slot.x},\"from_y\":${slot.y},\"to_x\":$to_x,\"to_y\":$to_y,\"duration_ms\":$duration_ms,\"applied\":$apply,\"point_count\":${pts.len()},\"points\":[${std.text.join(parts, ",")}]}"
+    let style_field = if style == "beltrami" { "\"style\":\"beltrami\"," } else { "" }
+    "{\"ok\":true,${style_field}\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"from_x\":${slot.x},\"from_y\":${slot.y},\"to_x\":$to_x,\"to_y\":$to_y,\"duration_ms\":$duration_ms,\"applied\":$apply,\"point_count\":${pts.len()},\"points\":[${std.text.join(parts, ",")}]}"
 }
