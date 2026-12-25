@@ -29,6 +29,15 @@ Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `p
   - `TrueingFailure` (`Occluded`, `Drifted`, `PolicyDenied`, `RatchetTripped`, `LeaseExpired`) maps exhaustively via `directive_for_failure` to `OverlayDirective` (`FocusLensPeel`, `TrueingArc`, `SightlineDenied`, `EngagePawlCatch`, `YieldAndDim`, tagged by `directive_tag`).
   - `score_sightlines_seeded` deterministically scores `SightlineCandidate` entries into `SightlineBranch` records (`"selected"`, `"suboptimal"`, or `"denied"`) using a pure `xorshift64` PRNG (no `std.sys.Random` capability).
   - `ViewLayerConfig` + `normalize_view_layer` clamp `aperture` to `0..=3`, normalize `finish` to `"line" | "glass" | "optic"` (default `"glass"`), and normalize `polarity` to `"light" | "dark" | "auto"` (default `"auto"`).
+- **Pure Coherence & Spectral Geometry (`pkg/psy_vision/coherence.blood`, `caps: []`):**
+  - Implements Coherence Ascent, Participation Ratio (`PR`), convex Nematic Dispersion, paired bootstrap confidence intervals, and `diag=0` Diffusion Nyström spectral projection with zero I/O or ambient capabilities.
+- **Pure Conformal Observability & Causal Gating (`pkg/psy_domain/conformal_observability.blood`, `caps: []`):**
+  - Split-conformal `Sightlines` prediction sets, Loghub-3.0 outcome-split `ActionReceipt` records, RAMP applicability-qualified cache validation, AnchorOpt causal intervention gating, 3-way transfer failure and 4-mode race interference taxonomies, and neutral-tap ripple probe modeling.
+
+## Applicability-Qualified Storage & Additive Telemetry
+
+- **`ActionCache.get_qualified` (`pkg/psy_storage/stores.blood`):** Extends `ActionCache` with applicability-qualified lookups alongside `ActionCache.get` so cached selectors are reused only when their applicability conditions hold.
+- **Additive Telemetry Fields:** `/control/telemetry` and event payloads may include optional `coherence` (with `pr`, `collapsed`, and `free_capital`), `conformal_action`, `interference_mode`, `transfer_status`, and `bootstrap_ci` fields without breaking existing consumers.
 
 ## Honest 4-Tier Execution Model
 
@@ -51,7 +60,7 @@ Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `p
   - **Dual-polarity theme:** Daylight (`#ECEFF3`, `#0D1520`, `#1B5CFF`, `#D97706`) and Obsidian Night (`#0B1018`, `#E8EEF7`, `#2E74FF`, `#F59E0B`), plus `Auto` luminance adaptation and invariant crimson/emerald **Pawl Catch** / **Ratchet 12** accents.
   - **Independent controls (`Aperture × Finish × Polarity`):** `Aperture` (`0 Quiet` · `1 Working` · `2 Forecast` · `3 Full`), `Finish` (`Line` · `Glass` · `Optic`), and `Polarity` (`Day` · `Night` · `Auto`).
   - **Three live views:** `Viewport` (`640×360` contain projection + per-cursor RGB PNG markers via `parse_hex_rgb`), `2D Map`, and `3D Strata`.
-  - **Live operational & event wiring:** Smart-Act / Direct bar (`cursor_id` + `intent`, honest `"ok":false` handling), WebMCP (`tool_name`), live `/control/view` endpoint (for `ViewLayerConfig` synchronization), and continuous `/events/recent` polling carrying `parcel.acquire`, `parcel.release`, `sightlines`, `view_layer`, and `trueing` events.
+  - **Live operational & event wiring:** Smart-Act / Direct bar (`cursor_id` + `intent`, honest `"ok":false` handling), WebMCP (`tool_name`), live `/control/view` endpoint (for `ViewLayerConfig` synchronization), Ledger **Coherence / PR** cell (`id="pr-cell"`, `id="stat-pr"`, amber alert class when `coherence.collapsed === true`, free capital tooltip), updated evidence tier classification (`EXACT`: `receipt`, `parcel`, `pawl`, `webmcp`, `expect`, `control`; `MODEL`: `conformal`, `sightlines`, `view_layer`, `swarm_step`, `trueing`; `OPEN`: `not_computable` and fallback), and continuous `/events/recent` polling carrying `parcel.acquire`, `parcel.release`, `sightlines`, `view_layer`, and `trueing` events.
 - `assets/overlay/*.js` — 9 modular WebGL2/Canvas2D closed-ShadowRoot overlay modules (compacted by `psy_domain.compact_js_module`, 0 unsafe sinks).
 - `assets/decks/*` — Unified dual-polarity interactive showcase decks (**Trace Loom** `trace_cinema.html`, **Swarm Playground** `swarm_playground.html`, and **Obstacle Course** `obstacle_course.html`, plus shared CSS/JS) served via `--serve-decks` (0 unsafe DOM sinks).
 

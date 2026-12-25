@@ -563,3 +563,171 @@ test "reachability cone accepts in-cone targets, prunes out-of-cone, and bends n
     assert is_target_reachable(shielded, shielded.cx, shielded.cy)
     assert !is_target_reachable(shielded, shielded.cx + 200.0, shielded.cy)
 }
+
+test "step_coherence_ascent monotonically increases free coherence capital" (seed: u64) {
+    let n: u64 = 6
+    let e_count = (n * (n - 1)) / 2
+    let phases = Vec.with_capacity<f64>(n)
+    let weights = Vec.with_capacity<f64>(e_count)
+    let s = seed
+    for _ in 0..n {
+        s = next_rand(s)
+        phases.push((((s >> 32) % 628).to_f64() / 100.0) - 3.14)
+    }
+    for _ in 0..e_count {
+        s = next_rand(s)
+        weights.push(0.2 + ((s >> 32) % 200).to_f64() / 100.0)
+    }
+
+    let state = CoherenceState {
+        phases,
+        weights,
+        n,
+        maint_rate: 0.25,
+        eta: 0.5,
+    }
+    let f_prev = free_coherence_capital(state)
+    assert std.f64.is_finite(f_prev)
+    for _ in 0..25 {
+        let f_next = step_coherence_ascent(mut state, 0.05)
+        assert std.f64.is_finite(f_next)
+        assert f_next >= f_prev - 1e-9
+        f_prev = f_next
+    }
+    assert (free_coherence_capital(state) - f_prev).abs() < 1e-9
+}
+
+test "participation_ratio bounds for collapsed, circle, general gram, and swarm metrics" {
+    // Collinear (collapsed) points -> PR == 1.0
+    let col_x: Vec<f64> = [0.0, 10.0, 20.0, 30.0, 40.0]
+    let col_y: Vec<f64> = [0.0, 5.0, 10.0, 15.0, 20.0]
+    let pr_col = participation_ratio(col_x.view_of(), col_y.view_of())
+    assert pr_col >= 1.0 - 1e-9 && pr_col <= 1.0 + 1e-6
+
+    // Uniform circle -> PR == 2.0
+    let circ_x = Vec.with_capacity<f64>(12)
+    let circ_y = Vec.with_capacity<f64>(12)
+    let circ_p = Vec.with_capacity<f64>(12)
+    for i in 0..12 {
+        let ang = (i.to_f64() / 12.0) * std.f64.TAU
+        circ_x.push(ang.cos() * 50.0)
+        circ_y.push(ang.sin() * 50.0)
+        circ_p.push(0.0)
+    }
+    let pr_circ = participation_ratio(circ_x.view_of(), circ_y.view_of())
+    assert pr_circ >= 2.0 - 1e-6 && pr_circ <= 2.0 + 1e-9
+
+    // General Gram matrix PR: identity 3x3 -> 3.0, rank-1 -> 1.0
+    let eye3: Vec<f64> = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    assert (participation_ratio_gram(eye3.view_of(), 3) - 3.0).abs() < 1e-9
+    let rank1: Vec<f64> = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    assert (participation_ratio_gram(rank1.view_of(), 3) - 1.0).abs() < 1e-9
+
+    // evaluate_swarm_coherence reports collapse flag and normalized free_capital
+    let m_col = evaluate_swarm_coherence(col_x.view_of(), col_y.view_of(), circ_p.view_of(), 0.2)
+    assert m_col.collapsed
+    assert m_col.free_capital >= -1.0 && m_col.free_capital <= 2.0
+
+    let m_circ = evaluate_swarm_coherence(circ_x.view_of(), circ_y.view_of(), circ_p.view_of(), 0.2)
+    assert !m_circ.collapsed
+    assert (m_circ.free_capital - 1.2).abs() < 1e-6
+
+    let single_x: Vec<f64> = [1.0]
+    let single_y: Vec<f64> = [2.0]
+    let single_p: Vec<f64> = [0.5]
+    let m_single = evaluate_swarm_coherence(single_x.view_of(), single_y.view_of(), single_p.view_of(), 0.2)
+    assert !m_single.collapsed && m_single.free_capital == 0.0 && m_single.pr == 1.0
+}
+
+test "nematic_dispersion_step decreases objective with finite outputs" {
+    let agents: Vec<BoidsAgent> = [
+        BoidsAgent { id: 0, x: 100.0, y: 100.0, vx: 0.0, vy: 0.0 },
+        BoidsAgent { id: 1, x: 102.0, y: 100.5, vx: 0.0, vy: 0.0 },
+        BoidsAgent { id: 2, x: 99.0, y: 101.0, vx: 0.0, vy: 0.0 },
+        BoidsAgent { id: 3, x: 101.0, y: 99.0, vx: 0.0, vy: 0.0 },
+        BoidsAgent { id: 4, x: 100.5, y: 102.0, vx: 0.0, vy: 0.0 },
+        BoidsAgent { id: 5, x: 98.5, y: 99.5, vx: 0.0, vy: 0.0 },
+    ]
+    let res0 = nematic_dispersion_step(agents, 12.0, 1.5, 0)
+    let e0 = res0.1
+    assert std.f64.is_finite(e0)
+
+    let res = nematic_dispersion_step(res0.0, 12.0, 1.5, 40)
+    let updated = res.0
+    let e_final = res.1
+    assert std.f64.is_finite(e_final)
+    assert e_final < e0
+    assert updated.len() == 6
+    for i in 0..updated.len() {
+        assert std.f64.is_finite(updated[i].x)
+        assert std.f64.is_finite(updated[i].y)
+    }
+
+    // Coincident agents break saddle cleanly without NaN/Inf
+    let coinc: Vec<BoidsAgent> = [
+        BoidsAgent { id: 0, x: 50.0, y: 50.0, vx: 0.0, vy: 0.0 },
+        BoidsAgent { id: 1, x: 50.0, y: 50.0, vx: 0.0, vy: 0.0 },
+        BoidsAgent { id: 2, x: 50.0, y: 50.0, vx: 0.0, vy: 0.0 },
+    ]
+    let res_coinc0 = nematic_dispersion_step(coinc, 10.0, 1.0, 0)
+    let res_coinc = nematic_dispersion_step(res_coinc0.0, 10.0, 1.0, 20)
+    assert std.f64.is_finite(res_coinc.1)
+    assert res_coinc.1 <= res_coinc0.1
+}
+
+test "paired_bootstrap_ci is deterministic and distinguishes separated vs null samples" {
+    let a: Vec<f64> = [10.0, 10.5, 11.0, 9.8, 10.2, 10.7, 10.1, 10.9]
+    let b: Vec<f64> = [2.0, 2.2, 1.8, 2.5, 2.1, 1.9, 2.3, 2.0]
+    let ci1 = paired_bootstrap_ci(a.view_of(), b.view_of(), 512, 0.05, 42)
+    let ci2 = paired_bootstrap_ci(a.view_of(), b.view_of(), 512, 0.05, 42)
+    assert ci1.mean_diff == ci2.mean_diff
+    assert ci1.ci_low == ci2.ci_low
+    assert ci1.ci_high == ci2.ci_high
+    assert ci1.significant
+    assert ci1.ci_low > 0.0
+    assert ci1.ci_high >= ci1.ci_low
+
+    // Overlapping null samples -> not significant
+    let n1: Vec<f64> = [1.0, -1.0, 0.8, -0.9, 0.5, -0.6, 1.2, -1.1]
+    let n2: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let ci_null = paired_bootstrap_ci(n1.view_of(), n2.view_of(), 512, 0.05, 7)
+    assert !ci_null.significant
+    assert ci_null.ci_low <= 0.0 && ci_null.ci_high >= 0.0
+}
+
+test "nystrom_diag0_embed produces finite symmetric normalized embeddings" {
+    let pts: Vec<f64> = [
+        0.0, 0.0,
+        1.0, 0.0,
+        0.0, 1.0,
+        1.0, 1.0,
+    ]
+    let emb = nystrom_diag0_embed(pts.view_of(), pts.view_of(), 2, 1.5)
+    assert emb.len() == 16
+    for i in 0..emb.len() {
+        assert std.f64.is_finite(emb[i])
+    }
+    // Check row normalization
+    for r in 0..4 {
+        let norm2 = 0.0
+        for c in 0..4 {
+            let val = emb[r * 4 + c]
+            norm2 += val * val
+        }
+        assert (norm2 - 1.0).abs() < 1e-6
+    }
+    // Check symmetry of induced Gram matrix and equal similarity for symmetric pairs
+    let g01 = 0.0
+    let g10 = 0.0
+    let g02 = 0.0
+    let g03 = 0.0
+    for c in 0..4 {
+        g01 += emb[0 * 4 + c] * emb[1 * 4 + c]
+        g10 += emb[1 * 4 + c] * emb[0 * 4 + c]
+        g02 += emb[0 * 4 + c] * emb[2 * 4 + c]
+        g03 += emb[0 * 4 + c] * emb[3 * 4 + c]
+    }
+    assert (g01 - g10).abs() < 1e-9
+    assert (g01 - g02).abs() < 1e-4
+    assert g01 > g03
+}

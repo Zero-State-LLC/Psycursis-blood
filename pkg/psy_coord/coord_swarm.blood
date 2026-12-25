@@ -52,16 +52,28 @@ pub fn tool_swarm_step(
             }
             let seed = step_idx ^ c.tool_calls ^ 0x9F2Au64
             let branches = psy_domain.score_sightlines_seeded(scands, seed)
+            let cal: Vec<f64> = [0.05, 0.12, 0.22, 0.35, 0.48]
+            let conf = psy_domain.build_conformal_sightline_set(branches.view_of(), cal.view_of(), 0.20)
+            let conf_action_esc = psy_domain.escape_json_str(conf.action)
             let b_parts: Vec<str> = []
             for bi in 0..branches.len() {
                 b_parts.push(std.json.encode(branches[bi]))
             }
-            emit_event(mut c, "sightlines", .Some(slot.cursor_id.clone()), "{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"seed\":$seed,\"branches\":[${std.text.join(b_parts, ",")}]}")
+            emit_event(mut c, "sightlines", .Some(slot.cursor_id.clone()), "{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"seed\":$seed,\"conformal_action\":\"$conf_action_esc\",\"conformal_set_size\":${conf.set_size},\"conformal_quantile\":${conf.quantile},\"branches\":[${std.text.join(b_parts, ",")}]}")
 
             let top = ranked[0].clone()
             let blocked = top.destructive && c.policy.block_destructive && !allow_destr
             let low_conf = top.probability < threshold
-            if blocked || low_conf {
+            let now_ms = psy_storage.wall_timestamp_ms()
+            let risk_score = 1.0 - top.probability
+            let risk_threshold = 1.0 - threshold
+            let budget = psy_domain.InterventionBudget {
+                max_interventions: 4u64,
+                used: escalated,
+                redundant_calls: 0u64,
+            }
+            let budget_allows = psy_domain.should_intervene(budget, now_ms, now_ms, risk_score, risk_threshold)
+            if blocked || (low_conf && budget_allows) {
                 escalated = escalated + 1
                 set_cursor_paused(mut c, slot.cursor_id, true)
                 c.escalations.push("${slot.cursor_id}:${goal_text}")
@@ -72,9 +84,9 @@ pub fn tool_swarm_step(
                 } else {
                     psy_domain.directive_tag(psy_domain.directive_for_failure(.RatchetTripped { tooth: 12u8, cursor_id: slot.cursor_id.clone() }))
                 }
-                step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"escalated\",\"reason\":\"$reason\",\"directive\":\"$directive\",\"top\":${std.json.encode(top)}}")
+                step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"escalated\",\"reason\":\"$reason\",\"directive\":\"$directive\",\"conformal_action\":\"$conf_action_esc\",\"conformal_set_size\":${conf.set_size},\"conformal_quantile\":${conf.quantile},\"top\":${std.json.encode(top)}}")
             } else {
-                step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"acted\",\"top\":${std.json.encode(top)}}")
+                step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"acted\",\"conformal_action\":\"$conf_action_esc\",\"conformal_set_size\":${conf.set_size},\"conformal_quantile\":${conf.quantile},\"top\":${std.json.encode(top)}}")
             }
         } else {
             step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"no_candidates\",\"goal\":\"${psy_domain.escape_json_str(goal_text)}\"}")
@@ -138,11 +150,31 @@ pub fn tool_course_benchmark(
     // Stage 1: Boids 64-cursor separation check
     let agents: Vec<psy_vision.BoidsAgent> = []
     let tgts: Vec<psy_types.Point2D> = []
+    let base_dists: Vec<f64> = []
     for i in 0..16 {
-        agents.push(psy_vision.BoidsAgent { id: i, x: (i * 20).to_f64(), y: 100.0, vx: 0.0, vy: 0.0 })
+        let ax = (i * 20).to_f64()
+        let ay = 100.0
+        agents.push(psy_vision.BoidsAgent { id: i, x: ax, y: ay, vx: 0.0, vy: 0.0 })
         tgts.push(psy_types.Point2D { x: 300.0, y: 200.0 })
+        let bdx = 300.0 - ax
+        let bdy = 200.0 - ay
+        base_dists.push((bdx * bdx + bdy * bdy).sqrt())
     }
     let stepped = psy_vision.plan_boids_step(agents, tgts, 44.0, 1.0, .None, .None, 24.0)
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let stepped_dists: Vec<f64> = []
+    for i in 0..stepped.len() {
+        let sa = stepped[i]
+        xs.push(sa.x)
+        ys.push(sa.y)
+        let sdx = 300.0 - sa.x
+        let sdy = 200.0 - sa.y
+        stepped_dists.push((sdx * sdx + sdy * sdy).sqrt())
+    }
+    let coherence_pr = psy_vision.participation_ratio(xs.view_of(), ys.view_of())
+    let boot = psy_vision.paired_bootstrap_ci(base_dists.view_of(), stepped_dists.view_of(), 200u64, 0.05, 0x51A7u64)
+    let boot_json = "{\"mean_diff\":${boot.mean_diff},\"ci_low\":${boot.ci_low},\"ci_high\":${boot.ci_high},\"significant\":${boot.significant}}"
     // Stage 2: destructive guardrail check
     let guard_policy = psy_domain.SecurityPolicy { block_destructive: true }
     let guardrail_passed = try {
@@ -154,7 +186,7 @@ pub fn tool_course_benchmark(
     let total_ms = (psy_storage.monotonic_ns() - start_ns) / 1_000_000
     let caps = capabilities_now(c)
     let recs = psy_types.recommend_tuning(caps.parallel_drag_mode, 1, 4, total_ms, c.tuning.preset, guardrail_passed)
-    "{\"ok\":true,\"preset\":\"${psy_domain.escape_json_str(c.tuning.preset)}\",\"total_ms\":$total_ms,\"drag_mode\":\"${psy_domain.escape_json_str(caps.parallel_drag_mode)}\",\"boids_agents\":${stepped.len()},\"guardrail_passed\":$guardrail_passed,\"recommendations\":${encode_str_array(recs)}}"
+    "{\"ok\":true,\"preset\":\"${psy_domain.escape_json_str(c.tuning.preset)}\",\"total_ms\":$total_ms,\"drag_mode\":\"${psy_domain.escape_json_str(caps.parallel_drag_mode)}\",\"boids_agents\":${stepped.len()},\"guardrail_passed\":$guardrail_passed,\"coherence_pr\":$coherence_pr,\"bootstrap_ci\":$boot_json,\"recommendations\":${encode_str_array(recs)}}"
 }
 
 pub fn tool_policy_set(mut c: Coordinator, args: str) -> str {
@@ -265,6 +297,35 @@ pub fn tool_qa_race_test(
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
     let scenario = json_str(args, "scenario", "simultaneous_click")
     let targets = json_raw_array(args, "targets")
+    let tgt_xs: Vec<f64> = []
+    let tgt_ys: Vec<f64> = []
+    let tgt_sels: Vec<str> = []
+    for ti in 0..targets.len() {
+        let tj = targets[ti]
+        tgt_xs.push(json_f64(tj, "x", 0.0))
+        tgt_ys.push(json_f64(tj, "y", 0.0))
+        let sk = match json_str_opt(tj, "ref") {
+            .Some(r) => if r.trim().is_empty() { json_str(tj, "selector", "").trim() } else { r.trim() },
+            .None => json_str(tj, "selector", "").trim(),
+        }
+        tgt_sels.push(sk)
+    }
+    let overlapping_targets: u64 = 0u64
+    let oi: u64 = 0u64
+    while oi < tgt_xs.len() {
+        let oj: u64 = oi + 1u64
+        while oj < tgt_xs.len() {
+            let shared_sel = tgt_sels[oi].len() > 0u64 && tgt_sels[oi] == tgt_sels[oj]
+            let dx = tgt_xs[oi] - tgt_xs[oj]
+            let dy = tgt_ys[oi] - tgt_ys[oj]
+            let within_48 = (dx * dx + dy * dy) <= 2304.0
+            if shared_sel || within_48 {
+                overlapping_targets = overlapping_targets + 1u64
+            }
+            oj = oj + 1u64
+        }
+        oi = oi + 1u64
+    }
     let iters = json_u64(args, "iterations", 1)
     let cap_iters = if iters == 0 { 1 } else if iters > 20 { 20 } else { iters }
     let dispatches: u64 = 0
@@ -355,9 +416,12 @@ pub fn tool_qa_race_test(
             .None => {},
         }
     }
+    let interference_mode = psy_domain.interference_mode_tag(
+        psy_domain.classify_race_interference(dispatches, errors, anomalies.len(), overlapping_targets),
+    )
     let mode = if use_cdp { "cdp" } else { "mock" }
-    emit_event(mut c, "qa_race_test", .None, "{\"scenario\":\"${psy_domain.escape_json_str(scenario)}\",\"mode\":\"$mode\",\"dispatches\":$dispatches,\"anomalies\":${anomalies.len()}}")
-    "{\"ok\":${errors == 0},\"mode\":\"$mode\",\"scenario\":\"${psy_domain.escape_json_str(scenario)}\",\"iterations\":$cap_iters,\"dispatches\":$dispatches,\"errors\":$errors,\"anomalies\":${encode_str_array(anomalies)}}"
+    emit_event(mut c, "qa_race_test", .None, "{\"scenario\":\"${psy_domain.escape_json_str(scenario)}\",\"mode\":\"$mode\",\"dispatches\":$dispatches,\"anomalies\":${anomalies.len()},\"interference_mode\":\"$interference_mode\"}")
+    "{\"ok\":${errors == 0},\"mode\":\"$mode\",\"scenario\":\"${psy_domain.escape_json_str(scenario)}\",\"iterations\":$cap_iters,\"dispatches\":$dispatches,\"errors\":$errors,\"interference_mode\":\"$interference_mode\",\"anomalies\":${encode_str_array(anomalies)}}"
 }
 
 pub fn tool_qa_chaos_swarm(
@@ -518,7 +582,12 @@ pub fn tool_portal_teleport(
         let pkts = c.wormhole.pull(channel, dst, 16)
         let parts: Vec<str> = []
         for i in 0..pkts.len() { parts.push(std.json.encode(pkts[i])) }
-        return "{\"ok\":true,\"action\":\"pull\",\"channel\":\"${psy_domain.escape_json_str(channel)}\",\"packets\":[${std.text.join(parts, ",")}]}"
+        let transfer_status = if pkts.len() == 0u64 {
+            psy_domain.transfer_failure_tag(.IntentNotFired)
+        } else {
+            "conserved"
+        }
+        return "{\"ok\":true,\"action\":\"pull\",\"channel\":\"${psy_domain.escape_json_str(channel)}\",\"transfer_status\":\"$transfer_status\",\"packets\":[${std.text.join(parts, ",")}]}"
     }
 
     let payload = json_str(args, "value", "")
@@ -540,8 +609,13 @@ pub fn tool_portal_teleport(
         effective_type = "file"
     }
     let pkt = c.wormhole.push(channel, key, payload, effective_type, src, dst, psy_storage.wall_timestamp_ms())?
-    emit_event(mut c, "portal_teleport", .Some(src), "{\"dest\":\"${psy_domain.escape_json_str(dst)}\",\"key\":\"${psy_domain.escape_json_str(key)}\",\"sha256\":\"${pkt.sha256}\"}")
-    std.json.encode(pkt)
+    emit_event(mut c, "portal_teleport", .Some(src), "{\"dest\":\"${psy_domain.escape_json_str(dst)}\",\"key\":\"${psy_domain.escape_json_str(key)}\",\"sha256\":\"${pkt.sha256}\",\"transfer_status\":\"conserved\"}")
+    let pkt_json = std.json.encode(pkt).trim()
+    if pkt_json.len() >= 2u64 && pkt_json.ends_with("}") {
+        let prefix = pkt_json[0u64..(pkt_json.len() - 1u64)].clone()
+        return "$prefix,\"transfer_status\":\"conserved\"}"
+    }
+    "{\"transfer_status\":\"conserved\",\"packet\":$pkt_json}"
 }
 
 pub fn tool_ghost_compare(c: Coordinator, args: str) -> str {
@@ -846,10 +920,18 @@ pub fn tool_mission_control_status(mut c: Coordinator) -> str needs { std.sys.Fs
     let pb_count = c.playbooks.list().len()
     let cp_count = c.checkpoints.len()
     let cursor_parts: Vec<str> = []
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let phases: Vec<f64> = []
     for i in 0..c.cursors.len() {
         let cs = c.cursors[i]
+        xs.push(cs.x)
+        ys.push(cs.y)
+        phases.push(i.to_f64() * 2.39996)
         cursor_parts.push("{\"cursor_id\":\"${psy_domain.escape_json_str(cs.cursor_id)}\",\"label\":\"${psy_domain.escape_json_str(cs.label)}\",\"color\":\"${psy_domain.escape_json_str(cs.color)}\",\"x\":${cs.x},\"y\":${cs.y},\"paused\":${cs.paused},\"active_drag\":${cs.active_drag}}")
     }
+    let coh = psy_vision.evaluate_swarm_coherence(xs.view_of(), ys.view_of(), phases.view_of(), 0.05)
+    let coherence_json = "{\"pr\":${coh.pr},\"free_capital\":${coh.free_capital},\"collapsed\":${coh.collapsed}}"
     let bubble_json = "{\"x\":${c.human_bubble.x},\"y\":${c.human_bubble.y},\"radius\":${c.human_bubble.radius},\"active\":${c.human_bubble.active}}"
     let lease_parts: Vec<str> = []
     for i in 0..c.leases.len() {
@@ -866,7 +948,7 @@ pub fn tool_mission_control_status(mut c: Coordinator) -> str needs { std.sys.Fs
     }
     let view_layer_json = "{\"aperture\":${c.view_aperture},\"finish\":\"${psy_domain.escape_json_str(c.view_finish)}\",\"polarity\":\"${psy_domain.escape_json_str(c.view_polarity)}\"}"
     let clearance_json = "{\"pure_packages\":3,\"mode\":\"page\",\"ratchet\":\"pawl-blood\"}"
-    "{\"ok\":true,\"events_published\":${c.event_bus.seq},\"sketch_rev\":${c.sketch.rev},\"checkpoints\":$cp_count,\"playbooks\":$pb_count,\"heatmap_points\":${c.heatmap.points.len()},\"paused\":${c.paused},\"escalation_count\":${c.escalations.len()},\"tool_calls\":${c.tool_calls},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(cursor_parts, ",")}],\"human_bubble\":$bubble_json,\"leases\":[${std.text.join(lease_parts, ",")}],\"view_layer\":$view_layer_json,\"clearance\":$clearance_json}"
+    "{\"ok\":true,\"events_published\":${c.event_bus.seq},\"sketch_rev\":${c.sketch.rev},\"checkpoints\":$cp_count,\"playbooks\":$pb_count,\"heatmap_points\":${c.heatmap.points.len()},\"paused\":${c.paused},\"escalation_count\":${c.escalations.len()},\"tool_calls\":${c.tool_calls},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(cursor_parts, ",")}],\"human_bubble\":$bubble_json,\"leases\":[${std.text.join(lease_parts, ",")}],\"view_layer\":$view_layer_json,\"clearance\":$clearance_json,\"coherence\":$coherence_json}"
 }
 
 pub fn tool_native_engine_status(args: str) -> str needs { std.sys.Clock } {

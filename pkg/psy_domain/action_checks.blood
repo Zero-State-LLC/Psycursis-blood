@@ -249,3 +249,38 @@ pub fn evaluate_expect(
         timeout_ms: clamp_timeout(spec.timeout_ms),
     }
 }
+
+/// Convert an `ExpectSpec` and optional post-action `ExpectResult` into a Loghub-3.0
+/// `ActionReceipt`. Missing post-state evidence (`None`) always yields
+/// `effect_status: "not_computable"` and `evidence_tier: "open"`.
+pub fn receipt_from_expect(
+    spec: ExpectSpec,
+    result: Option<ExpectResult>,
+    policy_authorized: bool,
+) -> ActionReceipt {
+    let has_cond = spec.has_condition()
+    match result {
+        .None => build_action_receipt(
+            true,
+            policy_authorized,
+            false,
+            false,
+            if has_cond {
+                "missing post-action expect result"
+            } else {
+                "no expect condition or post-action evidence"
+            },
+        ),
+        .Some(r) => {
+            let note = if r.ok {
+                "post-action expect verified"
+            } else if r.missing.is_empty() {
+                "post-action expect failed"
+            } else {
+                let first = r.missing[0]
+                "post-action expect missing: $first"
+            }
+            build_action_receipt(true, policy_authorized, true, r.ok, note)
+        }
+    }
+}

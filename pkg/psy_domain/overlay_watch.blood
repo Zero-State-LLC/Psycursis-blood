@@ -613,7 +613,7 @@ r#"<!doctype html>
   }
   .board-grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(190px, 1.35fr);
+    grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(190px, 1.35fr);
     align-items: stretch;
   }
   .board-cell {
@@ -1202,12 +1202,14 @@ r#"<!doctype html>
       border-bottom: var(--rule-hair) solid var(--board-rule);
     }
     .board-cell:nth-child(2n) { border-right: 0; }
+    .board-cell:nth-last-child(2),
     .board-cell:last-child {
-      grid-column: 1 / -1;
       border-bottom: 0;
-      align-items: flex-start;
-      text-align: left;
-      padding-left: 0;
+    }
+    .board-cell:last-child {
+      align-items: flex-end;
+      text-align: right;
+      padding-right: 0;
     }
     .ops-split { grid-template-columns: minmax(0, 1fr); }
     .diag-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1297,6 +1299,10 @@ r#"<!doctype html>
     <div class="board-cell board-cell--detail">
       <span class="board-label">Events</span>
       <span id="stat-events" class="board-value">--</span>
+    </div>
+    <div id="pr-cell" class="board-cell board-cell--detail">
+      <span class="board-label">Coherence / PR</span>
+      <span id="stat-pr" class="board-value">--</span>
     </div>
     <div id="gate-cell" class="board-cell">
       <span class="board-label">Pawl Catch</span>
@@ -1549,6 +1555,8 @@ r#"<!doctype html>
   const statCursors = document.getElementById('stat-cursors');
   const statTools = document.getElementById('stat-tools');
   const statEvents = document.getElementById('stat-events');
+  const statPr = document.getElementById('stat-pr');
+  const prCell = document.getElementById('pr-cell');
   const statGate = document.getElementById('stat-gate');
   const gateCell = document.getElementById('gate-cell');
   const connBadge = document.getElementById('conn-state');
@@ -1699,10 +1707,13 @@ r#"<!doctype html>
 
   const evidenceTierFor = (name) => {
     const k = String(name || '').toLowerCase();
-    if (k.includes('parcel') || k.includes('pawl') || k.includes('webmcp') || k.includes('expect') || k.includes('control')) {
+    if (k.includes('not_computable')) {
+      return 'OPEN';
+    }
+    if (k.includes('receipt') || k.includes('parcel') || k.includes('pawl') || k.includes('webmcp') || k.includes('expect') || k.includes('control')) {
       return 'EXACT';
     }
-    if (k.includes('sightlines') || k.includes('view_layer') || k.includes('swarm_step') || k.includes('trueing')) {
+    if (k.includes('conformal') || k.includes('sightlines') || k.includes('view_layer') || k.includes('swarm_step') || k.includes('trueing')) {
       return 'MODEL';
     }
     return 'OPEN';
@@ -1804,6 +1815,11 @@ r#"<!doctype html>
       statCursors.textContent = '--';
       statTools.textContent = '--';
       statEvents.textContent = '--';
+      if (statPr) statPr.textContent = '--';
+      if (prCell) {
+        prCell.classList.remove('board-cell--alert');
+        prCell.removeAttribute('title');
+      }
       statGate.textContent = 'Idle';
       gateCell.classList.remove('board-cell--alert');
       diagCheckpoints.textContent = '--';
@@ -1832,6 +1848,27 @@ r#"<!doctype html>
     statCursors.textContent = String(t.cursor_count !== undefined ? t.cursor_count : cursors.length);
     statTools.textContent = String(t.tool_calls || 0);
     statEvents.textContent = String(t.events_published || 0);
+    if (t.coherence && typeof t.coherence === 'object' && t.coherence.pr !== undefined && t.coherence.pr !== null && Number.isFinite(Number(t.coherence.pr))) {
+      const prVal = Number(t.coherence.pr);
+      if (statPr) statPr.textContent = prVal.toFixed(2);
+      if (prCell) {
+        prCell.classList.toggle('board-cell--alert', t.coherence.collapsed === true);
+        const fc = t.coherence.free_capital;
+        if (fc !== undefined && fc !== null && Number.isFinite(Number(fc))) {
+          prCell.title = 'Free capital: ' + Number(fc).toFixed(2);
+        } else if (fc !== undefined && fc !== null && fc !== '') {
+          prCell.title = 'Free capital: ' + String(fc);
+        } else {
+          prCell.removeAttribute('title');
+        }
+      }
+    } else {
+      if (statPr) statPr.textContent = '--';
+      if (prCell) {
+        prCell.classList.remove('board-cell--alert');
+        prCell.removeAttribute('title');
+      }
+    }
     diagCheckpoints.textContent = String(t.checkpoints || 0);
     diagPlaybooks.textContent = String(t.playbooks || 0);
     diagEscalations.textContent = String(escCount);

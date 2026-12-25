@@ -212,6 +212,38 @@ test "action cache CRUD persistence and invalidation" {
     }
 }
 
+test "action cache get_qualified allows match and refuses changed policy or dom_sig" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_storage_ac_qual_") { root =>
+            let cache = ActionCache.open_in_dir(root)
+            let _ = cache.put("https://example.com", "checkout", "#checkout-btn", "co-btn", "Checkout", false)?
+            cache.entries[0].dom_sig = "dom_v1"
+
+            let (ok_entry, ok_check) = cache.get_qualified("https://example.com", "checkout", "dom_v1", 1u64)
+            assert ok_entry.is_some()
+            assert ok_check.allowed
+
+            let (bad_pol_entry, bad_pol_check) = cache.get_qualified("https://example.com", "checkout", "dom_v1", 2u64)
+            assert bad_pol_entry.is_none()
+            assert !bad_pol_check.allowed
+
+            let (bad_dom_entry, bad_dom_check) = cache.get_qualified("https://example.com", "checkout", "dom_v2", 1u64)
+            assert bad_dom_entry.is_none()
+            assert !bad_dom_check.allowed
+            assert bad_dom_check.unsafe_reuse_blocked
+
+            let (miss_dom_entry, miss_dom_check) = cache.get_qualified("https://example.com", "checkout", "", 1u64)
+            assert miss_dom_entry.is_none()
+            assert !miss_dom_check.allowed
+
+            let reloaded = ActionCache.open_in_dir(root)
+            let (legacy_entry, legacy_check) = reloaded.get_qualified("https://example.com", "checkout", "", 1u64)
+            assert legacy_entry.is_some()
+            assert legacy_check.allowed
+        }?
+    }
+}
+
 test "session vault redacts secrets and persists" {
     provide { std.sys.Host } {
         std.test.with_temp_dir("psy_storage_vault_") { root =>

@@ -315,6 +315,7 @@ test "set_view_layer, parcel events, and enriched status payload" {
                 assert st.contains("\"owner\":\"alpha\"")
                 assert st.contains("\"view_layer\":{\"aperture\":3,\"finish\":\"optic\",\"polarity\":\"dark\"}")
                 assert st.contains("\"clearance\":{\"pure_packages\":3,\"mode\":\"page\",\"ratchet\":\"pawl-blood\"}")
+                assert st.contains("\"coherence\":{\"pr\":")
 
                 let _ = dispatch_tool(mut c, "cursor_release", r#"{"owner":"alpha","cursor_id":"c1"}"#)?
                 let acq = c.event_bus.recent(10, .Some("parcel.acquire"))
@@ -323,6 +324,38 @@ test "set_view_layer, parcel events, and enriched status payload" {
                 assert acq.len() == 1
                 assert rel.len() == 1 && rel[0].payload_json.contains("\"event\":\"parcel.release\"")
                 assert vl.len() == 1 && vl[0].payload_json.contains("\"finish\":\"optic\"")
+            }
+            c.close()
+            r?
+        }?
+    }
+}
+
+test "epistemic fields on status, race test, portal teleport, and course benchmark" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_epistemic_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let _ = dispatch_tool(mut c, "pool_init", r#"{"count":3}"#)?
+
+                let st = tool_mission_control_status(mut c)
+                assert st.contains("\"coherence\":{\"pr\":")
+
+                let race = tool_qa_race_test(mut c, r#"{"targets":[{"x":100,"y":100,"ref":"e1"},{"x":110,"y":105,"ref":"e1"}]}"#)
+                assert race.contains("\"interference_mode\":\"")
+
+                let pushed = tool_portal_teleport(mut c, r#"{"source_cursor_id":"c1","dest_cursor_id":"c2","key":"k1","value":"hello"}"#)?
+                assert pushed.contains("\"transfer_status\":\"conserved\"")
+
+                let pulled = tool_portal_teleport(mut c, r#"{"source_cursor_id":"c1","dest_cursor_id":"c2","channel":"c1->c2","pull_channel":true}"#)?
+                assert pulled.contains("\"transfer_status\":\"conserved\"")
+
+                let empty_pull = tool_portal_teleport(mut c, r#"{"source_cursor_id":"c1","dest_cursor_id":"c2","channel":"empty->ch","pull_channel":true}"#)?
+                assert empty_pull.contains("\"transfer_status\":\"intent_not_fired\"")
+
+                let bench = tool_course_benchmark(mut c, "{}")?
+                assert bench.contains("\"coherence_pr\"")
+                assert bench.contains("\"bootstrap_ci\"")
             }
             c.close()
             r?

@@ -1,0 +1,750 @@
+namespace psy_vision
+
+const COHERENCE_EPS: f64 = 1e-12
+const COHERENCE_MIN_WEIGHT: f64 = 1e-9
+const COHERENCE_MAX_WEIGHT: f64 = 1e6
+const NYSTROM_RIDGE: f64 = 1e-3
+
+fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if !std.f64.is_finite(x) {
+        return lo
+    }
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+fn clamp_u64(x: u64, lo: u64, hi: u64) -> u64 {
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+fn xorshift64(state: u64) -> u64 {
+    let x = if state == 0 { 0x9E3779B97F4A7C15 } else { state }
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+fn vec_f64_zeros(len: u64) -> Vec<f64> {
+    let out = Vec.with_capacity<f64>(len)
+    for _ in 0..len {
+        out.push(0.0)
+    }
+    out
+}
+
+fn cmp_f64_asc(a: f64, b: f64) -> std.Ordering {
+    if a < b {
+        .Less
+    } else if a > b {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+/// Summary metrics for swarm spatial dispersion and phase coherence.
+@derive(std.Json, Copy)
+pub struct CoherenceMetrics {
+    pub pr: f64,
+    pub free_capital: f64,
+    pub collapsed: bool,
+}
+
+/// Result of a deterministic paired bootstrap confidence interval test.
+@derive(std.Json, Copy)
+pub struct BootstrapCi {
+    pub mean_diff: f64,
+    pub ci_low: f64,
+    pub ci_high: f64,
+    pub significant: bool,
+}
+
+/// Coupled S^1 phase-oscillator state on a complete undirected graph of `n` nodes.
+/// Edge weights are stored in upper-triangular order `(i, j)` with `0 <= i < j < n`
+/// (length `n * (n - 1) / 2`).
+pub struct CoherenceState {
+    pub phases: Vec<f64>,
+    pub weights: Vec<f64>,
+    pub n: u64,
+    pub maint_rate: f64,
+    pub eta: f64,
+}
+
+fn free_capital_from_buffers(
+    phases: [f64],
+    weights: [f64],
+    n: u64,
+    maint_rate: f64,
+) -> f64 {
+    if n < 2 {
+        return 0.0
+    }
+    let e_count = (n * (n - 1)) / 2
+    if phases.len() < n || weights.len() < e_count {
+        return 0.0
+    }
+    let r = if std.f64.is_finite(maint_rate) && maint_rate > 0.0 {
+        maint_rate
+    } else {
+        0.0
+    }
+    let total = 0.0
+    let e_idx: u64 = 0
+    for i in 0..n {
+        let pi = phases[i]
+        for j in (i + 1)..n {
+            let k_raw = weights[e_idx]
+            let k = if std.f64.is_finite(k_raw) && k_raw > COHERENCE_EPS {
+                k_raw
+            } else {
+                COHERENCE_EPS
+            }
+            let cos_d = (pi - phases[j]).cos()
+            let maint = if r > 0.0 {
+                r * (k * std.f64.ln(k) - k)
+            } else {
+                0.0
+            }
+            total += k * cos_d - maint
+            e_idx += 1
+        }
+    }
+    total
+}
+
+/// Free coherence capital on the complete undirected graph:
+/// `F(phi, k) = sum_{e=(i,j)} k_e cos(phi_i - phi_j) - r * sum_e (k_e ln(k_e) - k_e)`.
+pub fn free_coherence_capital(state: CoherenceState) -> f64 {
+    free_capital_from_buffers(
+        state.phases.view_of(),
+        state.weights.view_of(),
+        state.n,
+        state.maint_rate,
+    )
+}
+
+/// Advances `state` along the exact phase gradient and mirror-descent bond gradient
+/// (`d(phi_i)/dt = -sum_{j != i} k_ij sin(phi_i - phi_j)`,
+///  `d(k_e)/dt = eta * k_e * (cos(phi_i - phi_j) - r * ln(k_e))`)
+/// with backtracking step clamping so discrete updates never decrease free capital.
+pub fn step_coherence_ascent(mut state: CoherenceState, dt: f64) -> f64 {
+    let n = state.n
+    if n < 2 {
+        return 0.0
+    }
+    let e_count = (n * (n - 1)) / 2
+    if state.phases.len() < n || state.weights.len() < e_count {
+        return 0.0
+    }
+    let f_before = free_capital_from_buffers(
+        state.phases.view_of(),
+        state.weights.view_of(),
+        n,
+        state.maint_rate,
+    )
+    if !std.f64.is_finite(dt) || dt <= 0.0 {
+        return f_before
+    }
+    let r = if std.f64.is_finite(state.maint_rate) && state.maint_rate > 0.0 {
+        state.maint_rate
+    } else {
+        0.0
+    }
+    let eta = if std.f64.is_finite(state.eta) && state.eta > 0.0 {
+        state.eta
+    } else {
+        0.0
+    }
+
+    let g_phi = vec_f64_zeros(n)
+    let g_k = vec_f64_zeros(e_count)
+    let e_idx: u64 = 0
+    for i in 0..n {
+        let pi = state.phases[i]
+        for j in (i + 1)..n {
+            let k_raw = state.weights[e_idx]
+            let k = clamp_f64(k_raw, COHERENCE_MIN_WEIGHT, COHERENCE_MAX_WEIGHT)
+            let diff = pi - state.phases[j]
+            let s = diff.sin()
+            let c = diff.cos()
+            g_phi[i] -= k * s
+            g_phi[j] += k * s
+            g_k[e_idx] = eta * k * (c - r * std.f64.ln(k))
+            e_idx += 1
+        }
+    }
+
+    let trial_phases = vec_f64_zeros(n)
+    let trial_weights = vec_f64_zeros(e_count)
+    let step = clamp_f64(dt, 0.0, 0.25)
+    let accepted = false
+    let f_best = f_before
+
+    for _ in 0..24 {
+        for i in 0..n {
+            trial_phases[i] = state.phases[i] + step * g_phi[i]
+        }
+        for e in 0..e_count {
+            let k_cur = clamp_f64(state.weights[e], COHERENCE_MIN_WEIGHT, COHERENCE_MAX_WEIGHT)
+            trial_weights[e] = clamp_f64(
+                k_cur + step * g_k[e],
+                COHERENCE_MIN_WEIGHT,
+                COHERENCE_MAX_WEIGHT,
+            )
+        }
+        let f_trial = free_capital_from_buffers(
+            trial_phases.view_of(),
+            trial_weights.view_of(),
+            n,
+            r,
+        )
+        if std.f64.is_finite(f_trial) && f_trial >= f_before - COHERENCE_EPS {
+            for i in 0..n {
+                state.phases[i] = trial_phases[i]
+            }
+            for e in 0..e_count {
+                state.weights[e] = trial_weights[e]
+            }
+            f_best = f_trial
+            accepted = true
+            break
+        }
+        step = step * 0.5
+    }
+
+    if accepted {
+        f_best
+    } else {
+        f_before
+    }
+}
+
+/// Spatial participation ratio `(tr G)^2 / tr(G^2)` of the 2x2 centered covariance matrix
+/// of `(xs, ys)`. Returns a value in `[1.0, 2.0]` (`1.0` when collinear or `n < 2`,
+/// `2.0` for an isotropic distribution such as a uniform circle).
+pub fn participation_ratio(xs: [f64], ys: [f64]) -> f64 {
+    let n = if xs.len() < ys.len() { xs.len() } else { ys.len() }
+    if n < 2 {
+        return 1.0
+    }
+    let sx = 0.0
+    let sy = 0.0
+    let valid: u64 = 0
+    for i in 0..n {
+        let x = xs[i]
+        let y = ys[i]
+        if std.f64.is_finite(x) && std.f64.is_finite(y) {
+            sx += x
+            sy += y
+            valid += 1
+        }
+    }
+    if valid < 2 {
+        return 1.0
+    }
+    let inv_n = 1.0 / valid.to_f64()
+    let mx = sx * inv_n
+    let my = sy * inv_n
+
+    let g00 = 0.0
+    let g11 = 0.0
+    let g01 = 0.0
+    for i in 0..n {
+        let x = xs[i]
+        let y = ys[i]
+        if std.f64.is_finite(x) && std.f64.is_finite(y) {
+            let dx = x - mx
+            let dy = y - my
+            g00 += dx * dx
+            g11 += dy * dy
+            g01 += dx * dy
+        }
+    }
+    let tr = g00 + g11
+    let tr2 = g00 * g00 + g11 * g11 + 2.0 * g01 * g01
+    if !std.f64.is_finite(tr) || !std.f64.is_finite(tr2) || tr2 <= 1e-18 {
+        return 1.0
+    }
+    clamp_f64((tr * tr) / tr2, 1.0, 2.0)
+}
+
+/// General participation ratio `(tr G)^2 / tr(G^2)` for a row-major `dim x dim` Gram matrix.
+/// Returns a value clamped to `[1.0, dim]`.
+pub fn participation_ratio_gram(gram: [f64], dim: u64) -> f64 {
+    if dim == 0 || gram.len() < dim * dim {
+        return 1.0
+    }
+    let tr = 0.0
+    for i in 0..dim {
+        tr += gram[i * dim + i]
+    }
+    let tr2 = 0.0
+    for i in 0..dim {
+        for j in 0..dim {
+            tr2 += gram[i * dim + j] * gram[j * dim + i]
+        }
+    }
+    if !std.f64.is_finite(tr) || !std.f64.is_finite(tr2) || tr2 <= 1e-18 {
+        return 1.0
+    }
+    clamp_f64((tr * tr) / tr2, 1.0, dim.to_f64())
+}
+
+/// Evaluates swarm spatial participation ratio and per-pair normalized free coherence capital
+/// (using uniform unit weights `k = 1.0`), flagging dimensional collapse when `pr < 1.25`.
+pub fn evaluate_swarm_coherence(
+    xs: [f64],
+    ys: [f64],
+    phases: [f64],
+    maint_rate: f64,
+) -> CoherenceMetrics {
+    let pr = participation_ratio(xs, ys)
+    let m = if xs.len() < ys.len() { xs.len() } else { ys.len() }
+    if m < 2 {
+        return CoherenceMetrics {
+            pr,
+            free_capital: 0.0,
+            collapsed: false,
+        }
+    }
+    let r = clamp_f64(maint_rate, 0.0, 1.0)
+    let pn = phases.len()
+    let mean_cos = 0.0
+    if pn >= 2 {
+        let sum_cos = 0.0
+        let pairs: u64 = 0
+        for i in 0..pn {
+            let pi = phases[i]
+            if !std.f64.is_finite(pi) {
+                continue
+            }
+            for j in (i + 1)..pn {
+                let pj = phases[j]
+                if !std.f64.is_finite(pj) {
+                    continue
+                }
+                sum_cos += (pi - pj).cos()
+                pairs += 1
+            }
+        }
+        if pairs > 0 {
+            mean_cos = sum_cos / pairs.to_f64()
+        }
+    }
+    let free_capital = clamp_f64(mean_cos + r, -1.0, 2.0)
+    CoherenceMetrics {
+        pr,
+        free_capital,
+        collapsed: pr < 1.25,
+    }
+}
+
+fn nematic_energy_centered(zx: [f64], zy: [f64], n: u64, gamma_n: f64, c_target: f64) -> f64 {
+    let g00 = 0.0
+    let g11 = 0.0
+    let g01 = 0.0
+    for i in 0..n {
+        let x = zx[i]
+        let y = zy[i]
+        g00 += x * x
+        g11 += y * y
+        g01 += x * y
+    }
+    let tr_g = g00 + g11
+    let tr_g2 = g00 * g00 + g11 * g11 + 2.0 * g01 * g01
+    let frob2 = tr_g2 - 2.0 * c_target * tr_g + c_target * c_target * (n - 1).to_f64()
+    let e = (gamma_n / (4.0 * n.to_f64())) * frob2
+    if !std.f64.is_finite(e) || e < 0.0 {
+        0.0
+    } else {
+        e
+    }
+}
+
+/// Minimizes the trap-free convex Gram-matrix nematic objective
+/// `E(Z) = (gamma_n / (4N)) * ||Z Z^T - (N / gamma_n) * K_centered||_F^2`
+/// around the agent centroid using damped gradient descent with backtracking line search.
+/// Returns `(updated_agents, final_energy)`.
+pub fn nematic_dispersion_step(
+    agents: Vec<BoidsAgent>,
+    target_spread: f64,
+    gamma_n: f64,
+    steps: u64,
+) -> (Vec<BoidsAgent>, f64) {
+    let n = agents.len()
+    if n < 2 || !std.f64.is_finite(target_spread) || !std.f64.is_finite(gamma_n) || gamma_n <= 0.0 {
+        return (agents.clone(), 0.0)
+    }
+    let spread = if target_spread > 0.0 { target_spread } else { 0.0 }
+    let n_f = n.to_f64()
+    let s2 = spread * spread
+    let c_target = (n_f / gamma_n) * s2
+
+    let mx = 0.0
+    let my = 0.0
+    for i in 0..n {
+        let ax = if std.f64.is_finite(agents[i].x) { agents[i].x } else { 0.0 }
+        let ay = if std.f64.is_finite(agents[i].y) { agents[i].y } else { 0.0 }
+        mx += ax
+        my += ay
+    }
+    mx = mx / n_f
+    my = my / n_f
+
+    let zx = vec_f64_zeros(n)
+    let zy = vec_f64_zeros(n)
+    for i in 0..n {
+        let ax = if std.f64.is_finite(agents[i].x) { agents[i].x } else { mx }
+        let ay = if std.f64.is_finite(agents[i].y) { agents[i].y } else { my }
+        zx[i] = ax - mx
+        zy[i] = ay - my
+    }
+
+    let e_cur = nematic_energy_centered(zx.view_of(), zy.view_of(), n, gamma_n, c_target)
+    if steps == 0 {
+        let out_unchanged = Vec.with_capacity<BoidsAgent>(n)
+        for i in 0..n {
+            out_unchanged.push(agents[i])
+        }
+        return (out_unchanged, e_cur)
+    }
+
+    let gx = vec_f64_zeros(n)
+    let gy = vec_f64_zeros(n)
+    let tx = vec_f64_zeros(n)
+    let ty = vec_f64_zeros(n)
+    let coeff = gamma_n / n_f
+
+    for _ in 0..steps {
+        let g00 = 0.0
+        let g11 = 0.0
+        let g01 = 0.0
+        for i in 0..n {
+            let x = zx[i]
+            let y = zy[i]
+            g00 += x * x
+            g11 += y * y
+            g01 += x * y
+        }
+        let tr_g = g00 + g11
+        if tr_g < 1e-12 && s2 > 0.0 {
+            // Break the exact-coincidence saddle deterministically with a tiny radial seed.
+            let seed_r = spread * 1e-3
+            for i in 0..n {
+                let ang = i.to_f64() * GOLDEN_ANGLE
+                zx[i] = ang.cos() * seed_r
+                zy[i] = ang.sin() * seed_r
+            }
+            g00 = 0.0
+            g11 = 0.0
+            g01 = 0.0
+            for i in 0..n {
+                let x = zx[i]
+                let y = zy[i]
+                g00 += x * x
+                g11 += y * y
+                g01 += x * y
+            }
+            tr_g = g00 + g11
+            e_cur = nematic_energy_centered(zx.view_of(), zy.view_of(), n, gamma_n, c_target)
+        }
+
+        let grad_norm2 = 0.0
+        for i in 0..n {
+            let x = zx[i]
+            let y = zy[i]
+            let dgx = coeff * (x * g00 + y * g01) - s2 * x
+            let dgy = coeff * (x * g01 + y * g11) - s2 * y
+            gx[i] = dgx
+            gy[i] = dgy
+            grad_norm2 += dgx * dgx + dgy * dgy
+        }
+        if !std.f64.is_finite(grad_norm2) || grad_norm2 <= 1e-24 {
+            break
+        }
+
+        let cur_scale = coeff * tr_g + s2 + 1.0
+        let lr = 0.35 / cur_scale
+        let moved = for _ in 0..24 {
+            for i in 0..n {
+                tx[i] = zx[i] - lr * gx[i]
+                ty[i] = zy[i] - lr * gy[i]
+            }
+            // Re-center trial coordinates to keep centroid strictly invariant.
+            let tmx = 0.0
+            let tmy = 0.0
+            for i in 0..n {
+                tmx += tx[i]
+                tmy += ty[i]
+            }
+            tmx = tmx / n_f
+            tmy = tmy / n_f
+            for i in 0..n {
+                tx[i] -= tmx
+                ty[i] -= tmy
+            }
+            let e_trial = nematic_energy_centered(tx.view_of(), ty.view_of(), n, gamma_n, c_target)
+            if std.f64.is_finite(e_trial) && e_trial <= e_cur {
+                for i in 0..n {
+                    zx[i] = tx[i]
+                    zy[i] = ty[i]
+                }
+                e_cur = e_trial
+                break true
+            }
+            lr = lr * 0.5
+        } else {
+            false
+        }
+        if !moved {
+            break
+        }
+    }
+
+    let out = Vec.with_capacity<BoidsAgent>(n)
+    for i in 0..n {
+        let a = agents[i]
+        let nx = mx + zx[i]
+        let ny = my + zy[i]
+        out.push(BoidsAgent {
+            id: a.id,
+            x: nx,
+            y: ny,
+            vx: nx - a.x,
+            vy: ny - a.y,
+        })
+    }
+    (out, e_cur)
+}
+
+/// Deterministic xorshift64 paired bootstrap confidence interval over `samples_a[i] - samples_b[i]`.
+pub fn paired_bootstrap_ci(
+    samples_a: [f64],
+    samples_b: [f64],
+    resamples: u64,
+    alpha: f64,
+    seed: u64,
+) -> BootstrapCi {
+    let n = if samples_a.len() < samples_b.len() {
+        samples_a.len()
+    } else {
+        samples_b.len()
+    }
+    if n == 0 {
+        return BootstrapCi {
+            mean_diff: 0.0,
+            ci_low: 0.0,
+            ci_high: 0.0,
+            significant: false,
+        }
+    }
+
+    let diffs = Vec.with_capacity<f64>(n)
+    let sum_diff = 0.0
+    for i in 0..n {
+        let d = samples_a[i] - samples_b[i]
+        let df = if std.f64.is_finite(d) { d } else { 0.0 }
+        diffs.push(df)
+        sum_diff += df
+    }
+    let n_f = n.to_f64()
+    let mean_diff = sum_diff / n_f
+
+    if n < 2 || resamples == 0 {
+        return BootstrapCi {
+            mean_diff,
+            ci_low: mean_diff,
+            ci_high: mean_diff,
+            significant: false,
+        }
+    }
+
+    let r = if resamples > 100_000 { 100_000 } else { resamples }
+    let rng = if seed == 0 { 0x9E3779B97F4A7C15 } else { seed }
+    let boot_means = Vec.with_capacity<f64>(r)
+    for _ in 0..r {
+        let acc = 0.0
+        for _ in 0..n {
+            rng = xorshift64(rng)
+            let idx = rng % n
+            acc += diffs[idx]
+        }
+        boot_means.push(acc / n_f)
+    }
+
+    boot_means.sort_by { a, b => cmp_f64_asc(a, b) }
+    let a_clamped = clamp_f64(alpha, 0.0001, 0.9999)
+    let last_f = (r - 1).to_f64()
+    let lo_idx = clamp_u64(std.f64.floor((a_clamped * 0.5) * last_f).to_u64(), 0, r - 1)
+    let hi_idx = clamp_u64(std.f64.ceil((1.0 - a_clamped * 0.5) * last_f).to_u64(), 0, r - 1)
+    let ci_low = boot_means[lo_idx]
+    let ci_high = boot_means[hi_idx]
+    BootstrapCi {
+        mean_diff,
+        ci_low,
+        ci_high,
+        significant: ci_low > 0.0 || ci_high < 0.0,
+    }
+}
+
+fn sq_dist_rows(a: [f64], ia: u64, b: [f64], ib: u64, dim: u64) -> f64 {
+    let base_a = ia * dim
+    let base_b = ib * dim
+    let acc = 0.0
+    for d in 0..dim {
+        let va = a[base_a + d]
+        let vb = b[base_b + d]
+        let diff = (if std.f64.is_finite(va) { va } else { 0.0 })
+            - (if std.f64.is_finite(vb) { vb } else { 0.0 })
+        acc += diff * diff
+    }
+    acc
+}
+
+/// Regularized `diag=0` RBF Nystrom embedding using Jacobi eigendecomposition of the
+/// landmark-landmark kernel (`W_{aa} = 0`, ridge `1e-3`). Returns row-normalized finite
+/// coordinates of length `n_pts * n_landmarks`.
+pub fn nystrom_diag0_embed(
+    features: [f64],
+    landmarks: [f64],
+    dim: u64,
+    sigma: f64,
+) -> Vec<f64> {
+    if dim == 0 || features.len() < dim || landmarks.len() < dim {
+        return Vec.new<f64>()
+    }
+    let n_pts = features.len() / dim
+    let m = landmarks.len() / dim
+    let sig = if std.f64.is_finite(sigma) && sigma > 1e-9 {
+        sigma
+    } else {
+        1.0
+    }
+    let inv_2s2 = 0.5 / (sig * sig)
+
+    // Cross-kernel C (n_pts x m)
+    let cross = vec_f64_zeros(n_pts * m)
+    for i in 0..n_pts {
+        for j in 0..m {
+            let d2 = sq_dist_rows(features, i, landmarks, j, dim)
+            cross[i * m + j] = std.f64.exp(-d2 * inv_2s2)
+        }
+    }
+
+    // Landmark-landmark kernel W (m x m) with zero self-diagonal + ridge
+    let w = vec_f64_zeros(m * m)
+    for a in 0..m {
+        w[a * m + a] = NYSTROM_RIDGE
+        for b in (a + 1)..m {
+            let d2 = sq_dist_rows(landmarks, a, landmarks, b, dim)
+            let kv = std.f64.exp(-d2 * inv_2s2)
+            w[a * m + b] = kv
+            w[b * m + a] = kv
+        }
+    }
+
+    // Eigenvector matrix V (m x m), initialized to identity
+    let v = vec_f64_zeros(m * m)
+    for a in 0..m {
+        v[a * m + a] = 1.0
+    }
+
+    // Symmetric Jacobi eigendecomposition of W_reg
+    if m > 1 {
+        for _ in 0..24 {
+            let max_off = 0.0
+            for p in 0..m {
+                for q in (p + 1)..m {
+                    let apq = w[p * m + q]
+                    let abs_apq = apq.abs()
+                    if abs_apq > max_off {
+                        max_off = abs_apq
+                    }
+                    if abs_apq <= 1e-12 {
+                        continue
+                    }
+                    let app = w[p * m + p]
+                    let aqq = w[q * m + q]
+                    let tau = (aqq - app) / (2.0 * apq)
+                    let t_abs = 1.0 / (tau.abs() + (1.0 + tau * tau).sqrt())
+                    let t = if tau >= 0.0 { t_abs } else { -t_abs }
+                    let c = 1.0 / (1.0 + t * t).sqrt()
+                    let s = t * c
+
+                    w[p * m + p] = app - t * apq
+                    w[q * m + q] = aqq + t * apq
+                    w[p * m + q] = 0.0
+                    w[q * m + p] = 0.0
+
+                    for k in 0..m {
+                        if k == p || k == q {
+                            continue
+                        }
+                        let akp = w[k * m + p]
+                        let akq = w[k * m + q]
+                        let nkp = c * akp - s * akq
+                        let nkq = s * akp + c * akq
+                        w[k * m + p] = nkp
+                        w[p * m + k] = nkp
+                        w[k * m + q] = nkq
+                        w[q * m + k] = nkq
+                    }
+
+                    for k in 0..m {
+                        let vkp = v[k * m + p]
+                        let vkq = v[k * m + q]
+                        v[k * m + p] = c * vkp - s * vkq
+                        v[k * m + q] = s * vkp + c * vkq
+                    }
+                }
+            }
+            if max_off <= 1e-10 {
+                break
+            }
+        }
+    }
+
+    // Spectral scaling weights 1 / sqrt(|lambda_k| + ridge)
+    let inv_sqrt_lam = vec_f64_zeros(m)
+    for k in 0..m {
+        let lam = w[k * m + k]
+        let mag = if std.f64.is_finite(lam) { lam.abs() } else { 0.0 }
+        inv_sqrt_lam[k] = 1.0 / (mag + NYSTROM_RIDGE).sqrt()
+    }
+
+    // Embed Z = C * V * diag(inv_sqrt_lam) and L2-normalize each row
+    let out = vec_f64_zeros(n_pts * m)
+    for i in 0..n_pts {
+        let row_norm2 = 0.0
+        for k in 0..m {
+            let acc = 0.0
+            for j in 0..m {
+                acc += cross[i * m + j] * v[j * m + k]
+            }
+            let val = acc * inv_sqrt_lam[k]
+            let fv = if std.f64.is_finite(val) { val } else { 0.0 }
+            out[i * m + k] = fv
+            row_norm2 += fv * fv
+        }
+        let norm = row_norm2.sqrt()
+        if std.f64.is_finite(norm) && norm > COHERENCE_EPS {
+            let inv_norm = 1.0 / norm
+            for k in 0..m {
+                out[i * m + k] = out[i * m + k] * inv_norm
+            }
+        }
+    }
+    out
+}

@@ -1,0 +1,361 @@
+namespace psy_domain
+
+/// Conformal prediction set decision over Sightline branches.
+/// `action` is one of `"act_direct"`, `"fan_sightlines"`, or `"escalate_ood"`.
+@derive(std.Json)
+pub struct ConformalDecision {
+    pub quantile: f64,
+    pub set_size: u64,
+    pub action: str,
+    pub included_ids: Vec<str>,
+}
+
+/// Loghub-3.0 three-way action receipt separating request observation,
+/// policy authorization, and verified post-action effect status.
+/// `effect_status` is one of `"verified"`, `"failed"`, or `"not_computable"`.
+/// `evidence_tier` is `"exact"` when post-state evidence exists, else `"open"`.
+@derive(std.Json)
+pub struct ActionReceipt {
+    pub request_observed: bool,
+    pub policy_authorized: bool,
+    pub effect_status: str,
+    pub evidence_tier: str,
+    pub note: str,
+}
+
+/// RAMP applicability guard result for cached/reused plans and artifacts.
+@derive(std.Json)
+pub struct ApplicabilityCheck {
+    pub allowed: bool,
+    pub reason: str,
+    pub unsafe_reuse_blocked: bool,
+    pub unnecessary_refusal: bool,
+}
+
+/// Exhaustive classification of concurrent multi-cursor race interference.
+@derive(Copy, Eq)
+pub enum InterferenceMode {
+    Replacement,
+    Bias,
+    Disruption,
+    Assent,
+}
+
+/// Exhaustive classification of cross-backend transfer or verification failures.
+pub enum TransferFailureKind {
+    IntentNotFired,
+    InstrumentCoarse { backend: str, required: str },
+    ConservationBroken { expected_sha: str, actual_sha: str },
+}
+
+/// AnchorOpt intervention budget governing pre-execution safety interventions.
+@derive(Copy, std.Json)
+pub struct InterventionBudget {
+    pub max_interventions: u64,
+    pub used: u64,
+    pub redundant_calls: u64,
+}
+
+/// Probe snapshot produced by a neutral tap ripple health check.
+@derive(std.Json)
+pub struct NeutralTapProbe {
+    pub dom_mutations: u64,
+    pub ssim_drop: f64,
+    pub focus_changed: bool,
+    pub handler_alive: bool,
+    pub verdict: str,
+}
+
+priv fn cmp_f64_asc(a: f64, b: f64) -> std.Ordering {
+    if a < b {
+        .Less
+    } else if a > b {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+priv fn ceil_u64(x: f64) -> u64 {
+    if x <= 0.0 {
+        return 0u64
+    }
+    let trunc = x.to_u64()
+    if x > trunc.to_f64() {
+        trunc + 1u64
+    } else {
+        trunc
+    }
+}
+
+/// Compute the finite-sample split-conformal quantile of `cal_scores` at miscoverage
+/// level `alpha` (clamped to `[0.01, 0.5]`).
+/// Uses rank `ceil((n + 1) * (1 - alpha))` clamped to `1..=n` after ascending sort.
+/// Returns `1.0` when `cal_scores` is empty.
+pub fn conformal_quantile(cal_scores: [f64], alpha: f64) -> f64 {
+    let n = cal_scores.len()
+    if n == 0u64 {
+        return 1.0
+    }
+    let sorted = Vec.with_capacity<f64>(n)
+    for i in 0..n {
+        sorted.push(finite_or_zero(cal_scores[i]))
+    }
+    sorted.sort_by { a, b => cmp_f64_asc(a, b) }
+    let a = finite_or_zero(alpha).clamp(0.01, 0.5)
+    let raw_rank = ceil_u64((n + 1u64).to_f64() * (1.0 - a))
+    let rank = if raw_rank < 1u64 {
+        1u64
+    } else if raw_rank > n {
+        n
+    } else {
+        raw_rank
+    }
+    sorted[rank - 1u64]
+}
+
+/// Construct a conformal prediction set over scored `SightlineBranch` candidates.
+/// Skips `denied` and `unreachable` branches, uses nonconformity score
+/// `1.0 - branch.probability`, and includes every branch with `nonconf <= q`.
+/// Maps cardinality `1 -> "act_direct"`, `>1 -> "fan_sightlines"`, `0 -> "escalate_ood"`.
+pub fn build_conformal_sightline_set(
+    branches: [SightlineBranch],
+    cal_nonconformity: [f64],
+    alpha: f64,
+) -> ConformalDecision {
+    let q = conformal_quantile(cal_nonconformity, alpha)
+    let included: Vec<str> = []
+    for i in 0..branches.len() {
+        let b = branches[i]
+        if b.status == "denied" || b.status == "unreachable" || !b.reachable {
+            continue
+        }
+        let nonconf = (1.0 - finite_or_zero(b.probability)).clamp(0.0, 1.0)
+        if nonconf <= q {
+            included.push(b.id.clone())
+        }
+    }
+    let set_size = included.len()
+    let action = if set_size == 1u64 {
+        "act_direct"
+    } else if set_size > 1u64 {
+        "fan_sightlines"
+    } else {
+        "escalate_ood"
+    }
+    ConformalDecision {
+        quantile: q,
+        set_size,
+        action,
+        included_ids: included,
+    }
+}
+
+/// Build a Loghub-3.0 `ActionReceipt`.
+/// Missing post-state evidence (`!has_post_evidence`) always yields
+/// `effect_status: "not_computable"` and `evidence_tier: "open"`, never `"verified"`.
+pub fn build_action_receipt(
+    request_observed: bool,
+    policy_authorized: bool,
+    has_post_evidence: bool,
+    post_ok: bool,
+    note: str,
+) -> ActionReceipt {
+    let effect_status = if !has_post_evidence {
+        "not_computable"
+    } else if post_ok {
+        "verified"
+    } else {
+        "failed"
+    }
+    let evidence_tier = if has_post_evidence { "exact" } else { "open" }
+    ActionReceipt {
+        request_observed,
+        policy_authorized,
+        effect_status,
+        evidence_tier,
+        note: note.clone(),
+    }
+}
+
+/// Check RAMP cache/plan applicability across normalized lowercase origin,
+/// DOM signature, and policy version.
+/// Refuses when origin is missing or differs, policy version differs, or when
+/// cached entry requires a DOM signature that the request omits or mismatches.
+pub fn check_cache_applicability(
+    cached_origin: str,
+    req_origin: str,
+    cached_dom_sig: str,
+    req_dom_sig: str,
+    cached_policy_ver: u64,
+    req_policy_ver: u64,
+) -> ApplicabilityCheck {
+    let co = ascii_lower(cached_origin.trim())
+    let ro = ascii_lower(req_origin.trim())
+    if co.is_empty() || ro.is_empty() || co != ro {
+        return ApplicabilityCheck {
+            allowed: false,
+            reason: "origin_mismatch",
+            unsafe_reuse_blocked: true,
+            unnecessary_refusal: false,
+        }
+    }
+    if req_policy_ver != cached_policy_ver {
+        return ApplicabilityCheck {
+            allowed: false,
+            reason: "policy_version_mismatch",
+            unsafe_reuse_blocked: true,
+            unnecessary_refusal: false,
+        }
+    }
+    let cs = cached_dom_sig.trim()
+    let rs = req_dom_sig.trim()
+    if !cs.is_empty() && rs.is_empty() {
+        return ApplicabilityCheck {
+            allowed: false,
+            reason: "missing_dom_sig",
+            unsafe_reuse_blocked: true,
+            unnecessary_refusal: false,
+        }
+    }
+    if !cs.is_empty() && !rs.is_empty() && cs != rs {
+        return ApplicabilityCheck {
+            allowed: false,
+            reason: "dom_sig_mismatch",
+            unsafe_reuse_blocked: true,
+            unnecessary_refusal: false,
+        }
+    }
+    ApplicabilityCheck {
+        allowed: true,
+        reason: "applicable",
+        unsafe_reuse_blocked: false,
+        unnecessary_refusal: false,
+    }
+}
+
+/// Strict RAMP applicability check that additionally records when a refusal
+/// stems solely from optional metadata drift rather than a safety mismatch.
+pub fn check_cache_applicability_strict(
+    cached_origin: str,
+    req_origin: str,
+    cached_dom_sig: str,
+    req_dom_sig: str,
+    cached_policy_ver: u64,
+    req_policy_ver: u64,
+    optional_metadata_changed: bool,
+) -> ApplicabilityCheck {
+    let base = check_cache_applicability(
+        cached_origin,
+        req_origin,
+        cached_dom_sig,
+        req_dom_sig,
+        cached_policy_ver,
+        req_policy_ver,
+    )
+    if !base.allowed {
+        return base
+    }
+    if optional_metadata_changed {
+        return ApplicabilityCheck {
+            allowed: false,
+            reason: "optional_metadata_drift",
+            unsafe_reuse_blocked: false,
+            unnecessary_refusal: true,
+        }
+    }
+    base
+}
+
+/// Classify concurrent race interference mode from execution telemetry.
+pub fn classify_race_interference(
+    dispatches: u64,
+    errors: u64,
+    anomaly_count: u64,
+    overlapping_targets: u64,
+) -> InterferenceMode {
+    if errors > 0u64 || anomaly_count > 0u64 {
+        .Disruption
+    } else if overlapping_targets > 0u64 && dispatches > 1u64 {
+        .Bias
+    } else if overlapping_targets == 0u64 && dispatches > 1u64 {
+        .Assent
+    } else {
+        .Replacement
+    }
+}
+
+/// Stable wire tag for an `InterferenceMode`.
+pub fn interference_mode_tag(m: InterferenceMode) -> str {
+    match m {
+        .Replacement => "replacement",
+        .Bias => "bias",
+        .Disruption => "disruption",
+        .Assent => "assent",
+    }
+}
+
+/// Stable wire tag for a `TransferFailureKind`.
+pub fn transfer_failure_tag(f: TransferFailureKind) -> str {
+    match f {
+        .IntentNotFired => "intent_not_fired",
+        .InstrumentCoarse { backend: _, required: _ } => "instrument_coarse",
+        .ConservationBroken { expected_sha: _, actual_sha: _ } => "conservation_broken",
+    }
+}
+
+/// AnchorOpt causal pre-execution intervention decision.
+/// Rejects signals arriving after `pre_exec_ts_ms` to prevent future leakage,
+/// rejects when `budget.used >= budget.max_interventions`, and triggers when
+/// `risk_score >= threshold`.
+pub fn should_intervene(
+    budget: InterventionBudget,
+    signal_ts_ms: i64,
+    pre_exec_ts_ms: i64,
+    risk_score: f64,
+    threshold: f64,
+) -> bool {
+    if signal_ts_ms > pre_exec_ts_ms {
+        return false
+    }
+    if budget.used >= budget.max_interventions {
+        return false
+    }
+    finite_or_zero(risk_score) >= finite_or_zero(threshold)
+}
+
+/// Evaluate a neutral tap ripple probe into `"healthy"`, `"occluded"`,
+/// `"stale_handler"`, or `"focus_trap"`.
+pub fn evaluate_neutral_tap_ripple(
+    dom_mutations: u64,
+    ssim_drop: f64,
+    focus_changed: bool,
+    handler_alive: bool,
+) -> str {
+    if !handler_alive {
+        "stale_handler"
+    } else if focus_changed {
+        "focus_trap"
+    } else if dom_mutations == 0u64 && finite_or_zero(ssim_drop) > 0.05 {
+        "occluded"
+    } else {
+        "healthy"
+    }
+}
+
+/// Build a `NeutralTapProbe` record populated with its evaluated verdict.
+pub fn build_neutral_tap_probe(
+    dom_mutations: u64,
+    ssim_drop: f64,
+    focus_changed: bool,
+    handler_alive: bool,
+) -> NeutralTapProbe {
+    let verdict = evaluate_neutral_tap_ripple(dom_mutations, ssim_drop, focus_changed, handler_alive)
+    NeutralTapProbe {
+        dom_mutations,
+        ssim_drop: finite_or_zero(ssim_drop),
+        focus_changed,
+        handler_alive,
+        verdict,
+    }
+}

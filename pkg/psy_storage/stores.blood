@@ -479,6 +479,9 @@ pub struct CachedSelector {
     pub hits: u64 = 0,
     pub heals: u64 = 0,
     pub updated_at_ms: i64 = 0,
+    pub dom_sig: str = "",
+    pub policy_version: u64 = 1u64,
+    pub role: str = "",
 }
 
 @derive(std.Json)
@@ -547,6 +550,44 @@ pub fn ActionCache.get(c: ActionCache, origin: str, action_key: str) -> Option<C
     .None
 }
 
+/// Look up a cached selector entry and qualify it against current `origin`, `dom_sig`,
+/// and `policy_version` via `psy_domain.check_cache_applicability`.
+pub fn ActionCache.get_qualified(
+    c: ActionCache,
+    origin: str,
+    action_key: str,
+    dom_sig: str,
+    policy_version: u64,
+) -> (Option<CachedSelector>, psy_domain.ApplicabilityCheck) {
+    let norm_origin = normalize_origin(origin)
+    match c.get(norm_origin, action_key) {
+        .Some(entry) => {
+            let check = psy_domain.check_cache_applicability(
+                normalize_origin(entry.origin),
+                norm_origin,
+                entry.dom_sig,
+                dom_sig,
+                entry.policy_version,
+                policy_version,
+            )
+            if check.allowed {
+                (.Some(entry), check)
+            } else {
+                (.None, check)
+            }
+        },
+        .None => {
+            let miss = psy_domain.ApplicabilityCheck {
+                allowed: false,
+                reason: "cache_miss",
+                unsafe_reuse_blocked: false,
+                unnecessary_refusal: false,
+            }
+            (.None, miss)
+        },
+    }
+}
+
 /// Insert or update a cached selector entry and persist atomically.
 pub fn ActionCache.put(
     mut c: ActionCache,
@@ -584,6 +625,9 @@ pub fn ActionCache.put(
                 hits: prev.hits + 1u64,
                 heals: if healed { prev.heals + 1u64 } else { prev.heals },
                 updated_at_ms: now_ms,
+                dom_sig: prev.dom_sig,
+                policy_version: prev.policy_version,
+                role: prev.role,
             }
             let _ = std.mem.replace(mut c.entries[idx], next.clone())
             next

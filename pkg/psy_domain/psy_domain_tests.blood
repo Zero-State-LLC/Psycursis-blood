@@ -514,3 +514,168 @@ test "score_sightlines_with_reachability prunes unreachable cone" {
     assert out[2].evidence_tier == "model"
     assert out[2].probability > 0.0
 }
+
+test "conformal quantile and sightline prediction set cardinalities" {
+    let empty_cal: [f64] = []
+    assert conformal_quantile(empty_cal, 0.1) == 1.0
+
+    let cal: [f64] = [0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50]
+    let q = conformal_quantile(cal, 0.2)
+    assert q >= 0.45 && q <= 0.50
+
+    let branches: [SightlineBranch] = [
+        SightlineBranch { id: "a", label: "Save", probability: 0.70, status: "selected", seed_nonce: 1u64, rule: "", reachable: true },
+        SightlineBranch { id: "b", label: "Save Draft", probability: 0.40, status: "suboptimal", seed_nonce: 2u64, rule: "", reachable: true },
+        SightlineBranch { id: "c", label: "Delete", probability: 0.99, status: "denied", seed_nonce: 3u64, rule: "destructive", reachable: true },
+        SightlineBranch { id: "d", label: "Far", probability: 0.99, status: "unreachable", seed_nonce: 4u64, rule: "unreachable_cone", reachable: false },
+    ]
+    let direct = build_conformal_sightline_set(branches, cal, 0.2)
+    assert direct.set_size == 1u64
+    assert direct.action == "act_direct"
+    assert direct.included_ids.len() == 1u64 && direct.included_ids[0] == "a"
+
+    let fan_branches: [SightlineBranch] = [
+        SightlineBranch { id: "a", label: "Save", probability: 0.70, status: "selected", seed_nonce: 1u64, rule: "", reachable: true },
+        SightlineBranch { id: "b", label: "Save Draft", probability: 0.65, status: "suboptimal", seed_nonce: 2u64, rule: "", reachable: true },
+    ]
+    let fan = build_conformal_sightline_set(fan_branches, cal, 0.2)
+    assert fan.set_size == 2u64
+    assert fan.action == "fan_sightlines"
+
+    let low_cal: [f64] = [0.05, 0.10, 0.15, 0.20]
+    let ood_branches: [SightlineBranch] = [
+        SightlineBranch { id: "x", label: "Unknown", probability: 0.20, status: "selected", seed_nonce: 1u64, rule: "", reachable: true },
+    ]
+    let ood = build_conformal_sightline_set(ood_branches, low_cal, 0.2)
+    assert ood.set_size == 0u64
+    assert ood.action == "escalate_ood"
+    assert ood.included_ids.is_empty()
+}
+
+test "seeded conformal empirical finite-sample coverage" (seed: u64) {
+    let n: u64 = 25u64
+    let cal: Vec<f64> = []
+    let state = if seed == 0u64 { 0x9E37_79B9_7F4A_7C15u64 } else { seed }
+    for _ in 0..n {
+        state = xorshift64(state)
+        let s = (state % 1000u64).to_f64() / 1000.0
+        cal.push(s)
+    }
+    let alpha = 0.2
+    let q_tight = conformal_quantile(cal.view_of(), 0.5)
+    let q_wide = conformal_quantile(cal.view_of(), 0.1)
+    assert q_wide >= q_tight
+    assert q_wide >= 0.0 && q_wide <= 1.0
+
+    let q = conformal_quantile(cal.view_of(), alpha)
+    let covered: u64 = 0u64
+    for i in 0..n {
+        if cal[i] <= q {
+            covered += 1u64
+        }
+    }
+    let emp_cov = covered.to_f64() / n.to_f64()
+    assert emp_cov >= (1.0 - alpha)
+}
+
+test "loghub action receipt three-way separation and expect bridge" {
+    let r_allow_open = build_action_receipt(true, true, false, false, "no post screenshot")
+    assert r_allow_open.request_observed
+    assert r_allow_open.policy_authorized
+    assert r_allow_open.effect_status == "not_computable"
+    assert r_allow_open.evidence_tier == "open"
+
+    let r_deny_open = build_action_receipt(true, false, false, true, "missing evidence must not verify")
+    assert r_deny_open.request_observed
+    assert !r_deny_open.policy_authorized
+    assert r_deny_open.effect_status == "not_computable"
+    assert r_deny_open.evidence_tier == "open"
+
+    let r_ok = build_action_receipt(true, true, true, true, "verified")
+    assert r_ok.effect_status == "verified" && r_ok.evidence_tier == "exact"
+
+    let r_fail = build_action_receipt(true, true, true, false, "selector missing")
+    assert r_fail.effect_status == "failed" && r_fail.evidence_tier == "exact"
+
+    let spec = parse_expect_json("{\"text\":\"Saved\"}")?
+    let none_rcpt = receipt_from_expect(spec, .None, true)
+    assert none_rcpt.effect_status == "not_computable" && none_rcpt.evidence_tier == "open"
+
+    let ok_res = ExpectResult {
+        ok: true,
+        already_true: false,
+        missing: [],
+        why: Map.new(),
+        appeared: ["Saved"],
+        gone: [],
+        timeout_ms: 3000u64,
+    }
+    let ok_rcpt = receipt_from_expect(spec, .Some(ok_res), true)
+    assert ok_rcpt.effect_status == "verified" && ok_rcpt.evidence_tier == "exact"
+
+    let fail_res = ExpectResult {
+        ok: false,
+        already_true: false,
+        missing: ["text"],
+        why: Map.new(),
+        appeared: [],
+        gone: [],
+        timeout_ms: 3000u64,
+    }
+    let fail_rcpt = receipt_from_expect(spec, .Some(fail_res), false)
+    assert fail_rcpt.effect_status == "failed" && fail_rcpt.evidence_tier == "exact"
+    assert fail_rcpt.note.contains("text")
+}
+
+test "ramp cache applicability checks and strict refusal flag" {
+    let clean = check_cache_applicability("https://Example.COM", "https://example.com", "sig-v1", "sig-v1", 3u64, 3u64)
+    assert clean.allowed && clean.reason == "applicable"
+    assert !clean.unsafe_reuse_blocked && !clean.unnecessary_refusal
+
+    let origin_bad = check_cache_applicability("https://a.example", "https://b.example", "sig-v1", "sig-v1", 3u64, 3u64)
+    assert !origin_bad.allowed && origin_bad.unsafe_reuse_blocked && origin_bad.reason == "origin_mismatch"
+
+    let ver_bad = check_cache_applicability("https://a.example", "https://a.example", "sig-v1", "sig-v1", 3u64, 4u64)
+    assert !ver_bad.allowed && ver_bad.unsafe_reuse_blocked && ver_bad.reason == "policy_version_mismatch"
+
+    let sig_missing = check_cache_applicability("https://a.example", "https://a.example", "sig-v1", "", 3u64, 3u64)
+    assert !sig_missing.allowed && sig_missing.unsafe_reuse_blocked && sig_missing.reason == "missing_dom_sig"
+
+    let sig_bad = check_cache_applicability("https://a.example", "https://a.example", "sig-v1", "sig-v2", 3u64, 3u64)
+    assert !sig_bad.allowed && sig_bad.unsafe_reuse_blocked && sig_bad.reason == "dom_sig_mismatch"
+
+    let opt_refusal = check_cache_applicability_strict("https://a.example", "https://a.example", "sig-v1", "sig-v1", 3u64, 3u64, true)
+    assert !opt_refusal.allowed && !opt_refusal.unsafe_reuse_blocked && opt_refusal.unnecessary_refusal
+}
+
+test "anchoropt causal boundary and budget gating" {
+    let budget = InterventionBudget { max_interventions: 3u64, used: 1u64, redundant_calls: 0u64 }
+    assert should_intervene(budget, 100i64, 100i64, 0.8, 0.7)
+    assert should_intervene(budget, 90i64, 100i64, 0.7, 0.7)
+    assert !should_intervene(budget, 90i64, 100i64, 0.69, 0.7)
+    // Future signal leak must always be rejected.
+    assert !should_intervene(budget, 101i64, 100i64, 0.99, 0.1)
+
+    let spent = InterventionBudget { max_interventions: 2u64, used: 2u64, redundant_calls: 1u64 }
+    assert !should_intervene(spent, 50i64, 100i64, 0.99, 0.1)
+}
+
+test "transfer failure tags interference modes and neutral tap ripple" {
+    assert transfer_failure_tag(.IntentNotFired) == "intent_not_fired"
+    assert transfer_failure_tag(.InstrumentCoarse { backend: "mock", required: "cdp" }) == "instrument_coarse"
+    assert transfer_failure_tag(.ConservationBroken { expected_sha: "aa", actual_sha: "bb" }) == "conservation_broken"
+
+    assert interference_mode_tag(classify_race_interference(2u64, 1u64, 0u64, 0u64)) == "disruption"
+    assert interference_mode_tag(classify_race_interference(1u64, 0u64, 2u64, 0u64)) == "disruption"
+    assert interference_mode_tag(classify_race_interference(3u64, 0u64, 0u64, 1u64)) == "bias"
+    assert interference_mode_tag(classify_race_interference(3u64, 0u64, 0u64, 0u64)) == "assent"
+    assert interference_mode_tag(classify_race_interference(1u64, 0u64, 0u64, 0u64)) == "replacement"
+
+    assert evaluate_neutral_tap_ripple(1u64, 0.02, false, true) == "healthy"
+    assert evaluate_neutral_tap_ripple(0u64, 0.25, false, true) == "occluded"
+    assert evaluate_neutral_tap_ripple(0u64, 0.01, false, false) == "stale_handler"
+    assert evaluate_neutral_tap_ripple(0u64, 0.01, true, true) == "focus_trap"
+
+    let probe = build_neutral_tap_probe(0u64, 0.25, false, true)
+    assert probe.verdict == "occluded"
+}
