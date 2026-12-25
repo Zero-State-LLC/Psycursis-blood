@@ -1,6 +1,6 @@
-# MCP Tools, Resources & Prompts (v9.2.2)
+# MCP Tools, Resources & Prompts (v9.2.3)
 
-Exact bidirectional surface parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) **v9.2.2**, generated from the single-source registry `pkg/psy_mcp/catalog.blood`:
+Exact bidirectional surface parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) **v9.2.3**, generated from the single-source registry `pkg/psy_mcp/catalog.blood`:
 
 - **75 annotated tools** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
 - **4 profiles:** `core` (**15**), `browser` (**35**), `qa` (**47**), `full` (**75**)

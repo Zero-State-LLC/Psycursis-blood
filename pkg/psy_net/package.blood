@@ -1,6 +1,6 @@
 Package {
     name: "psy_net"
-    version: "9.2.2"
+    version: "9.2.3"
     caps: [.Net, .Clock, .Random, .Fs, .Env, .Process, .Scheduler]
     deps: [
         Dep { name: "psy_types", caps: [] }

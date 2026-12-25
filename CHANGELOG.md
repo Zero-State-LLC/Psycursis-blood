@@ -2,6 +2,13 @@
 
 All notable changes to `Psycursis-blood` are documented in this file.
 
+## v9.2.3 — Anomaly Blood 0.0.23 Toolchain Upgrade
+
+### Toolchain & CI
+- **Upgraded Anomaly Blood `0.0.22` → `0.0.23`** across `.github/workflows/ci.yml` (`blood-gates`, `windows-gates`) and `.github/workflows/release.yml` (SHA256-pinned `linux-x86_64`, `linux-arm64`, `macos-arm64`, `windows-x86_64`). `jkindrix/blood` pins for `pawl-blood-ratchet` remain unchanged.
+- Picks up upstream Anomaly Blood `0.0.23` fixes including triangular pair loop miscompile (`#4872`, relevant to pairwise kernels in `pkg/psy_vision/`), ARM64 SIMD checked-int overflow (`#5140`), `wasm32` `f16` FMA (`#4522`), shard ref-slot hash ordering (`#4528`), reproducible move-twin symbols (`#4973`), borrow-free nested callback returns (`#5221`), and call-return pattern view promotion (`#5236`).
+- Verified `blood check`, `blood lint` (0 warnings/errors), **133/133** release tests, gates `G1–G6`, `G8`, and `G9` on Blood `0.0.23`.
+
 ## v9.2.2 — CDP Pipelining, Real Window Spawn, ROI Intercept & Docs Fix
 
 ### Fixes & Performance

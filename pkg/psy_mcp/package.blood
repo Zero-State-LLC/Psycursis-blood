@@ -1,6 +1,6 @@
 Package {
     name: "psy_mcp"
-    version: "9.2.2"
+    version: "9.2.3"
     caps: [.Net, .Fs, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
     deps: [
         Dep { name: "psy_types", caps: [] }
