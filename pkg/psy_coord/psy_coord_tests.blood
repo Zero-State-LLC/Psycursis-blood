@@ -400,6 +400,28 @@ test "cursor_batch desktop_sort scan/plan/apply/undo/clear and desktop_windows b
             let win_j = tool_cursor_batch(mut c, r#"{"actions":[{"action":"desktop_windows","lanes":[{"window":"Calc","steps":[{"read":"Display","as":"total"}]},{"window":"Sheet","steps":[{"write":"{{total}}","into":"A1"}]}]}]}"#)
             assert win_j.contains("background_unavailable")
             assert win_j.contains("Windows UI Automation is unavailable on this host")
+            assert win_j.contains("\"backend\":\"windows_desktop_uia\"")
+
+            let modes: Vec<str> = ["watch", "read", "wall", "arrange", "restore"]
+            for mi in 0..modes.len() {
+                let md = modes[mi]
+                let mj = tool_cursor_batch(mut c, "{\"actions\":[{\"action\":\"desktop_windows\",\"mode\":\"$md\",\"windows\":[\"Calc\"],\"controls\":[\"Display\"],\"tiles\":[{\"window\":\"Calc\",\"x\":0,\"y\":0,\"width\":640,\"height\":480}]}]}")
+                assert mj.contains("background_unavailable")
+                assert mj.contains("\"mode\":\"$md\"")
+                assert mj.contains("\"ok\":false")
+            }
+
+            let guard_j = tool_cursor_batch(mut c, r#"{"actions":[{"action":"desktop_windows","mode":"run","lanes":[{"window":"Admin","steps":[{"press":"Delete Account"}]}]}]}"#)
+            assert guard_j.contains("safety_guard_blocked")
+            assert guard_j.contains("destructive_blocked")
+
+            let pw_j = tool_cursor_batch(mut c, r#"{"actions":[{"action":"desktop_windows","mode":"run","lanes":[{"window":"Login","steps":[{"write":"secret","into":"Password"}]}]}]}"#)
+            assert pw_j.contains("safety_guard_blocked")
+            assert pw_j.contains("password_field_blocked")
+
+            let bad_mode_j = tool_cursor_batch(mut c, r#"{"actions":[{"action":"desktop_windows","mode":"invalid_mode"}]}"#)
+            assert bad_mode_j.contains("\"ok\":false")
+            assert bad_mode_j.contains("\"errors\":1")
             c.close()
         }?
     }
