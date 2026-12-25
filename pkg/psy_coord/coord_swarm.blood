@@ -486,7 +486,7 @@ priv fn reflex_step_to_call(st: psy_domain.ReflexStep) -> (str, str) {
 pub fn tool_reflex_manage(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
     let name = json_str(args, "name", "")
     if act == "compile" {
@@ -847,7 +847,7 @@ priv fn substitute_playbook_params(template: str, args_json: str) -> str {
 pub fn tool_playbook_manage(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
     let name = json_str(args, "name", "")
     if act == "save" {

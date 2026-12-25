@@ -1,7 +1,7 @@
 namespace psy_types
 
 test "version and cursor formatting" {
-    assert VERSION == "9.0.0"
+    assert VERSION == "9.0.1"
     assert VISION_ABI == 900
     assert MAX_CURSORS == 64
     assert cursor_label("AI-", 0) == "AI-01"

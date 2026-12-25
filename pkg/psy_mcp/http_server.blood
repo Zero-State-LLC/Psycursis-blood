@@ -69,7 +69,7 @@ priv fn handle_control_post(
     cfg: McpServerConfig,
     path: str,
     body_str: str,
-) -> psy_net.HttpResponse needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
+) -> psy_net.HttpResponse needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
     let body = psy_coord.normalize_json_obj(body_str)
     if path == "/control/pause" {
         coord.paused = true
@@ -205,7 +205,7 @@ priv fn handle_http_connection(
     cfg: McpServerConfig,
     mut sessions: Set<str>,
     mut sid_seq: u64,
-) needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
+) needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
     defer std.sys.Net.close_quiet(move fd)
     let req_opt = psy_net.read_http_request(fd, 8 * 1024 * 1024) catch {
         e => {

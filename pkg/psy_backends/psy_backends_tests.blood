@@ -592,3 +592,67 @@ test "WindowsDesktopUiaAdapter reports honest background_unavailable on non-Wind
         assert blocked_run.contains("\"reason_code\":\"destructive_blocked\"")
     }
 }
+
+test "parse_powershell_uia_output handles valid JSON, non-zero exit, empty, and malformed output" {
+    let guards = "{\"password\":true,\"destructive\":true,\"disabled\":true,\"modal\":true}"
+
+    let ok_json = parse_powershell_uia_output(
+        "watch",
+        0i32,
+        "  {\"ok\":true,\"mode\":\"watch\",\"samples\":[{\"window\":\"Calc\"}]}  \n",
+        "",
+        "null",
+        guards,
+    )
+    assert ok_json.contains("\"ok\":true")
+    assert ok_json.contains("\"exit_code\":0")
+    assert ok_json.contains("\"data\":{\"ok\":true,\"mode\":\"watch\",\"samples\":[{\"window\":\"Calc\"}]}")
+    let ok_bytes = std.bytes.of_str(ok_json)
+    let ok_cur = std.json.Cursor.new(ok_bytes.view_of())
+    ok_cur.skip_value()?
+    assert ok_cur.at_end()
+
+    let nz_json = parse_powershell_uia_output(
+        "read",
+        1i32,
+        "",
+        "COM error 0x80070005\n",
+        "null",
+        guards,
+    )
+    assert nz_json.contains("\"ok\":false")
+    assert nz_json.contains("\"error\":\"windows_uia_exec_failed\"")
+    assert nz_json.contains("\"exit_code\":1")
+    assert nz_json.contains("COM error 0x80070005")
+    let nz_bytes = std.bytes.of_str(nz_json)
+    let nz_cur = std.json.Cursor.new(nz_bytes.view_of())
+    nz_cur.skip_value()?
+    assert nz_cur.at_end()
+
+    let empty_json = parse_powershell_uia_output("wall", 0i32, "   \n", "", "null", guards)
+    assert empty_json.contains("\"ok\":false")
+    assert empty_json.contains("\"error\":\"windows_uia_exec_failed\"")
+    assert empty_json.contains("empty output")
+    let em_bytes = std.bytes.of_str(empty_json)
+    let em_cur = std.json.Cursor.new(em_bytes.view_of())
+    em_cur.skip_value()?
+    assert em_cur.at_end()
+
+    let bad_json = parse_powershell_uia_output("arrange", 0i32, "{not valid json", "warn", "null", guards)
+    assert bad_json.contains("\"ok\":false")
+    assert bad_json.contains("\"error\":\"windows_uia_exec_failed\"")
+    assert bad_json.contains("malformed JSON output")
+    let bad_bytes = std.bytes.of_str(bad_json)
+    let bad_cur = std.json.Cursor.new(bad_bytes.view_of())
+    bad_cur.skip_value()?
+    assert bad_cur.at_end()
+
+    let trail_json = parse_powershell_uia_output("restore", 0i32, "{\"ok\":true} garbage", "", "null", guards)
+    assert trail_json.contains("\"ok\":false")
+    assert trail_json.contains("\"error\":\"windows_uia_exec_failed\"")
+    assert trail_json.contains("malformed JSON output")
+    let tr_bytes = std.bytes.of_str(trail_json)
+    let tr_cur = std.json.Cursor.new(tr_bytes.view_of())
+    tr_cur.skip_value()?
+    assert tr_cur.at_end()
+}
