@@ -1,6 +1,6 @@
 namespace psy_types
 
-pub const VERSION: str = "9.0.0"
+pub const VERSION: str = "9.0.1"
 pub const VISION_ABI: u64 = 900
 pub const MAX_CURSORS: u64 = 64
 pub const MIN_CURSORS: u64 = 1

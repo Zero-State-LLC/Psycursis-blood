@@ -1,4 +1,4 @@
-# Psycursis (Blood Edition v9.0.0)
+# Psycursis (Blood Edition v9.0.1)
 
 Native **Blood** rewrite of [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) — **1–64 parallel AI cursors** (`AI-01`..`AI-64`) over a single **2.63 MiB (2.76 MB)** self-contained native binary with **zero external runtime dependencies**, compile-time capability isolation, typed effects, exact **75 MCP tool** parity (`core: 15`, `browser: 35`, `qa: 47`, `full: 75`), **14 live resources**, and **5 workflow prompts**.
 
@@ -48,12 +48,12 @@ blood bench pkg/psy_vision -k psy_
 - **Independent controls (zero hidden features):** **Aperture** (`0 Quiet` · `1 Working` · `2 Forecast` · `3 Full`), **Finish** (`Line` · `Glass` · `Optic`), and **Polarity** (`Day` · `Night` · `Auto`).
 - **Three live views:** `Viewport` (uniform `640×360` contain projection with per-cursor RGB PNG markers and Shift+click **Yield Field**), `2D Map` (data-driven proportional sector map), and `3D Strata` (`PAGE`, `PAGE TOOLS`, `STREAM`, `PAWL CATCH` isometric stack with `Pause motion` / `Reset view` and `prefers-reduced-motion`).
 - **Live operational wiring:** **Direct** command bar (`cursor_id` + `intent`, honest `"ok":false` status tone), `POST /control/view` (`ViewLayerConfig` sync), coupled cursor probe, `#pr-cell` / `#stat-pr` coherence PR collapse alert, `EXACT`/`MODEL`/`OPEN` evidence tier pills, `Cursors` table, `Page Tools` table (`tool_name` invocation), `Clearance` strip (`PURE`, `PAGE`, `NET`), `Stream` (`AG-UI 1.0`) polling `/events/recent`, pushed `?after=<seq>` / `X-Frame` screencast frames, and automatic `"No live picture"` tab-loss clearing & recovery.
-- **Verified release suite:** **118/118** release tests, `0` `blood lint` errors, live Chromium 159 E2E (`G7`), `0` forbidden UI labels (`swarmsight_forbidden_ui_labels = 0`), and **Hallmark v2.0.0** polished `/watch` (`0 REFLEX`, dark AA `--psy-cobalt-fill: #1d4ed8` + `#7aa2ff` ink, dynamic cursor clamping) plus **byte-identical** parity across all **7** deck/JS files with `Psycursis` (`0px` overflow across `375–1920px`, 32 inline SVGs replacing emoji tofu, accessible `Playbook` emerald fill).
+- **Verified release suite:** **119/119** release tests, `0` `blood lint` errors, live Chromium 159 E2E (`G7`), `0` forbidden UI labels (`swarmsight_forbidden_ui_labels = 0`), and **Hallmark v2.0.0** polished `/watch` (`0 FAIL, 0 REFLEX, 0 REJECTED`, `--font-outlier`, `:root` `--dark-*` aliases, dark AA `--psy-cobalt-fill: #1d4ed8` + `#7aa2ff` ink, dynamic cursor clamping; the 6 Python-only `/watch` DOM IDs `frame`, `orb-canvas`, `panel-*`, `psy-boot-data` are intentionally omitted on Blood) plus **byte-identical** parity across all **7** deck/JS files with `Psycursis` (`0px` overflow across `375–1920px`, 32 inline SVGs replacing emoji tofu, accessible `Playbook` emerald fill).
 - **Ratchet & tamper guard (`pawl-blood`):** Configured via [`pawl.toml`](./pawl.toml), [`PAWL_DEBT.md`](./PAWL_DEBT.md), and `sh scripts/gates/g10_pawl_blood.sh` targeting [`Zero-State-LLC/pawl-blood`](https://github.com/Zero-State-LLC/pawl-blood) (`v0.4.0`, requires LLVM 18 `llc-18`/`clang-18` to compile its native binary). `.github/workflows/ci.yml` triggers on `pull_request` `[opened, synchronize, reopened, labeled, unlabeled]` so `pawl-approved` label events emit fresh guard checks.
 
 ## Companion Python/Rust Repo
 
-`Psycursis-blood` (`v9.0.0`) achieves full bidirectional **v9.0.0** parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) ([PR #42](https://github.com/Zero-State-LLC/Psycursis/pull/42), [PR #47](https://github.com/Zero-State-LLC/Psycursis/pull/47), [PR #48](https://github.com/Zero-State-LLC/Psycursis/pull/48) & [PR #1](https://github.com/Zero-State-LLC/Psycursis-blood/pull/1), [PR #3](https://github.com/Zero-State-LLC/Psycursis-blood/pull/3), [PR #4](https://github.com/Zero-State-LLC/Psycursis-blood/pull/4)): identical **75 MCP tools**, Dual-Polarity Hallmark-polished Swarmsight `/watch`, byte-identical showcase decks (`7/7` assets), Kerr/Beltrami/Gordon `K(x)` + Tier 1+2 coherence/conformal math, PR #41 closed-tab fail-fast, pushed `Page.startScreencast` (`?after=` / `X-Frame`), pure `caps: []` `desktop_sort` / `desktop_windows` planning, and `WindowsDesktopUiaAdapter` (`pkg/psy_backends/windows_desktop_uia.blood`: 6 modes, PowerShell escaping, safety guards, honest `background_unavailable` on non-Windows hosts).
+`Psycursis-blood` (`v9.0.1`) achieves full bidirectional **v9.0.1** parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) ([PR #42](https://github.com/Zero-State-LLC/Psycursis/pull/42), [PR #47](https://github.com/Zero-State-LLC/Psycursis/pull/47), [PR #48](https://github.com/Zero-State-LLC/Psycursis/pull/48) & [PR #1](https://github.com/Zero-State-LLC/Psycursis-blood/pull/1), [PR #3](https://github.com/Zero-State-LLC/Psycursis-blood/pull/3), [PR #4](https://github.com/Zero-State-LLC/Psycursis-blood/pull/4)): identical **75 MCP tools**, Dual-Polarity Hallmark-polished Swarmsight `/watch` (`0 FAIL, 0 REFLEX, 0 REJECTED`), byte-identical showcase decks (`7/7` assets), Kerr/Beltrami/Gordon `K(x)` + Tier 1+2 coherence/conformal math, PR #41 closed-tab fail-fast, pushed `Page.startScreencast` (`?after=` / `X-Frame`), pure `caps: []` `desktop_sort` / `desktop_windows` planning, and `WindowsDesktopUiaAdapter` (`pkg/psy_backends/windows_desktop_uia.blood`: 6 modes, PowerShell escaping, safety guards, live `std.sys.Process` PowerShell dispatch on Windows, honest `background_unavailable` on non-Windows hosts).
 - **Persistent CLI daemon:**
   ```bash
   ./psycursis do serve --backend mock --port 8790
@@ -67,7 +67,7 @@ blood bench pkg/psy_vision -k psy_
 ## Workspace Architecture
 
 ```text
-pkg/psy_types/      caps: []  Pure models, errors, tuning presets, version (9.0.0)
+pkg/psy_types/      caps: []  Pure models, errors, tuning presets, version (9.0.1)
 pkg/psy_vision/     caps: []  Pure PNG codec, BFS diff, SSIM+dHash, SAD, optical flow, 64c Boids + Kerr/Beltrami/ReachabilityCone, coherence/nematic/bootstrap/Nystrom, min-jerk, sweep-line, 5x7 annotator, RGBA compositor
 pkg/psy_domain/     caps: []  Pure policy/SSRF/redaction, ActionChecks, AXTree, Kahn DAG, Wormhole, SmartAct, WebMCP, AG-UI 1.0, Pawl, Parcel/Sightlines, Conformal/Observability, desktop_ops (sort/lanes), JS compactor, /watch UI
 pkg/psy_storage/    caps: [.Fs, .Env, .Random, .Clock]  Atomic stores (incl. RAMP ActionCache.get_qualified), redacted JSONL traces, encrypted auth profiles, Pawl watcher
@@ -80,7 +80,7 @@ app/psycursis/      Entry binary: CLI flags, bench, overlay-probe, `do` daemon
 
 ## Measured Highlights (Linux x86-64, `-O3`)
 
-| Metric | Blood v9.0.0 (`-O3`) | Notes |
+| Metric | Blood v9.0.1 (`-O3`) | Notes |
 |---|---:|---|
 | Binary size | **2.63 MiB** (`2.76 MB`) | Single native executable, 0 runtime deps |
 | Peak RSS (`blood bench`) | **1.8–2.5 MiB** | All 6 vision/physics benches |

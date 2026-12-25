@@ -917,7 +917,7 @@ pub fn dispatch_tool(
     mut c: Coordinator,
     name: str,
     args_json: str,
-) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     c.tool_calls = c.tool_calls + 1
     let args = normalize_json_obj(args_json)
 

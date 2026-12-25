@@ -807,7 +807,7 @@ priv fn handle_desktop_sort_action(
     fail psy_types.PsyError.invalid("unknown desktop_sort mode '$mode'")
 }
 
-priv fn handle_desktop_windows_action(item: str) -> str needs { std.sys.Env, std.sys.Fs } fails { psy_types.PsyError } {
+priv fn handle_desktop_windows_action(item: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { psy_types.PsyError } {
     let mode = json_str(item, "mode", "run")
     let windows = json_str_array(item, "windows")
     let controls = json_str_array(item, "controls")
@@ -870,7 +870,7 @@ priv fn handle_desktop_windows_action(item: str) -> str needs { std.sys.Env, std
 pub fn tool_cursor_batch(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
+) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
     let actions = json_raw_array(args, "actions")
     let observe = json_bool(args, "observe", false)
     let results: Vec<str> = []

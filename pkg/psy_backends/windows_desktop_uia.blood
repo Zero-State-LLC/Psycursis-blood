@@ -670,16 +670,68 @@ pub fn WindowsDesktopUiaAdapter.build_script(
     }
 }
 
-/// Validate, run pre-flight safety guards, and return an honest structured JSON response.
+/// Parse raw PowerShell UIA subprocess exit status and streams into valid JSON.
+///
+/// - On `exit_code == 0` with strictly valid JSON `stdout`, returns `ok: true`
+///   with the validated payload under `"data"`.
+/// - On non-zero exit, empty stdout, or malformed JSON stdout, returns a clean
+///   `{"ok":false,"error":"windows_uia_exec_failed",...}` envelope with redacted
+///   stderr/stdout snippets. Never panics and always emits valid JSON.
+pub fn parse_powershell_uia_output(
+    mode_str: str,
+    exit_code: i32,
+    stdout: str,
+    stderr: str,
+    plan_json: str,
+    guards_json: str,
+) -> str {
+    let mode_esc = psy_domain.escape_json_str(mode_str)
+    let err_esc = psy_domain.escape_json_str(psy_domain.redact_sensitive_text(stderr.trim()))
+    let trimmed = stdout.trim()
+    let out_esc = psy_domain.escape_json_str(psy_domain.redact_sensitive_text(trimmed))
+
+    if exit_code != 0 {
+        let msg = if stderr.trim().is_empty() {
+            "PowerShell UIA exited with code $exit_code"
+        } else {
+            "PowerShell UIA failed with exit code $exit_code"
+        }
+        let msg_esc = psy_domain.escape_json_str(msg)
+        return "{\"ok\":false,\"error\":\"windows_uia_exec_failed\",\"backend\":\"windows_desktop_uia\",\"mode\":\"$mode_esc\",\"available\":true,\"exit_code\":$exit_code,\"message\":\"$msg_esc\",\"stderr\":\"$err_esc\",\"stdout\":\"$out_esc\",\"plan\":$plan_json,\"guards\":$guards_json}"
+    }
+
+    if trimmed.is_empty() {
+        return "{\"ok\":false,\"error\":\"windows_uia_exec_failed\",\"backend\":\"windows_desktop_uia\",\"mode\":\"$mode_esc\",\"available\":true,\"exit_code\":0,\"message\":\"PowerShell UIA returned empty output\",\"stderr\":\"$err_esc\",\"stdout\":\"\",\"plan\":$plan_json,\"guards\":$guards_json}"
+    }
+
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let valid_json = try {
+        let _ = cur.kind()?
+        cur.skip_value()?
+        cur.at_end()
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    if !valid_json {
+        return "{\"ok\":false,\"error\":\"windows_uia_exec_failed\",\"backend\":\"windows_desktop_uia\",\"mode\":\"$mode_esc\",\"available\":true,\"exit_code\":0,\"message\":\"PowerShell UIA returned malformed JSON output\",\"stderr\":\"$err_esc\",\"stdout\":\"$out_esc\",\"plan\":$plan_json,\"guards\":$guards_json}"
+    }
+
+    "{\"ok\":true,\"backend\":\"windows_desktop_uia\",\"mode\":\"$mode_esc\",\"available\":true,\"exit_code\":0,\"data\":$trimmed,\"plan\":$plan_json,\"guards\":$guards_json}"
+}
+
+/// Validate, run pre-flight safety guards, and dispatch PowerShell UIA when available.
 ///
 /// - Rejects unknown modes and invalid lane DAGs with `PsyError.invalid`.
 /// - Blocks unsafe `run` steps (`password_field_blocked`, `destructive_blocked`).
-/// - On non-Windows hosts or when PowerShell/UIA isn't available (or live COM dispatch
-///   is not attached), returns honest `background_unavailable` JSON — never fakes success.
+/// - On non-Windows hosts or when PowerShell/UIA isn't available, returns honest
+///   `background_unavailable` JSON — never fakes success.
+/// - On Windows hosts with discoverable PowerShell, executes the escaped script
+///   via `std.sys.Process.run_status` with captured stdout/stderr and timeout.
 pub fn WindowsDesktopUiaAdapter.execute(
     adapter: WindowsDesktopUiaAdapter,
     req: DesktopWindowsRequest,
-) -> str needs { std.sys.Env, std.sys.Fs } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { psy_types.PsyError } {
     let mode = parse_desktop_windows_mode(req.mode)?
     let mode_str = mode.as_str()
     let allow_destr = adapter.allow_destructive || req.allow_destructive
@@ -705,11 +757,49 @@ pub fn WindowsDesktopUiaAdapter.execute(
     let script = adapter.build_script(req)?
     let avail = adapter.is_available()
     let guards_json = "{\"password\":true,\"destructive\":${!allow_destr},\"disabled\":true,\"modal\":${!(adapter.allow_modal || req.allow_modal)}}"
-    let msg = if avail {
-        "Windows UI Automation live COM apartment execution is not attached in this build"
-    } else {
-        WINDOWS_UIA_UNAVAILABLE_MSG
+    if !avail {
+        let msg_esc = psy_domain.escape_json_str(WINDOWS_UIA_UNAVAILABLE_MSG)
+        return "{\"ok\":false,\"error\":\"background_unavailable\",\"backend\":\"windows_desktop_uia\",\"mode\":\"$mode_str\",\"available\":false,\"message\":\"$msg_esc\",\"plan\":$plan_json,\"script_bytes\":${script.len()},\"guards\":$guards_json}"
     }
-    let msg_esc = psy_domain.escape_json_str(msg)
-    "{\"ok\":false,\"error\":\"background_unavailable\",\"backend\":\"windows_desktop_uia\",\"mode\":\"$mode_str\",\"available\":$avail,\"message\":\"$msg_esc\",\"plan\":$plan_json,\"script_bytes\":${script.len()},\"guards\":$guards_json}"
+
+    let argv = adapter.build_powershell_command(script)
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() {
+        std.sys.arg(mut cmd, argv[i])
+    }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    std.sys.timeout(mut cmd, adapter.timeout_ms * 1000000u64)
+
+    let run_res = try std.sys.Process.run_status(cmd)
+    match run_res {
+        .Ok(out) => {
+            if out.timed_out {
+                return parse_powershell_uia_output(
+                    mode_str,
+                    -1i32,
+                    out.stdout,
+                    "PowerShell UIA command timed out after ${adapter.timeout_ms}ms",
+                    plan_json,
+                    guards_json,
+                )
+            }
+            let exit_code: i32 = match out.status {
+                .Code { code } => code.to_i32(),
+                .Signal { number } => 0i32 - number.to_i32(),
+                .Unknown => -1i32,
+            }
+            parse_powershell_uia_output(mode_str, exit_code, out.stdout, out.stderr, plan_json, guards_json)
+        },
+        .Err(io_err) => {
+            parse_powershell_uia_output(
+                mode_str,
+                -1i32,
+                "",
+                "failed to launch PowerShell UIA: ${io_err.kind.message()}",
+                plan_json,
+                guards_json,
+            )
+        },
+    }
 }

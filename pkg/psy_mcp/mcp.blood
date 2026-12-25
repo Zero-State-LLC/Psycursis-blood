@@ -197,7 +197,7 @@ pub fn handle_rpc_message(
     mut coord: psy_coord.Coordinator,
     cfg: McpServerConfig,
     raw_json: str,
-) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
+) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
     let trimmed = raw_json.trim()
     if trimmed.is_empty() {
         return .None
