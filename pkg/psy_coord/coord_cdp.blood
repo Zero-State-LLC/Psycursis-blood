@@ -195,7 +195,20 @@ pub fn tool_cdp_navigate(
             .Some(s_val) => {
                 let s = move s_val
                 let res = try s.navigate(url)
+                let injected = false
+                let inject_err = ""
+                if res is .Ok(_) {
+                    match try s.inject_overlay(psy_net.INJECTABLE_OVERLAY_JS) {
+                        .Ok(ok) => { injected = ok },
+                        .Err(ie) => { inject_err = ie.message },
+                    }
+                }
                 put_cdp_session(mut c, move s)
+                if injected {
+                    c.overlay_injected = true
+                } else if !inject_err.is_empty() {
+                    emit_event(mut c, "overlay_inject_failed", .None, "{\"url\":\"${psy_domain.escape_json_str(url)}\",\"error\":\"${psy_domain.escape_json_str(inject_err)}\"}")
+                }
                 match res {
                     .Ok(_) => { mode = "cdp" },
                     .Err(e) => fail e,
@@ -853,6 +866,17 @@ pub fn tool_cdp_upload_files(
     "{\"ok\":false,\"mode\":\"offline\",\"error\":\"no live CDP session connected\",\"file_count\":${files.len()}}"
 }
 
+/// Convert caller `timeout_s` into nanoseconds, clamping only to `[50ms, 300s]`.
+pub fn clamp_download_wait_ns(timeout_s: f64) -> u64 {
+    if timeout_s < 0.05 {
+        50_000_000u64
+    } else if timeout_s > 300.0 {
+        300_000_000_000u64
+    } else {
+        (timeout_s * 1_000_000_000.0).to_u64()
+    }
+}
+
 pub fn tool_cdp_wait_download(
     mut c: Coordinator,
     args: str,
@@ -861,8 +885,7 @@ pub fn tool_cdp_wait_download(
     let timeout_s = json_f64(args, "timeout_s", 10.0)
     let before = json_str_array(args, "before_files")
     let start_ns = psy_storage.monotonic_ns()
-    let wait_ns = if timeout_s < 0.05 { 50_000_000u64 } else { (timeout_s * 1_000_000_000.0).to_u64() }
-    let capped_wait = if wait_ns > 500_000_000u64 { 500_000_000u64 } else { wait_ns }
+    let capped_wait = clamp_download_wait_ns(timeout_s)
     while true {
         let entries = psy_storage.list_dir_safe(dir)
         for i in 0..entries.len() {
@@ -882,7 +905,7 @@ pub fn tool_cdp_wait_download(
         std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
     }
     let elapsed_ms = (psy_storage.monotonic_ns() - start_ns) / 1_000_000
-    "{\"ok\":true,\"downloaded\":false,\"download_dir\":\"${psy_domain.escape_json_str(dir)}\",\"elapsed_ms\":$elapsed_ms}"
+    "{\"ok\":true,\"downloaded\":false,\"download_dir\":\"${psy_domain.escape_json_str(dir)}\",\"timeout_s\":$timeout_s,\"elapsed_ms\":$elapsed_ms}"
 }
 
 pub fn tool_cdp_network_capture(mut c: Coordinator, args: str) -> str needs { std.sys.Net, std.sys.Random } {
@@ -933,14 +956,17 @@ pub fn tool_cdp_network_mock(
     if act == "add" {
         let pat = json_str(args, "url_pattern", "*")
         let status = json_u64(args, "status", 200)
-        let rule = "{\"url_pattern\":\"${psy_domain.escape_json_str(pat)}\",\"status\":$status}"
+        let body = json_str(args, "body", "")
+        let content_type = json_str(args, "content_type", "application/json")
+        let delay_ms = json_u64(args, "delay_ms", 0u64)
+        let rule = "{\"url_pattern\":\"${psy_domain.escape_json_str(pat)}\",\"status\":$status,\"content_type\":\"${psy_domain.escape_json_str(content_type)}\",\"delay_ms\":$delay_ms}"
         c.network_mocks_json.push(rule.clone())
         if ensure_cdp_connected(mut c) {
             let sess_opt = std.mem.replace(mut c.cdp_session, .None)
             match move sess_opt {
                 .Some(s_val) => {
                 let s = move s_val
-                    let res = try s.set_network_fault(pat, status.to_u16(), 0)
+                    let res = try s.set_mock_rule(pat, status.to_u16(), body, content_type, delay_ms)
                     put_cdp_session(mut c, move s)
                     match res { .Ok(_) => {}, .Err(e) => fail e }
                 },
@@ -1052,8 +1078,14 @@ pub fn tool_cdp_locate_healed(
         .None => c.last_dom_elements_json.clone(),
     }
     let dom_els = parse_dom_elements_from_json(elements_raw)
+    let dom_sig = compute_dom_signature(dom_els.view_of())
+    let policy_ver = compute_policy_version(c.policy)
     let mem_sel: Option<str> = if use_cache && !cache_key.is_empty() {
-        match c.action_cache.get(domain, cache_key) {
+        let (cached_opt, check) = c.action_cache.get_qualified(domain, cache_key, dom_sig, policy_ver)
+        if !check.allowed && check.unsafe_reuse_blocked {
+            emit_event(mut c, "action_cache_rejected", .None, "{\"domain\":\"${psy_domain.escape_json_str(domain)}\",\"cache_key\":\"${psy_domain.escape_json_str(cache_key)}\",\"reason\":\"${psy_domain.escape_json_str(check.reason)}\"}")
+        }
+        match cached_opt {
             .Some(cs) => if cs.selector.is_empty() { .None } else { .Some(cs.selector) },
             .None => .None,
         }
@@ -1062,7 +1094,7 @@ pub fn tool_cdp_locate_healed(
     }
     let res = psy_domain.heal_score(dom_els.view_of(), fp, mem_sel)
     if res.found && use_cache && !cache_key.is_empty() {
-        let _ = c.action_cache.put(domain, cache_key, fp.css_path, fp.testid, fp.label, res.healed)?
+        let _ = c.action_cache.put_qualified(domain, cache_key, fp.css_path, fp.testid, fp.label, res.healed, dom_sig, policy_ver)?
     }
     if res.found && act == "click" && c.cdp_session.is_some() {
         let sess_opt = std.mem.replace(mut c.cdp_session, .None)

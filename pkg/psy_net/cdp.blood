@@ -131,6 +131,212 @@ pub fn close_cdp_tab(
 
 pub const CDP_TAB_CLOSED_MSG: str = "The browser tab was closed"
 
+/// Minimal zero-unsafe-sink overlay script injected into live CDP tabs so
+/// `#__psycursis_overlay` exists for `set_overlay_visible` and frame rendering.
+pub const INJECTABLE_OVERLAY_JS: str = "(() => { if (document.getElementById('__psycursis_overlay')) return true; const root = document.createElement('div'); root.id = '__psycursis_overlay'; root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;'; (document.documentElement || document.body).appendChild(root); window.__psycursisRenderOverlay = (cursors, shield) => { const nodes = []; if (shield && shield.active) { const s = document.createElement('div'); const r = Number(shield.radius || 0); s.style.cssText = 'position:fixed;border:2px solid #22d3ee;border-radius:9999px;pointer-events:none;left:' + (Number(shield.x || 0) - r) + 'px;top:' + (Number(shield.y || 0) - r) + 'px;width:' + (r * 2) + 'px;height:' + (r * 2) + 'px;'; nodes.push(s); } for (const c of (cursors || [])) { const d = document.createElement('div'); d.style.cssText = 'position:fixed;width:10px;height:10px;border-radius:9999px;pointer-events:none;background:' + String(c.color || '#22d3ee') + ';left:' + (Number(c.x || 0) - 5) + 'px;top:' + (Number(c.y || 0) - 5) + 'px;'; nodes.push(d); } root.replaceChildren(...nodes); }; return true; })()"
+
+/// Mock response rule matched against `Fetch.requestPaused` URLs.
+@derive(std.Json)
+pub struct CdpMockRule {
+    pub url_pattern: str = "*",
+    pub status: u16 = 200u16,
+    pub body: str = "",
+    pub content_type: str = "application/json",
+    pub delay_ms: u64 = 0u64,
+}
+
+/// Fault injection rule matched against `Fetch.requestPaused` URLs.
+@derive(std.Json)
+pub struct CdpFaultRule {
+    pub url_pattern: str = "*",
+    pub status: u16 = 503u16,
+    pub error_reason: str = "Failed",
+    pub delay_ms: u64 = 0u64,
+}
+
+/// Pure decision describing how to resolve a paused `Fetch.requestPaused` request.
+@derive(Eq, Show, std.Json)
+pub struct FetchAction {
+    pub kind: str,
+    pub request_id: str,
+    pub status: u16 = 200u16,
+    pub body: str = "",
+    pub content_type: str = "application/json",
+    pub error_reason: str = "Failed",
+    pub delay_ms: u64 = 0u64,
+}
+
+/// Wildcard glob matcher (`*` matches any sequence of bytes, case-sensitive).
+pub fn url_matches_pattern(url: str, pattern: str) -> bool {
+    let p = pattern.trim()
+    if p.is_empty() || p == "*" {
+        return true
+    }
+    let u_len = url.len()
+    let p_len = p.len()
+    let ui: u64 = 0u64
+    let pi: u64 = 0u64
+    let star_pi: Option<u64> = .None
+    let star_ui: u64 = 0u64
+    while ui < u_len {
+        if pi < p_len && p.byte(pi) == 42u8 {
+            star_pi = .Some(pi)
+            star_ui = ui
+            pi = pi + 1u64
+        } else if pi < p_len && p.byte(pi) == url.byte(ui) {
+            ui = ui + 1u64
+            pi = pi + 1u64
+        } else if star_pi is .Some(sp) {
+            pi = sp + 1u64
+            star_ui = star_ui + 1u64
+            ui = star_ui
+        } else {
+            return false
+        }
+    }
+    while pi < p_len && p.byte(pi) == 42u8 {
+        pi = pi + 1u64
+    }
+    pi == p_len
+}
+
+/// Decide whether a paused `Fetch.requestPaused` request should be fulfilled by a mock rule,
+/// failed by a fault rule, or continued normally so requests never hang.
+pub fn decide_fetch_action(
+    request_id: str,
+    url: str,
+    mock_rules: [CdpMockRule],
+    fault_rules: [CdpFaultRule],
+) -> FetchAction {
+    for i in 0..mock_rules.len() {
+        let mr = mock_rules[i]
+        if url_matches_pattern(url, mr.url_pattern) {
+            let capped_delay = if mr.delay_ms > 5000u64 { 5000u64 } else { mr.delay_ms }
+            let ct = if mr.content_type.trim().is_empty() { "application/json" } else { mr.content_type.trim() }
+            return FetchAction {
+                kind: "fulfill",
+                request_id: request_id.clone(),
+                status: mr.status,
+                body: mr.body.clone(),
+                content_type: ct,
+                error_reason: "",
+                delay_ms: capped_delay,
+            }
+        }
+    }
+    for i in 0..fault_rules.len() {
+        let fr = fault_rules[i]
+        if url_matches_pattern(url, fr.url_pattern) {
+            let capped_delay = if fr.delay_ms > 5000u64 { 5000u64 } else { fr.delay_ms }
+            let reason = if fr.error_reason.trim().is_empty() { "Failed" } else { fr.error_reason.trim() }
+            return FetchAction {
+                kind: "fail",
+                request_id: request_id.clone(),
+                status: fr.status,
+                body: "",
+                content_type: "",
+                error_reason: reason,
+                delay_ms: capped_delay,
+            }
+        }
+    }
+    FetchAction {
+        kind: "continue",
+        request_id: request_id.clone(),
+        status: 0u16,
+        body: "",
+        content_type: "",
+        error_reason: "",
+        delay_ms: 0u64,
+    }
+}
+
+/// Extract non-ignored accessibility nodes from a CDP `Accessibility.getFullAXTree` result JSON.
+priv fn opt_str_field(c: std.json.Cursor, key: str) -> str {
+    let res = try c.str_or(key, "")
+    match res {
+        .Ok(v) => v,
+        .Err(_) => "",
+    }
+}
+
+pub fn parse_ax_tree_nodes(ax_result_json: str) -> Vec<psy_domain.DomElement> {
+    let out: Vec<psy_domain.DomElement> = []
+    let bytes = std.bytes.of_str(ax_result_json)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let nodes_opt = cur.opt_field("nodes") catch { std.json.Bad { .. } => .None }
+    let .Some(nc) = nodes_opt else { return out }
+    let nk = nc.kind() catch { std.json.Bad { .. } => .Null }
+    if nk != .Array { return out }
+    while true {
+        let next = nc.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(node) = next else { break }
+        let ignored = node.bool_or("ignored", false) catch { std.json.Bad { .. } => false }
+        if ignored { continue }
+        let role = match node.opt_field("role") catch { std.json.Bad { .. } => .None } {
+            .Some(rc) => opt_str_field(rc, "value"),
+            .None => "",
+        }
+        if role.is_empty() || role == "none" || role == "InlineTextBox" { continue }
+        let name = match node.opt_field("name") catch { std.json.Bad { .. } => .None } {
+            .Some(nm) => opt_str_field(nm, "value"),
+            .None => "",
+        }
+        let val = match node.opt_field("value") catch { std.json.Bad { .. } => .None } {
+            .Some(vc) => opt_str_field(vc, "value"),
+            .None => "",
+        }
+        let nid = opt_str_field(node, "nodeId")
+        let ref_id = if nid.is_empty() { "ax${out.len() + 1}" } else { "ax$nid" }
+        out.push(psy_domain.DomElement {
+            ref_id,
+            role: role.clone(),
+            tag: role.clone(),
+            label: name,
+            value: if val.is_empty() { .None } else { .Some(val) },
+            ax_role: role,
+            in_viewport: true,
+        })
+    }
+    out
+}
+
+/// Merge parsed AX roles/labels into matching DOM elements (by label/ref) so `format_ax_snapshot`
+/// preserves exact DOM coordinates alongside accessibility tree semantics.
+pub fn merge_ax_into_dom(
+    dom_els: [psy_domain.DomElement],
+    ax_els: [psy_domain.DomElement],
+) -> Vec<psy_domain.DomElement> {
+    if dom_els.len() == 0u64 {
+        let copy: Vec<psy_domain.DomElement> = []
+        for i in 0..ax_els.len() {
+            copy.push(ax_els[i].clone())
+        }
+        return copy
+    }
+    let out: Vec<psy_domain.DomElement> = []
+    for i in 0..dom_els.len() {
+        let el = dom_els[i].clone()
+        if !el.label.is_empty() {
+            let low_label = psy_domain.ascii_lower(el.label.trim())
+            for j in 0..ax_els.len() {
+                let ax = ax_els[j]
+                if !ax.label.is_empty() && psy_domain.ascii_lower(ax.label.trim()) == low_label {
+                    if !ax.role.is_empty() {
+                        el.ax_role = ax.role.clone()
+                    }
+                    if el.value.is_none() && ax.value.is_some() {
+                        el.value = ax.value.clone()
+                    }
+                    break
+                }
+            }
+        }
+        out.push(el)
+    }
+    out
+}
+
 /// Single-target Chrome DevTools Protocol WebSocket session.
 pub linear struct CdpSession {
     ws: WsClient,
@@ -141,6 +347,9 @@ pub linear struct CdpSession {
     pub network_failures: Vec<str>,
     pub dialogs: Vec<str>,
     pub fault_patterns: Vec<str>,
+    pub mock_rules: Vec<CdpMockRule>,
+    pub fault_rules: Vec<CdpFaultRule>,
+    pub pending_fetch_pauses: Vec<(str, str)>,
     pub overlay_visible: bool,
     pub closed: bool,
     pub close_reason: str,
@@ -164,6 +373,9 @@ pub fn CdpSession.mark_closed(mut s: CdpSession, reason: str) {
     s.screencast_last_jpeg_b64 = ""
     s.dialogs = []
     s.fault_patterns = []
+    s.mock_rules = []
+    s.fault_rules = []
+    s.pending_fetch_pauses = []
     s.overlay_visible = false
 }
 
@@ -189,6 +401,9 @@ pub fn CdpSession.connect(
         network_failures: [],
         dialogs: [],
         fault_patterns: [],
+        mock_rules: [],
+        fault_rules: [],
+        pending_fetch_pauses: [],
         overlay_visible: true,
         closed: false,
         close_reason: "",
@@ -301,9 +516,80 @@ fn record_cdp_event(mut s: CdpSession, method: str, params_raw: str) {
             s.dialogs.push(params_raw.clone())
         }
     } else if method == "Fetch.requestPaused" {
-        // Record paused request for diagnostic visibility.
+        // Record paused request for diagnostic visibility and queue fulfillment/fail/continue.
         if s.network_failures.len() < 200 {
             s.network_failures.push("paused:$params_raw")
+        }
+        let bytes = std.bytes.of_str(params_raw)
+        let cur = std.json.Cursor.new(bytes.view_of())
+        let req_id = opt_str_field(cur, "requestId")
+        let url = match cur.opt_field("request") catch { std.json.Bad { .. } => .None } {
+            .Some(rc) => opt_str_field(rc, "url"),
+            .None => "",
+        }
+        if !req_id.is_empty() && s.pending_fetch_pauses.len() < 64 {
+            s.pending_fetch_pauses.push((req_id, url))
+        }
+    }
+}
+
+fn send_cdp_fire_and_forget(
+    mut s: CdpSession,
+    method: str,
+    params_json: str,
+    context: str,
+) needs { std.sys.Net, std.sys.Random } {
+    if s.closed {
+        return
+    }
+    let req_id = s.next_id
+    s.next_id = req_id + 1
+    let p_lit = if params_json.trim().is_empty() { "{}" } else { params_json.trim() }
+    let msg = match s.session_id {
+        .Some(sid) => {
+            let esc_sid = psy_domain.escape_json_str(sid)
+            "{\"id\":$req_id,\"sessionId\":\"$esc_sid\",\"method\":\"$method\",\"params\":$p_lit}"
+        },
+        .None => "{\"id\":$req_id,\"method\":\"$method\",\"params\":$p_lit}",
+    }
+    match try s.ws.send_text(msg) {
+        .Ok(_) => {},
+        .Err(e) => {
+            record_cdp_error(mut s, context, e)
+            s.mark_closed(CDP_TAB_CLOSED_MSG)
+        },
+    }
+}
+
+/// Resolve all queued `Fetch.requestPaused` requests by matching against `mock_rules` and
+/// `fault_rules`, falling back to `Fetch.continueRequest` so unmatched requests never hang.
+pub fn CdpSession.flush_paused_requests(
+    mut s: CdpSession,
+) needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
+    if s.closed || s.pending_fetch_pauses.is_empty() {
+        return
+    }
+    let pending = std.mem.replace(mut s.pending_fetch_pauses, [])
+    for i in 0..pending.len() {
+        let pair = pending[i]
+        let decision = decide_fetch_action(pair.0, pair.1, s.mock_rules.view_of(), s.fault_rules.view_of())
+        let esc_id = psy_domain.escape_json_str(decision.request_id)
+        if decision.delay_ms > 0u64 {
+            std.sys.Clock.sleep(std.time.Duration { ns: (decision.delay_ms * 1_000_000u64).to_i64() })
+        }
+        if decision.kind == "fulfill" {
+            let body_bytes = std.bytes.of_str(decision.body)
+            let body_b64 = std.enc.base64_str(body_bytes.view_of(), .Standard)
+            let esc_ct = psy_domain.escape_json_str(decision.content_type)
+            let params = "{\"requestId\":\"$esc_id\",\"responseCode\":${decision.status},\"responseHeaders\":[{\"name\":\"Content-Type\",\"value\":\"$esc_ct\"}],\"body\":\"$body_b64\"}"
+            send_cdp_fire_and_forget(mut s, "Fetch.fulfillRequest", params, "Fetch.fulfillRequest")
+        } else if decision.kind == "fail" {
+            let esc_reason = psy_domain.escape_json_str(decision.error_reason)
+            let params = "{\"requestId\":\"$esc_id\",\"errorReason\":\"$esc_reason\"}"
+            send_cdp_fire_and_forget(mut s, "Fetch.failRequest", params, "Fetch.failRequest")
+        } else {
+            let params = "{\"requestId\":\"$esc_id\"}"
+            send_cdp_fire_and_forget(mut s, "Fetch.continueRequest", params, "Fetch.continueRequest")
         }
     }
 }
@@ -392,6 +678,7 @@ pub fn CdpSession.send_command(
             }
         } else if !ev_method.is_empty() {
             record_cdp_event(mut s, ev_method, params_raw)
+            s.flush_paused_requests()
             if s.closed {
                 fail psy_types.PsyError.net(CDP_TAB_CLOSED_MSG)
             }
@@ -454,7 +741,7 @@ pub fn CdpSession.navigate(
     res
 }
 
-/// Stamp `data-cua-ref="e1..eN"` on DOM elements and return JSON array of element descriptors.
+/// Stamp `data-cua-ref="e1..eN"` on DOM elements (piercing open shadow roots) and return JSON array of element descriptors.
 pub fn CdpSession.snapshot_dom(
     mut s: CdpSession,
     interactive_only: bool,
@@ -462,23 +749,24 @@ pub fn CdpSession.snapshot_dom(
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let cap = if max_elements == 0 { 120 } else if max_elements > 500 { 500 } else { max_elements }
     let i_flag = if interactive_only { "true" } else { "false" }
-    let js = "(() => { const q = $i_flag ? 'a[href],button,input,textarea,select,[role=button],[role=link],[role=textbox],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=switch],[tabindex]' : 'a,button,input,textarea,select,h1,h2,h3,label,[role]'; const nodes = Array.from(document.querySelectorAll(q)); const out = []; let idx = 1; for (const el of nodes) { if (out.length >= $cap) break; const r = el.getBoundingClientRect(); if (r.width <= 0 || r.height <= 0) continue; const ref = 'e' + idx++; el.setAttribute('data-cua-ref', ref); const tag = (el.tagName || '').toLowerCase(); const role = el.getAttribute('role') || tag; const name = (el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('placeholder') || el.getAttribute('title') || '').trim().slice(0, 120); const sel = el.id ? '#' + el.id : '[data-cua-ref=\"' + ref + '\"]'; out.push({ ref, tag, role, name, type: el.getAttribute('type') || '', x: r.left + r.width / 2, y: r.top + r.height / 2, width: r.width, height: r.height, value: ('value' in el && el.value !== undefined) ? String(el.value).slice(0, 80) : '', selector: sel, href: el.getAttribute('href') || '' }); } return JSON.stringify(out); })()"
+    let js = "(() => { const q = $i_flag ? 'a[href],button,input,textarea,select,[role=button],[role=link],[role=textbox],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=switch],[tabindex]' : 'a,button,input,textarea,select,h1,h2,h3,label,[role]'; const nodes = []; const seen = new Set(); const collect = (root) => { if (!root || !root.querySelectorAll) return; for (const el of root.querySelectorAll(q)) { if (!seen.has(el)) { seen.add(el); nodes.push(el); } } for (const host of root.querySelectorAll('*')) { if (host.shadowRoot) collect(host.shadowRoot); } }; collect(document); const out = []; let idx = 1; for (const el of nodes) { if (out.length >= $cap) break; const r = el.getBoundingClientRect(); if (r.width <= 0 || r.height <= 0) continue; const ref = 'e' + idx++; el.setAttribute('data-cua-ref', ref); const tag = (el.tagName || '').toLowerCase(); const role = el.getAttribute('role') || tag; const name = (el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('placeholder') || el.getAttribute('title') || '').trim().slice(0, 120); const sel = el.id ? '#' + el.id : '[data-cua-ref=\"' + ref + '\"]'; out.push({ ref, tag, role, name, type: el.getAttribute('type') || '', x: r.left + r.width / 2, y: r.top + r.height / 2, width: r.width, height: r.height, value: ('value' in el && el.value !== undefined) ? String(el.value).slice(0, 80) : '', selector: sel, href: el.getAttribute('href') || '' }); } return JSON.stringify(out); })()"
     s.evaluate_js(js, false)?
 }
 
-/// Query `Accessibility.getFullAXTree` + DOM rects and format compact text via `psy_domain.format_ax_snapshot`.
+/// Query `Accessibility.getFullAXTree` + DOM rects, merge AX semantics into DOM elements,
+/// and format compact text via `psy_domain.format_ax_snapshot`.
 pub fn CdpSession.snapshot_ax_compact(
     mut s: CdpSession,
     interactive_only: bool,
     selector_filter: str,
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    // Opportunistically fetch AX tree so Chrome keeps it populated.
-    let _ = s.send_command("Accessibility.getFullAXTree", "{}") catch {
+    let ax_raw = s.send_command("Accessibility.getFullAXTree", "{}") catch {
         err => {
             record_cdp_error(mut s, "Accessibility.getFullAXTree", err)
             "{}"
         }
     }
+    let ax_nodes = parse_ax_tree_nodes(ax_raw)
     let dom_json = s.snapshot_dom(interactive_only, 120)?
     let url = s.evaluate_js("location.href", false)?
     let title = s.evaluate_js("document.title", false)?
@@ -515,8 +803,9 @@ pub fn CdpSession.snapshot_ax_compact(
             })
         }
     }
+    let merged = merge_ax_into_dom(elements.view_of(), ax_nodes.view_of())
     let sel_opt: Option<str> = if selector_filter.trim().is_empty() { .None } else { .Some(selector_filter.trim()) }
-    let res = psy_domain.format_ax_snapshot(elements.view_of(), interactive_only, true, sel_opt, 120, url, title)
+    let res = psy_domain.format_ax_snapshot(merged.view_of(), interactive_only, true, sel_opt, 120, url, title)
     res.ax_text
 }
 
@@ -789,32 +1078,26 @@ pub fn CdpSession.capture_screenshot_png(
     hide_overlay: bool,
 ) -> Vec<u8> needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     if hide_overlay {
-        let _ = s.evaluate_js("(() => { const o = document.getElementById('__psycursis_overlay'); if (o) o.style.visibility = 'hidden'; })()", false) catch {
-            err => {
-                record_cdp_error(mut s, "capture_screenshot hide_overlay", err)
-                "hidden_failed"
-            }
+        match try s.set_overlay_visible(false) {
+            .Ok(_) => {},
+            .Err(err) => record_cdp_error(mut s, "capture_screenshot hide_overlay", err),
         }
     }
     let res = s.send_command("Page.captureScreenshot", "{\"format\":\"png\"}") catch {
         err => {
             if hide_overlay {
-                let _ = s.evaluate_js("(() => { const o = document.getElementById('__psycursis_overlay'); if (o) o.style.visibility = ''; })()", false) catch {
-                    rerr => {
-                        record_cdp_error(mut s, "capture_screenshot restore_overlay", rerr)
-                        "restore_failed"
-                    }
+                match try s.set_overlay_visible(true) {
+                    .Ok(_) => {},
+                    .Err(rerr) => record_cdp_error(mut s, "capture_screenshot restore_overlay", rerr),
                 }
             }
             fail err
         }
     }
     if hide_overlay {
-        let _ = s.evaluate_js("(() => { const o = document.getElementById('__psycursis_overlay'); if (o) o.style.visibility = ''; })()", false) catch {
-            rerr => {
-                record_cdp_error(mut s, "capture_screenshot restore_overlay", rerr)
-                "restore_failed"
-            }
+        match try s.set_overlay_visible(true) {
+            .Ok(_) => {},
+            .Err(rerr) => record_cdp_error(mut s, "capture_screenshot restore_overlay", rerr),
         }
     }
     let bytes = std.bytes.of_str(res)
@@ -941,6 +1224,29 @@ pub fn CdpSession.set_overlay_visible(
     s.overlay_visible = visible
 }
 
+/// Enable CDP `Fetch` interception for a mock response rule.
+pub fn CdpSession.set_mock_rule(
+    mut s: CdpSession,
+    pattern: str,
+    status: u16,
+    body: str,
+    content_type: str,
+    delay_ms: u64,
+) needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    let pat = if pattern.trim().is_empty() { "*" } else { pattern.trim() }
+    let esc = psy_domain.escape_json_str(pat)
+    let ct = if content_type.trim().is_empty() { "application/json" } else { content_type.trim() }
+    s.mock_rules.push(CdpMockRule {
+        url_pattern: pat.clone(),
+        status,
+        body: body.clone(),
+        content_type: ct,
+        delay_ms,
+    })
+    s.fault_patterns.push("mock:$pat:$status:$delay_ms")
+    let _ = s.send_command("Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"$esc\"}]}")?
+}
+
 /// Enable CDP `Fetch` interception for a network fault URL pattern.
 pub fn CdpSession.set_network_fault(
     mut s: CdpSession,
@@ -950,15 +1256,24 @@ pub fn CdpSession.set_network_fault(
 ) needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let pat = if pattern.trim().is_empty() { "*" } else { pattern.trim() }
     let esc = psy_domain.escape_json_str(pat)
+    s.fault_rules.push(CdpFaultRule {
+        url_pattern: pat.clone(),
+        status,
+        error_reason: "Failed",
+        delay_ms,
+    })
     s.fault_patterns.push("$pat:$status:$delay_ms")
     let _ = s.send_command("Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"$esc\"}]}")?
 }
 
-/// Clear all active network fault rules and disable CDP `Fetch` interception.
+/// Clear all active network mock/fault rules and disable CDP `Fetch` interception.
 pub fn CdpSession.clear_network_faults(
     mut s: CdpSession,
 ) needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     s.fault_patterns = []
+    s.mock_rules = []
+    s.fault_rules = []
+    s.pending_fetch_pauses = []
     let _ = s.send_command("Fetch.disable", "{}")?
 }
 
@@ -1047,26 +1362,17 @@ pub fn CdpSession.stop_screencast(
     mut s: CdpSession,
 ) needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
     if s.screencast_active && !s.closed {
-        let _ = try s.send_command("Page.stopScreencast", "{}")
+        match try s.send_command("Page.stopScreencast", "{}") {
+            .Ok(_) => {},
+            .Err(err) => record_cdp_error(mut s, "stop_screencast", err),
+        }
     }
     s.screencast_active = false
     s.screencast_last_session_id = .None
 }
 
 fn ack_screencast_best_effort(mut s: CdpSession, session_id: u64) needs { std.sys.Net, std.sys.Random } {
-    if s.closed {
-        return
-    }
-    let req_id = s.next_id
-    s.next_id = req_id + 1
-    let msg = match s.session_id {
-        .Some(sid) => {
-            let esc_sid = psy_domain.escape_json_str(sid)
-            "{\"id\":$req_id,\"sessionId\":\"$esc_sid\",\"method\":\"Page.screencastFrameAck\",\"params\":{\"sessionId\":$session_id}}"
-        },
-        .None => "{\"id\":$req_id,\"method\":\"Page.screencastFrameAck\",\"params\":{\"sessionId\":$session_id}}",
-    }
-    let _ = try s.ws.send_text(msg)
+    send_cdp_fire_and_forget(mut s, "Page.screencastFrameAck", "{\"sessionId\":$session_id}", "ack_screencast")
 }
 
 /// Wait up to `timeout_ms` for a pushed `Page.screencastFrame` newer than `after_seq`.
@@ -1132,6 +1438,7 @@ pub fn CdpSession.next_screencast_frame(
         }
         if !ev_method.is_empty() {
             record_cdp_event(mut s, ev_method, params_raw)
+            s.flush_paused_requests()
             if s.closed {
                 fail psy_types.PsyError.net(CDP_TAB_CLOSED_MSG)
             }

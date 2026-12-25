@@ -1,4 +1,4 @@
-# Psycursis (Blood Edition v9.0.1)
+# Psycursis (Blood Edition v9.1.0)
 
 Native **Blood** rewrite of [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) — **1–64 parallel AI cursors** (`AI-01`..`AI-64`) over a single **2.63 MiB (2.76 MB)** self-contained native binary with **zero external runtime dependencies**, compile-time capability isolation, typed effects, exact **75 MCP tool** parity (`core: 15`, `browser: 35`, `qa: 47`, `full: 75`), **14 live resources**, and **5 workflow prompts**.
 
@@ -53,7 +53,7 @@ blood bench pkg/psy_vision -k psy_
 
 ## Companion Python/Rust Repo
 
-`Psycursis-blood` (`v9.0.1`) achieves full bidirectional **v9.0.1** parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) ([PR #42](https://github.com/Zero-State-LLC/Psycursis/pull/42), [PR #47](https://github.com/Zero-State-LLC/Psycursis/pull/47), [PR #48](https://github.com/Zero-State-LLC/Psycursis/pull/48) & [PR #1](https://github.com/Zero-State-LLC/Psycursis-blood/pull/1), [PR #3](https://github.com/Zero-State-LLC/Psycursis-blood/pull/3), [PR #4](https://github.com/Zero-State-LLC/Psycursis-blood/pull/4)): identical **75 MCP tools**, Dual-Polarity Hallmark-polished Swarmsight `/watch` (`0 FAIL, 0 REFLEX, 0 REJECTED`), byte-identical showcase decks (`7/7` assets), Kerr/Beltrami/Gordon `K(x)` + Tier 1+2 coherence/conformal math, PR #41 closed-tab fail-fast, pushed `Page.startScreencast` (`?after=` / `X-Frame`), pure `caps: []` `desktop_sort` / `desktop_windows` planning, and `WindowsDesktopUiaAdapter` (`pkg/psy_backends/windows_desktop_uia.blood`: 6 modes, PowerShell escaping, safety guards, live `std.sys.Process` PowerShell dispatch on Windows, honest `background_unavailable` on non-Windows hosts).
+`Psycursis-blood` (`v9.1.0`) achieves full bidirectional **v9.1.0** parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) ([PR #42](https://github.com/Zero-State-LLC/Psycursis/pull/42), [PR #47](https://github.com/Zero-State-LLC/Psycursis/pull/47), [PR #48](https://github.com/Zero-State-LLC/Psycursis/pull/48) & [PR #1](https://github.com/Zero-State-LLC/Psycursis-blood/pull/1), [PR #3](https://github.com/Zero-State-LLC/Psycursis-blood/pull/3), [PR #4](https://github.com/Zero-State-LLC/Psycursis-blood/pull/4)): identical **75 MCP tools**, Dual-Polarity Hallmark-polished Swarmsight `/watch` (`0 FAIL, 0 REFLEX, 0 REJECTED`), byte-identical showcase decks (`7/7` assets), Kerr/Beltrami/Gordon `K(x)` + Tier 1+2 coherence/conformal math, PR #41 closed-tab fail-fast, pushed `Page.startScreencast` (`?after=` / `X-Frame`), pure `caps: []` `desktop_sort` / `desktop_windows` planning, and `WindowsDesktopUiaAdapter` (`pkg/psy_backends/windows_desktop_uia.blood`: 6 modes, PowerShell escaping, safety guards, live `std.sys.Process` PowerShell dispatch on Windows, honest `background_unavailable` on non-Windows hosts).
 - **Persistent CLI daemon:**
   ```bash
   ./psycursis do serve --backend mock --port 8790
@@ -67,7 +67,7 @@ blood bench pkg/psy_vision -k psy_
 ## Workspace Architecture
 
 ```text
-pkg/psy_types/      caps: []  Pure models, errors, tuning presets, version (9.0.1)
+pkg/psy_types/      caps: []  Pure models, errors, tuning presets, version (9.1.0)
 pkg/psy_vision/     caps: []  Pure PNG codec, BFS diff, SSIM+dHash, SAD, optical flow, 64c Boids + Kerr/Beltrami/ReachabilityCone, coherence/nematic/bootstrap/Nystrom, min-jerk, sweep-line, 5x7 annotator, RGBA compositor
 pkg/psy_domain/     caps: []  Pure policy/SSRF/redaction, ActionChecks, AXTree, Kahn DAG, Wormhole, SmartAct, WebMCP, AG-UI 1.0, Pawl, Parcel/Sightlines, Conformal/Observability, desktop_ops (sort/lanes), JS compactor, /watch UI
 pkg/psy_storage/    caps: [.Fs, .Env, .Random, .Clock]  Atomic stores (incl. RAMP ActionCache.get_qualified), redacted JSONL traces, encrypted auth profiles, Pawl watcher
@@ -80,7 +80,7 @@ app/psycursis/      Entry binary: CLI flags, bench, overlay-probe, `do` daemon
 
 ## Measured Highlights (Linux x86-64, `-O3`)
 
-| Metric | Blood v9.0.1 (`-O3`) | Notes |
+| Metric | Blood v9.1.0 (`-O3`) | Notes |
 |---|---:|---|
 | Binary size | **2.63 MiB** (`2.76 MB`) | Single native executable, 0 runtime deps |
 | Peak RSS (`blood bench`) | **1.8–2.5 MiB** | All 6 vision/physics benches |

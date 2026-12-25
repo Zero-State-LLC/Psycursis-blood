@@ -19,7 +19,7 @@ name = "overlay_unsafe_dom_sinks"
 command = [
     "python3",
     "-c",
-    'import glob, json, os, re, sys; pats = [r"\.innerHTML", r"\.outerHTML", r"insertAdjacentHTML", r"document\.write", r"\beval\(", r"new Function"]; rx = re.compile("|".join(pats)); files = sorted(p for p in glob.glob("assets/overlay/*.js") + glob.glob("assets/decks/*") if os.path.isfile(p)); sys.exit(1) if not files else None; n = sum(len(rx.findall(open(f, encoding="utf-8", errors="ignore").read())) for f in files); print(json.dumps({"value": n}))',
+    'import glob, json, os, re, sys; pats = [r"\.innerHTML", r"\.outerHTML", r"insertAdjacentHTML", r"document\.write", r"\beval\(", r"new Function"]; rx = re.compile("|".join(pats)); files = sorted(p for p in glob.glob("assets/overlay/*.js") + glob.glob("assets/decks/*") if os.path.isfile(p)); sys.exit(1) if not files else None; wtxt = open("pkg/psy_domain/overlay_watch.blood", encoding="utf-8").read(); m = re.search(r"pub fn render_watch_html\(\) -> str \{\s*r#\"(.*?)\"#\s*\}", wtxt, re.S); sys.exit(1) if not m else None; n = len(rx.findall(m.group(1))) + sum(len(rx.findall(open(f, encoding="utf-8", errors="ignore").read())) for f in files); print(json.dumps({"value": n}))',
 ]
 direction = "down"
 extract = "json:value"
@@ -31,7 +31,7 @@ name = "swarmsight_forbidden_ui_labels"
 command = [
     "python3",
     "-c",
-    'import glob, json, os, re, sys; txt = open("pkg/psy_domain/overlay_watch.blood", encoding="utf-8").read(); m = re.search(r"pub fn render_watch_html\(\) -> str \{\s*r#\"(.*?)\"#\s*\}", txt, re.S); sys.exit(1) if not m else None; decks = sorted(p for p in glob.glob("assets/decks/*.html") if os.path.isfile(p)); sys.exit(1) if not decks else None; rx = re.compile(r"Mission Control|\bBlood\b"); n = len(rx.findall(m.group(1))) + sum(len(rx.findall(open(f, encoding="utf-8").read())) for f in decks); print(json.dumps({"value": n}))',
+    'import glob, json, os, re, sys; txt = open("pkg/psy_domain/overlay_watch.blood", encoding="utf-8").read(); m = re.search(r"pub fn render_watch_html\(\) -> str \{\s*r#\"(.*?)\"#\s*\}", txt, re.S); sys.exit(1) if not m else None; ui_files = sorted(p for p in glob.glob("assets/decks/*.html") + glob.glob("assets/overlay/*.js") if os.path.isfile(p)); sys.exit(1) if not ui_files else None; rx = re.compile(r"Mission Control|\bBlood\b"); n = len(rx.findall(m.group(1))) + sum(len(rx.findall(open(f, encoding="utf-8").read())) for f in ui_files); print(json.dumps({"value": n}))',
 ]
 direction = "down"
 extract = "json:value"

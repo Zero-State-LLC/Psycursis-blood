@@ -1,6 +1,6 @@
 {
   "pawl_baseline": 1,
-  "updated": "2026-12-24",
+  "updated": "2026-12-25",
   "suites": {},
   "metrics": {
     "overlay_unsafe_dom_sinks": {
@@ -20,7 +20,7 @@
       "direction": "up"
     },
     "overlay_bundle_bytes": {
-      "value": 267523.0,
+      "value": 245414.0,
       "direction": "down"
     }
   },

@@ -306,6 +306,16 @@ pub struct DesktopWindowsRequest {
     pub allow_destructive: bool = false,
     pub allow_modal: bool = false,
     pub include_offscreen: bool = false,
+    pub state_dir: str = "",
+}
+
+/// Return `<state_dir>/desktop/windows_bounds.json` or `""` when `state_dir` is empty.
+pub fn desktop_bounds_path(state_dir: str) -> str {
+    let t = state_dir.trim()
+    if t.is_empty() {
+        return ""
+    }
+    psy_storage.join_path(psy_storage.join_path(t, "desktop"), "windows_bounds.json")
 }
 
 // ---------------------------------------------------------------------------
@@ -380,15 +390,15 @@ priv fn build_run_script(req: DesktopWindowsRequest, allow_destr: bool, allow_mo
             if kind == "press" {
                 lines.push(ps_join([r#"$c = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "#, txt_esc, ")"]))
                 lines.push(r#"$el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)"#)
-                lines.push(ps_join([r#"if ($null -ne $el) { Assert-PsyElementSafe $el "#, kind_esc, r#"; $ip = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern); $ip.Invoke() }"#]))
+                lines.push(ps_join([r#"if ($null -eq $el) { $PsyResults += @{ lane = "#, "$li", r#"; ok = $false; error = 'element_not_found' } } else { Assert-PsyElementSafe $el "#, kind_esc, r#"; $ip = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern); $ip.Invoke() }"#]))
             } else if kind == "write" {
                 lines.push(ps_join([r#"$c = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "#, into_esc, ")"]))
                 lines.push(r#"$el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)"#)
-                lines.push(ps_join([r#"if ($null -ne $el) { Assert-PsyElementSafe $el "#, kind_esc, r#"; $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); $vp.SetValue("#, txt_esc, ") }"]))
+                lines.push(ps_join([r#"if ($null -eq $el) { $PsyResults += @{ lane = "#, "$li", r#"; ok = $false; error = 'element_not_found' } } else { Assert-PsyElementSafe $el "#, kind_esc, r#"; $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); $vp.SetValue("#, txt_esc, ") }"]))
             } else if kind == "read" {
                 lines.push(ps_join([r#"$c = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "#, txt_esc, ")"]))
                 lines.push(r#"$el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)"#)
-                lines.push(ps_join([r#"if ($null -ne $el) { Assert-PsyElementSafe $el "#, kind_esc, r#"; $val = $el.Current.Name; if ("#, save_esc.clone(), r#" -ne '') { $PsyVars["#, save_esc, r#"] = $val } }"#]))
+                lines.push(ps_join([r#"if ($null -eq $el) { $PsyResults += @{ lane = "#, "$li", r#"; ok = $false; error = 'element_not_found' } } else { Assert-PsyElementSafe $el "#, kind_esc, r#"; $vp = $null; $val = if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { $vp.Current.Value } else { $el.Current.Name }; if ("#, save_esc.clone(), r#" -ne '') { $PsyVars["#, save_esc, r#"] = $val } }"#]))
             } else if kind == "wait_for" || kind == "wait_gone" {
                 let want_present = if kind == "wait_for" { r#"$true"# } else { r#"$false"# }
                 let timeout_clamped = if st.timeout_s < 0.1 { 0.1 } else if st.timeout_s > 600.0 { 600.0 } else { st.timeout_s }
@@ -438,9 +448,11 @@ priv fn build_read_script(req: DesktopWindowsRequest, allow_destr: bool, allow_m
         r#"  foreach ($cn in $Controls) {"#,
         r#"    $c = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $cn)"#,
         r#"    $el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)"#,
-        r#"    if ($null -eq $el) { continue }"#,
+        r#"    if ($null -eq $el) { $Values += @{ window = $t; control = $cn; ok = $false; error = 'element_not_found' }; continue }"#,
         r#"    if ($el.Current.IsPassword) { $Values += @{ window = $t; control = $cn; ok = $false; error = 'password_field_blocked'; value = '[REDACTED]' }; continue }"#,
-        r#"    $Values += @{ window = $t; control = $cn; ok = $true; value = $el.Current.Name; enabled = $el.Current.IsEnabled }"#,
+        r#"    $vp = $null"#,
+        r#"    $val = if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { $vp.Current.Value } else { $el.Current.Name }"#,
+        r#"    $Values += @{ window = $t; control = $cn; ok = $true; value = $val; enabled = $el.Current.IsEnabled }"#,
         r#"  }"#,
         r#"}"#,
         r#"@{ ok = $true; mode = 'read'; values = $Values } | ConvertTo-Json -Compress -Depth 6"#,
@@ -493,6 +505,13 @@ priv fn build_arrange_script(req: DesktopWindowsRequest, allow_destr: bool, allo
         lines.push(ps_join([r#"  $Arranged += @{ window = "#, win_esc, "; x = ${tile.x}; y = ${tile.y}; width = $tw; height = $th }"]))
         lines.push(r#"}"#)
     }
+    let bounds_path = desktop_bounds_path(req.state_dir)
+    if !bounds_path.is_empty() {
+        let bp_esc = ps_escape_single_quoted(bounds_path)
+        lines.push(ps_join([r#"$BoundsPath = "#, bp_esc]))
+        lines.push(r#"$BoundsDir = Split-Path -Parent $BoundsPath; if ($BoundsDir -and -not (Test-Path $BoundsDir)) { New-Item -ItemType Directory -Force -Path $BoundsDir | Out-Null }"#)
+        lines.push(r#"$SavedBounds | ConvertTo-Json -Compress -Depth 6 | Set-Content -Path $BoundsPath -Encoding UTF8"#)
+    }
     lines.push(r#"@{ ok = $true; mode = 'arrange'; saved_bounds = $SavedBounds; arranged = $Arranged } | ConvertTo-Json -Compress -Depth 6"#)
     std.text.join(lines, "\n")
 }
@@ -514,8 +533,18 @@ priv fn build_restore_script(req: DesktopWindowsRequest, allow_destr: bool, allo
         }
     } else {
         let wins_arr = ps_escape_str_array(req.windows.view_of())
+        let bounds_path = desktop_bounds_path(req.state_dir)
         lines.push(ps_join([r#"$Targets = "#, wins_arr]))
-        lines.push(r#"foreach ($t in $Targets) { $win = Find-PsyWindow $t; if ($null -ne $win) { $hwnd = [IntPtr]$win.Current.NativeWindowHandle; [void][PsyWin32]::ShowWindow($hwnd, 9); $Restored += @{ window = $t; restored = $true } } }"#)
+        if !bounds_path.is_empty() {
+            let bp_esc = ps_escape_single_quoted(bounds_path)
+            lines.push(ps_join([r#"$BoundsPath = "#, bp_esc]))
+            lines.push(r#"$SavedMap = @{}"#)
+            lines.push(r#"if (Test-Path $BoundsPath) { $rawBounds = Get-Content -Path $BoundsPath -Raw -Encoding UTF8 | ConvertFrom-Json; foreach ($b in @($rawBounds)) { if ($null -ne $b -and $b.window) { $SavedMap[[string]$b.window] = $b } } }"#)
+            lines.push(r#"if ($Targets.Count -eq 0 -and $SavedMap.Count -gt 0) { $Targets = @($SavedMap.Keys) }"#)
+            lines.push(r#"foreach ($t in $Targets) { $win = Find-PsyWindow $t; if ($null -ne $win) { $hwnd = [IntPtr]$win.Current.NativeWindowHandle; [void][PsyWin32]::ShowWindow($hwnd, 9); if ($SavedMap.ContainsKey([string]$t)) { $sb = $SavedMap[[string]$t]; [void][PsyWin32]::SetWindowPos($hwnd, [IntPtr]::Zero, [int]$sb.x, [int]$sb.y, [int]$sb.width, [int]$sb.height, 0x0014); $Restored += @{ window = $t; restored = $true; x = [int]$sb.x; y = [int]$sb.y; width = [int]$sb.width; height = [int]$sb.height } } else { $Restored += @{ window = $t; restored = $true } } } }"#)
+        } else {
+            lines.push(r#"foreach ($t in $Targets) { $win = Find-PsyWindow $t; if ($null -ne $win) { $hwnd = [IntPtr]$win.Current.NativeWindowHandle; [void][PsyWin32]::ShowWindow($hwnd, 9); $Restored += @{ window = $t; restored = $true } } }"#)
+        }
     }
     lines.push(r#"@{ ok = $true; mode = 'restore'; restored = $Restored } | ConvertTo-Json -Compress -Depth 6"#)
     std.text.join(lines, "\n")

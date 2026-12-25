@@ -1,4 +1,4 @@
-# Architecture — Psycursis Blood Edition (v9.0.1)
+# Architecture — Psycursis Blood Edition (v9.1.0)
 
 Psycursis-blood is a complete rewrite of Psycursis v8.6.0 (previously ~34.3K LOC Python + ~4.6K LOC Rust) into a single **9-member capability-isolated Blood workspace** compiling to one **2.63 MiB (2.76 MB)** native executable with zero external runtime dependencies.
 
@@ -82,7 +82,7 @@ Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `p
 
 ## Companion Reference
 
-Maintains bidirectional **v9.0.1** parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) ([PR #42](https://github.com/Zero-State-LLC/Psycursis/pull/42), [PR #47](https://github.com/Zero-State-LLC/Psycursis/pull/47), [PR #48](https://github.com/Zero-State-LLC/Psycursis/pull/48), [PR #39](https://github.com/Zero-State-LLC/Psycursis/pull/39), PR #40 pure desktop sort/lanes planning, PR #41 closed CDP tab fail-fast, and LiveFrames pushed screencast `?after=`/`X-Frame`; paired with [PR #1](https://github.com/Zero-State-LLC/Psycursis-blood/pull/1), [PR #3](https://github.com/Zero-State-LLC/Psycursis-blood/pull/3), and [PR #4](https://github.com/Zero-State-LLC/Psycursis-blood/pull/4)).
+Maintains bidirectional **v9.1.0** parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) ([PR #42](https://github.com/Zero-State-LLC/Psycursis/pull/42), [PR #47](https://github.com/Zero-State-LLC/Psycursis/pull/47), [PR #48](https://github.com/Zero-State-LLC/Psycursis/pull/48), [PR #39](https://github.com/Zero-State-LLC/Psycursis/pull/39), PR #40 pure desktop sort/lanes planning, PR #41 closed CDP tab fail-fast, and LiveFrames pushed screencast `?after=`/`X-Frame`; paired with [PR #1](https://github.com/Zero-State-LLC/Psycursis-blood/pull/1), [PR #3](https://github.com/Zero-State-LLC/Psycursis-blood/pull/3), and [PR #4](https://github.com/Zero-State-LLC/Psycursis-blood/pull/4)).
 
 ## Current Platform Limits
 

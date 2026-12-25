@@ -421,7 +421,17 @@ priv fn handle_http_connection(
                     let closed_now = false
                     if after_opt is .Some(after_seq) {
                         if !s.screencast_active {
-                            let _ = try s.start_screencast(72)
+                            match try s.start_screencast(72) {
+                                .Ok(_) => {},
+                                .Err(e) => {
+                                    if s.console_errors.len() < 200 {
+                                        s.console_errors.push("start_screencast: ${e.message}")
+                                    }
+                                    if !s.is_available() {
+                                        closed_now = true
+                                    }
+                                },
+                            }
                         }
                         if s.screencast_active && s.is_available() {
                             let fr = try s.next_screencast_frame(after_seq, 350)

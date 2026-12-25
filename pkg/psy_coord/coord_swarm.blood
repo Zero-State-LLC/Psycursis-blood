@@ -5,10 +5,23 @@ pub fn tool_host_bridge_status(args: str) -> str needs { std.sys.Fs, std.sys.Net
     psy_net.detect_wsl2_bridge()
 }
 
+pub fn push_bounded_f64(mut buf: Vec<f64>, val: f64, max_len: u64) {
+    buf.push(val)
+    while buf.len() > max_len {
+        let kept: Vec<f64> = []
+        for i in 1..buf.len() {
+            kept.push(buf[i])
+        }
+        buf = kept
+    }
+}
+
 pub fn tool_swarm_step(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Clock } {
+    let step_start_ns = psy_storage.monotonic_ns()
+    let observation_ts_ms = psy_storage.wall_timestamp_ms()
     let goals = json_raw_array(args, "goals")
     let threshold = json_f64(args, "confidence_threshold", c.tuning.confidence_threshold)
     let allow_destr = json_bool(args, "allow_destructive", false)
@@ -52,29 +65,29 @@ pub fn tool_swarm_step(
             }
             let seed = step_idx ^ c.tool_calls ^ 0x9F2Au64
             let branches = psy_domain.score_sightlines_seeded(scands, seed)
-            let cal: Vec<f64> = [0.05, 0.12, 0.22, 0.35, 0.48]
-            let conf = psy_domain.build_conformal_sightline_set(branches.view_of(), cal.view_of(), 0.20)
+            let conf = psy_domain.build_conformal_sightline_set(branches.view_of(), c.conformal_residuals.view_of(), 0.20)
             let conf_action_esc = psy_domain.escape_json_str(conf.action)
             let b_parts: Vec<str> = []
             for bi in 0..branches.len() {
                 b_parts.push(std.json.encode(branches[bi]))
             }
-            emit_event(mut c, "sightlines", .Some(slot.cursor_id.clone()), "{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"seed\":$seed,\"conformal_action\":\"$conf_action_esc\",\"conformal_set_size\":${conf.set_size},\"conformal_quantile\":${conf.quantile},\"branches\":[${std.text.join(b_parts, ",")}]}")
+            emit_event(mut c, "sightlines", .Some(slot.cursor_id.clone()), "{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"seed\":$seed,\"conformal_action\":\"$conf_action_esc\",\"conformal_set_size\":${conf.set_size},\"conformal_quantile\":${conf.quantile},\"cal_count\":${c.conformal_residuals.len()},\"branches\":[${std.text.join(b_parts, ",")}]}")
 
             let top = ranked[0].clone()
+            let residual = (1.0 - top.probability).clamp(0.0, 1.0)
+            push_bounded_f64(mut c.conformal_residuals, residual, 64u64)
+
             let blocked = top.destructive && c.policy.block_destructive && !allow_destr
             let low_conf = top.probability < threshold
-            let now_ms = psy_storage.wall_timestamp_ms()
-            let risk_score = 1.0 - top.probability
+            let decision_ts_ms = psy_storage.wall_timestamp_ms()
+            let risk_score = residual
             let risk_threshold = 1.0 - threshold
-            let budget = psy_domain.InterventionBudget {
-                max_interventions: 4u64,
-                used: escalated,
-                redundant_calls: 0u64,
-            }
-            let budget_allows = psy_domain.should_intervene(budget, now_ms, now_ms, risk_score, risk_threshold)
+            let budget_allows = psy_domain.should_intervene(c.intervention_budget, observation_ts_ms, decision_ts_ms, risk_score, risk_threshold)
             if blocked || (low_conf && budget_allows) {
                 escalated = escalated + 1
+                if !blocked {
+                    c.intervention_budget.used = c.intervention_budget.used + 1u64
+                }
                 set_cursor_paused(mut c, slot.cursor_id, true)
                 c.escalations.push("${slot.cursor_id}:${goal_text}")
                 c.paused = true
@@ -84,16 +97,21 @@ pub fn tool_swarm_step(
                 } else {
                     psy_domain.directive_tag(psy_domain.directive_for_failure(.RatchetTripped { tooth: 12u8, cursor_id: slot.cursor_id.clone() }))
                 }
-                step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"escalated\",\"reason\":\"$reason\",\"directive\":\"$directive\",\"conformal_action\":\"$conf_action_esc\",\"conformal_set_size\":${conf.set_size},\"conformal_quantile\":${conf.quantile},\"top\":${std.json.encode(top)}}")
+                step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"escalated\",\"reason\":\"$reason\",\"directive\":\"$directive\",\"conformal_action\":\"$conf_action_esc\",\"conformal_set_size\":${conf.set_size},\"conformal_quantile\":${conf.quantile},\"budget_used\":${c.intervention_budget.used},\"budget_max\":${c.intervention_budget.max_interventions},\"top\":${std.json.encode(top)}}")
             } else {
-                step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"acted\",\"conformal_action\":\"$conf_action_esc\",\"conformal_set_size\":${conf.set_size},\"conformal_quantile\":${conf.quantile},\"top\":${std.json.encode(top)}}")
+                if low_conf && !budget_allows {
+                    c.intervention_budget.redundant_calls = c.intervention_budget.redundant_calls + 1u64
+                }
+                step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"acted\",\"conformal_action\":\"$conf_action_esc\",\"conformal_set_size\":${conf.set_size},\"conformal_quantile\":${conf.quantile},\"budget_used\":${c.intervention_budget.used},\"budget_max\":${c.intervention_budget.max_interventions},\"top\":${std.json.encode(top)}}")
             }
         } else {
             step_results.push("{\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"status\":\"no_candidates\",\"goal\":\"${psy_domain.escape_json_str(goal_text)}\"}")
         }
     }
-    emit_event(mut c, "swarm_step", .None, "{\"step_index\":$step_idx,\"goals\":${goals.len()},\"escalated\":$escalated}")
-    "{\"ok\":true,\"step_index\":$step_idx,\"goal_count\":${goals.len()},\"escalated\":$escalated,\"results\":[${std.text.join(step_results, ",")}]}"
+    let step_elapsed_ms = (psy_storage.monotonic_ns() - step_start_ns).to_f64() / 1_000_000.0
+    push_bounded_f64(mut c.step_latencies_ms, step_elapsed_ms, 64u64)
+    emit_event(mut c, "swarm_step", .None, "{\"step_index\":$step_idx,\"goals\":${goals.len()},\"escalated\":$escalated,\"elapsed_ms\":$step_elapsed_ms,\"cal_count\":${c.conformal_residuals.len()},\"budget_used\":${c.intervention_budget.used}}")
+    "{\"ok\":true,\"step_index\":$step_idx,\"goal_count\":${goals.len()},\"escalated\":$escalated,\"elapsed_ms\":$step_elapsed_ms,\"cal_count\":${c.conformal_residuals.len()},\"budget_used\":${c.intervention_budget.used},\"budget_max\":${c.intervention_budget.max_interventions},\"results\":[${std.text.join(step_results, ",")}]}"
 }
 
 pub fn tool_swarm_run(
@@ -1065,10 +1083,14 @@ pub fn tool_vision_predict_intercept(
     let dt_ms = json_f64(args, "dt_ms", 100.0)
     let lead_ms = json_f64(args, "lead_ms", 100.0)
     let lead_steps = if dt_ms > 0.0 { lead_ms / dt_ms } else { 1.0 }
+    let patch_x = json_u64(args, "patch_x", 0u64)
+    let patch_y = json_u64(args, "patch_y", 0u64)
+    let raw_patch_size = json_u64(args, "patch_size", 24u64)
+    let patch_size = if raw_patch_size < 4u64 { 4u64 } else { raw_patch_size }
     let img_a = psy_vision.decode_png_to_rgb(bytes_a.view_of())?
     let img_b = psy_vision.decode_png_to_rgb(bytes_b.view_of())?
-    let pred = psy_vision.predict_intercept(img_a, img_b, 0, 0, 24, lead_steps)
-    "{\"ok\":true,\"cur_x\":${pred.cur_x},\"cur_y\":${pred.cur_y},\"vx\":${pred.vx},\"vy\":${pred.vy},\"pred_x\":${pred.pred_x},\"pred_y\":${pred.pred_y},\"score\":${pred.score}}"
+    let pred = psy_vision.predict_intercept(img_a, img_b, patch_x, patch_y, patch_size, lead_steps)
+    "{\"ok\":true,\"patch_x\":$patch_x,\"patch_y\":$patch_y,\"patch_size\":$patch_size,\"cur_x\":${pred.cur_x},\"cur_y\":${pred.cur_y},\"vx\":${pred.vx},\"vy\":${pred.vy},\"pred_x\":${pred.pred_x},\"pred_y\":${pred.pred_y},\"score\":${pred.score}}"
 }
 
 pub fn tool_vision_ssim_diff(
