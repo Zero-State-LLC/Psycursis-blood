@@ -55,4 +55,14 @@ Exact bidirectional surface parity with [Zero-State-LLC/Psycursis](https://githu
 - **Browser / CDP (`pkg/psy_coord/coord_cdp.blood`, 26 tools):** `cdp_list_tabs`, `cdp_new_tab`, `cdp_close_tab`, `cdp_attach_tabs`, `cdp_navigate`, `cdp_snapshot`, `cdp_press_key`, `cdp_select_option`, `cdp_wait_for`, `cdp_extract`, `cdp_screenshot`, `fill_form_parallel`, `cdp_context_manage`, `cdp_session_vault`, `cdp_upload_files`, `cdp_wait_download`, `cdp_network_capture`, `cdp_network_mock`, `cdp_network_fault`, `cdp_locate_healed`, `cdp_state_checkpoint`, `cdp_hotfix_preview`, `cdp_a11y_audit`, `cdp_layout_audit`, `cdp_perf_audit`, `cdp_windows`.
 - **Swarm, QA, Vision, Fleet & Native (`pkg/psy_coord/coord_swarm.blood`, 34 tools):** `host_bridge_status`, `swarm_step`, `swarm_run`, `tuning_set`, `course_benchmark`, `policy_set`, `swarm_resume`, `trace_control`, `swarm_fork`, `swarm_relay`, `qa_race_test`, `qa_chaos_swarm`, `coop_set_human_bubble`, `reflex_manage`, `swarm_command`, `portal_teleport`, `ghost_compare`, `mesh_dispatch`, `fleet_manage`, `blackboard_sketch`, `swarm_matrix`, `playbook_manage`, `mission_control_status`, `native_engine_status`, `swarm_physics_plan`, `vision_diff_hotspots`, `vision_locate_template`, `vision_predict_intercept`, `vision_ssim_diff`, `vision_watch`, `swarm_plan_dag`, `memory_manage`, `overlay_render_frame`, `trace_compile_playbook`.
 
+## v9.2.x Opt-In Math & Runtime Additions (Same 75 Tools)
+
+All four `v9.2.0` math kernels are wired opt-in through existing tool parameters (`mcp_tool_count == 75`):
+
+- **`swarm_fork(split_lease=true, mitosis_bounds={...})`:** Splits the parent `ParcelSeal` into two `MitosisShard` sub-parcels, emits `parcel.release` on collapse, and returns `mitosis_shards` + `merged_seal`.
+- **`swarm_physics_plan(mode="nematic", target_spread=..., gamma_n=..., steps=...)` & `swarm_step(coherence_dispersion=true)`:** Runs convex nematic dispersion to break collinear collapse (`PR < 1.25`), returning `dispersion_applied` and `energy`.
+- **`swarm_matrix`:** Emits additive `topology_embeddings` (`coords` computed via regularized `diag=0` `nystrom_diag0_embed`).
+- **`cursor_trajectory_plan(style="beltrami")`:** Perturbs interior minimum-jerk waypoints with divergence-free 3D ABC flow (`beltrami_abc_3d`) while preserving exact endpoints.
+- **Diagnostics & HTTP Parity:** `--doctor` emits `tls_crypto_readiness` (tracking upstream `std.sys.Net` TLS & audited `std.crypto` issue [#8](https://github.com/Zero-State-LLC/Psycursis-blood/issues/8)); `GET /stream/<cursor_id>?after=N&unchanged=204` returns `204 No Content` with `X-Psycursis-Viewport` and `X-Psycursis-Frame-Seq`.
+
 Exact parameter schemas for all 75 tools live in `pkg/psy_mcp/catalog.blood` and are emitted directly by `tools/list`.

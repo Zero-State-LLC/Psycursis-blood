@@ -76,13 +76,22 @@ Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `p
   - `overlay_bundle_bytes` (`down`, tolerance `16384`)
 - **`PAWL_DEBT.md`:** Append-only baseline change log reviewed whenever a ratchet entry is loosened.
 - **`scripts/gates/g10_pawl_blood.sh`:** Runs `pawl-blood check --json` (writing `.pawl/last-report.json`) and, off `main`, `pawl-blood guard --base main --replay --json` (writing `.pawl/last-guard.json`). Falls back cleanly to `tomllib` validation with `SKIP` when `pawl-blood` is unavailable locally.
-- **`.github/workflows/ci.yml`:** Two `ubuntu-latest` jobs triggered on `push` to `main` and `pull_request` (`types: [opened, synchronize, reopened, labeled, unlabeled]` so `pawl-approved` emits a fresh guard event):
-  - `blood-gates` — runs `g1_workspace.sh` through `g6_mcp_parity.sh`, `g8_cli_daemon.sh`, and `g9_quality.sh` (`126/126` release tests).
+- **`.github/workflows/ci.yml`:** Three blocking jobs triggered on `push` to `main` and `pull_request` (`types: [opened, synchronize, reopened, labeled, unlabeled]` so `pawl-approved` emits a fresh guard event):
+  - `blood-gates` — runs `g1_workspace.sh` through `g6_mcp_parity.sh`, `g8_cli_daemon.sh`, and `g9_quality.sh` (`129/129` release tests).
+  - `windows-gates` — blocking `windows-latest` build, smoke checks, and `scripts/verify_windows_uia_smoke.ps1`.
   - `pawl-blood-ratchet` — mirrors upstream `Zero-State-LLC/pawl-blood` CI (`llvm-18` / `clang-18` / `lld-18` + pinned `jkindrix/blood` commit `3ceccbd2d0a57d43bf6d45a197fdc90d553eddf2` with SHA-256 verification), builds and unit-tests `pawl-blood`, runs `g10_pawl_blood.sh`, and uploads `.pawl/last-report.json` / `.pawl/last-guard.json` as an artifact.
+- **`.github/workflows/release.yml`:** Tag-driven 4-OS release pipeline building SHA256-pinned binaries for `linux-x86_64`, `linux-arm64`, `macos-arm64`, and `windows-x86_64.exe` plus `SHA256SUMS.txt`.
+
+## `v9.2.1` Runtime Performance Additions
+
+- **`std.sys.Poll`-backed HTTP/1.1 keep-alive & cached `/watch` HTML (`pkg/psy_net/http.blood`, `pkg/psy_mcp/http_server.blood`, `app/psycursis/main.blood`):** Single server-owned `std.sys.Poller` (`epoll`/`kqueue`/`WSAPoll`) driving `read_http_request_polled` (`MAX_KEEPALIVE_REQS = 128`, 25 ms idle timeout, pipelining-safe, zero sleep delay) plus pre-encoded `watch_html_bytes` built once before the accept loop.
+- **Cached playbook count & coherence (`pkg/psy_coord/coord.blood`, `pkg/psy_coord/coord_swarm.blood`):** Eliminates per-call filesystem directory scans and repeated coherence recomputation inside `tool_mission_control_status` (invalidated on `save`, `delete`, and `trace_compile_playbook`).
+- **Flat `SweepRect` overlap radar (`pkg/psy_vision/physics.blood`):** Pure `caps: []` `@derive(Copy)` struct sort and simplified y-overlap check cutting `bench_psy_sweep_line_500` from `83.74 µs → 50.43 µs`.
+- **Conditional overlay toggle (`pkg/psy_net/cdp.blood`):** `CdpSession.overlay_injected` skips unnecessary `set_overlay_visible(false/true)` CDP round-trips in `capture_screenshot_png` when no overlay has been injected.
 
 ## Companion Reference
 
-Maintains bidirectional **v9.2.1** parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) ([PR #42](https://github.com/Zero-State-LLC/Psycursis/pull/42), [PR #47](https://github.com/Zero-State-LLC/Psycursis/pull/47), [PR #48](https://github.com/Zero-State-LLC/Psycursis/pull/48), [PR #39](https://github.com/Zero-State-LLC/Psycursis/pull/39), PR #40 pure desktop sort/lanes planning, PR #41 closed CDP tab fail-fast, and LiveFrames pushed screencast `?after=`/`X-Frame`; paired with [PR #1](https://github.com/Zero-State-LLC/Psycursis-blood/pull/1), [PR #3](https://github.com/Zero-State-LLC/Psycursis-blood/pull/3), and [PR #4](https://github.com/Zero-State-LLC/Psycursis-blood/pull/4)).
+Maintains bidirectional **v9.2.1** parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) ([PR #42](https://github.com/Zero-State-LLC/Psycursis/pull/42), [PR #47](https://github.com/Zero-State-LLC/Psycursis/pull/47), [PR #48](https://github.com/Zero-State-LLC/Psycursis/pull/48), [PR #52](https://github.com/Zero-State-LLC/Psycursis/pull/52), [PR #53](https://github.com/Zero-State-LLC/Psycursis/pull/53), [PR #54](https://github.com/Zero-State-LLC/Psycursis/pull/54), [PR #55](https://github.com/Zero-State-LLC/Psycursis/pull/55), [PR #39](https://github.com/Zero-State-LLC/Psycursis/pull/39), PR #40 pure desktop sort/lanes planning, PR #41 closed CDP tab fail-fast, and LiveFrames pushed screencast `?after=`/`X-Frame`/`unchanged=204`; paired with [PR #1](https://github.com/Zero-State-LLC/Psycursis-blood/pull/1), [PR #3](https://github.com/Zero-State-LLC/Psycursis-blood/pull/3), [PR #4](https://github.com/Zero-State-LLC/Psycursis-blood/pull/4), [PR #9](https://github.com/Zero-State-LLC/Psycursis-blood/pull/9), [PR #10](https://github.com/Zero-State-LLC/Psycursis-blood/pull/10), [PR #11](https://github.com/Zero-State-LLC/Psycursis-blood/pull/11), and [PR #12](https://github.com/Zero-State-LLC/Psycursis-blood/pull/12)).
 
 ## Current Platform Limits
 
