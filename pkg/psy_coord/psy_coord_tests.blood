@@ -794,8 +794,10 @@ test "v9.2.2 vision_predict_intercept supports nested roi object and intercept f
             let path_b = "$dir/b.png"
             let _ = try std.sys.Fs.write(path_a, p1)
             let _ = try std.sys.Fs.write(path_b, p2)
+            let esc_a = psy_domain.escape_json_str(path_a)
+            let esc_b = psy_domain.escape_json_str(path_b)
             let coord = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, dir)
-            let res = try tool_vision_predict_intercept(mut coord, "{\"image_a_path\":\"$path_a\",\"image_b_path\":\"$path_b\",\"roi\":{\"x\":16,\"y\":16,\"w\":12,\"h\":12},\"dt_ms\":100,\"lead_ms\":100}")
+            let res = try tool_vision_predict_intercept(mut coord, "{\"image_a_path\":\"$esc_a\",\"image_b_path\":\"$esc_b\",\"roi\":{\"x\":16,\"y\":16,\"w\":12,\"h\":12},\"dt_ms\":100,\"lead_ms\":100}")
             coord.close()
             assert res is .Ok(_)
             match res {
