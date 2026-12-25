@@ -98,7 +98,7 @@ test "run_doctor reports 15/35/47/75 and self_test ok" {
         std.test.with_temp_dir("psy_mcp_doc_") { root =>
             let c = psy_coord.Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
             let doc = run_doctor(mut c, .Full)
-            assert doc.contains("\"version\":\"9.2.0\"")
+            assert doc.contains("\"version\":\"9.2.1\"")
             assert doc.contains("\"full\":75")
             assert doc.contains("\"core\":15")
             assert doc.contains("\"ok\":true")

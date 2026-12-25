@@ -1,5 +1,5 @@
 Package {
     name: "psy_types"
-    version: "9.2.0"
+    version: "9.2.1"
     caps: []
 }
