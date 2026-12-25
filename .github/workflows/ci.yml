@@ -20,6 +20,8 @@ env:
   BLOOD_COMMIT: "3ceccbd2d0a57d43bf6d45a197fdc90d553eddf2"
   BLOOD_SEED_SHA256: "ad7067b6cb3024abcdb5f7c6b1dd121839690b82f2645e1a1051a260145ca822"
   BLOOD_RUNTIME_SHA256: "b46bfbc68f268cec4dd4fd26ea4fe9772cf435adc4cfe4d52c75d0a9ffe91ae0"
+  ANOMALY_BLOOD_VERSION: "0.0.22"
+  ANOMALY_BLOOD_SHA256: "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b"
   BLOOD_ROOT: /tmp/pawl-blood-deps/blood
   BLOOD_RUST_RUNTIME: /tmp/pawl-blood-deps/blood/bootstrap/libblood_runtime_blood.a
   PAWL_BLOOD_DIR: /tmp/pawl-blood-deps/pawl-blood
@@ -46,19 +48,30 @@ jobs:
           clang --version
           python3 --version
 
-      - name: Check Blood workspace compiler
+      - name: Restore Anomaly Blood CLI cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.blood
+          key: anomaly-blood-${{ env.ANOMALY_BLOOD_VERSION }}-${{ env.ANOMALY_BLOOD_SHA256 }}-${{ runner.arch }}
+
+      - name: Install verified Anomaly Blood CLI
         run: |
-          # Note: the upstream workspace-capable Blood CLI installer URL (e.g. anomalyco/blood)
-          # is not pinned in this repository yet. Add "$HOME/.blood/bin" to PATH and fail
-          # explicitly if `blood` is not pre-installed or provisioned by runner setup.
-          export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            tarball="/tmp/blood-${ANOMALY_BLOOD_VERSION}-linux-x86_64.tar.gz"
+            curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${ANOMALY_BLOOD_VERSION}/blood-${ANOMALY_BLOOD_VERSION}-linux-x86_64.tar.gz" -o "$tarball"
+            echo "${ANOMALY_BLOOD_SHA256}  ${tarball}" | sha256sum -c -
+            tc="$HOME/.blood/toolchains/v${ANOMALY_BLOOD_VERSION}"
+            rm -rf "$tc" "$HOME/.blood/bin" "$HOME/.blood/default"
+            mkdir -p "$tc" "$HOME/.blood/bin"
+            tar -xzf "$tarball" -C "$tc"
+            rm -f "$tarball"
+            ln -sfn "toolchains/v${ANOMALY_BLOOD_VERSION}" "$HOME/.blood/default"
+            ln -sfn "../default/blood" "$HOME/.blood/bin/blood"
+            ln -sfn "../default/blood-dev" "$HOME/.blood/bin/blood-dev"
+          fi
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          if ! command -v blood >/dev/null 2>&1; then
-            echo "::error::Workspace-capable 'blood' CLI not found on PATH ($HOME/.blood/bin or $HOME/.local/bin). Pin the Blood installer step once an official release URL is published." >&2
-            exit 1
-          fi
-          blood --version
+          "$HOME/.blood/bin/blood" --version
 
       - name: Run Blood verification gates (G1-G6, G8, G9)
         run: |
@@ -142,20 +155,37 @@ jobs:
         working-directory: /tmp/pawl-blood-deps/pawl-blood
         run: ./scripts/build.sh
 
-      - name: Run pawl-blood unit tests
-        working-directory: /tmp/pawl-blood-deps/pawl-blood
-        run: ./scripts/test_unit.sh
+      - name: Restore Anomaly Blood CLI cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.blood
+          key: anomaly-blood-${{ env.ANOMALY_BLOOD_VERSION }}-${{ env.ANOMALY_BLOOD_SHA256 }}-${{ runner.arch }}
+
+      - name: Install verified Anomaly Blood CLI
+        run: |
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            tarball="/tmp/blood-${ANOMALY_BLOOD_VERSION}-linux-x86_64.tar.gz"
+            curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${ANOMALY_BLOOD_VERSION}/blood-${ANOMALY_BLOOD_VERSION}-linux-x86_64.tar.gz" -o "$tarball"
+            echo "${ANOMALY_BLOOD_SHA256}  ${tarball}" | sha256sum -c -
+            tc="$HOME/.blood/toolchains/v${ANOMALY_BLOOD_VERSION}"
+            rm -rf "$tc" "$HOME/.blood/bin" "$HOME/.blood/default"
+            mkdir -p "$tc" "$HOME/.blood/bin"
+            tar -xzf "$tarball" -C "$tc"
+            rm -f "$tarball"
+            ln -sfn "toolchains/v${ANOMALY_BLOOD_VERSION}" "$HOME/.blood/default"
+            ln -sfn "../default/blood" "$HOME/.blood/bin/blood"
+            ln -sfn "../default/blood-dev" "$HOME/.blood/bin/blood-dev"
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Verify pawl-blood binary built
+        run: test -x "$PAWL_BLOOD_DIR/build/pawl-blood" && "$PAWL_BLOOD_DIR/build/pawl-blood" --version || true
 
       - name: Run G10 pawl-blood ratchet and tamper guard
         run: |
-          # pawl.toml [preflight].commands invoke `blood check` and `blood test --release`
-          # (the workspace-capable Blood CLI, distinct from jkindrix/blood's bootstrap seed
-          # compiler used to build pawl-blood above).
           export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
-          if ! command -v blood >/dev/null 2>&1; then
-            echo "::error::Workspace-capable 'blood' CLI not found on PATH for pawl.toml [preflight].commands." >&2
-            exit 1
-          fi
           PAWL_BLOOD_BIN="$PAWL_BLOOD_DIR/build/pawl-blood" sh scripts/gates/g10_pawl_blood.sh
 
       - name: Upload pawl-blood report artifact

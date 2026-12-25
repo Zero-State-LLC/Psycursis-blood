@@ -1,6 +1,6 @@
 # MCP Tools, Resources & Prompts (v9.0.0)
 
-Exact surface parity with Psycursis v8.6.0, generated from the single-source registry `pkg/psy_mcp/catalog.blood`:
+Exact bidirectional surface parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) **v9.0.0**, generated from the single-source registry `pkg/psy_mcp/catalog.blood`:
 
 - **75 annotated tools** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
 - **4 profiles:** `core` (**15**), `browser` (**35**), `qa` (**47**), `full` (**75**)
@@ -23,6 +23,11 @@ Exact surface parity with Psycursis v8.6.0, generated from the single-source reg
 |---|---|
 | `psycursis://status` | `application/json` |
 | `psycursis://capabilities` | `application/json` |
+
+## v9.0.0 Control & Batch Parity Notes
+
+- `cursor_batch` supports `desktop_sort` (`scan`/`plan`/`apply`/`undo`/`clear` on local folders via `std.sys.Fs` with crash-safe journals) and `desktop_windows` (16-window lane DAG validator/planner returning honest `background_unavailable` for Windows UI Automation on Linux).
+- HTTP `POST /control/view` synchronizes `ViewLayerConfig` (`aperture` `0..3`, `finish`, `polarity`), and `GET /stream/<cursor_id>?after=<seq>` serves pushed `Page.startScreencast` JPEGs with `X-Frame: <seq>` (returning `503` on closed tabs).
 | `psycursis://tuning` | `application/json` |
 | `psycursis://trace/latest` | `application/json` |
 | `psycursis://blackboard` | `application/json` |

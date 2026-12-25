@@ -53,8 +53,12 @@ branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || printf 'DETACHED')"
 if [ "$branch" = "main" ]; then
     echo "SKIP: pawl-blood guard skipped because HEAD is on main"
 else
+    base_ref="main"
+    if ! git rev-parse --verify main >/dev/null 2>&1 && git rev-parse --verify origin/main >/dev/null 2>&1; then
+        base_ref="origin/main"
+    fi
     set +e
-    guard_out="$("$PAWL_BLOOD" guard --base main --replay --json)"
+    guard_out="$("$PAWL_BLOOD" guard --base "$base_ref" --replay --json)"
     guard_rc=$?
     set -e
     printf '%s\n' "$guard_out" > "$ROOT/.pawl/last-guard.json"
@@ -63,5 +67,5 @@ else
         printf '%s\n' "$guard_out" >&2
         exit "$guard_rc"
     fi
-    echo "ok: pawl-blood guard --base main --replay passed (report: .pawl/last-guard.json)"
+    echo "ok: pawl-blood guard --base $base_ref --replay passed (report: .pawl/last-guard.json)"
 fi

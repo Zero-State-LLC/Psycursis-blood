@@ -391,6 +391,138 @@ pub fn WsClient.recv_text(
     ""
 }
 
+fn ensure_rx_bytes_timeout(
+    mut ws: WsClient,
+    need: u64,
+    deadline_ns: u64,
+) -> bool needs { std.sys.Net, std.sys.Clock } fails { psy_types.PsyError } {
+    while ws.rx_buf.len() < need {
+        let missing = need - ws.rx_buf.len()
+        let chunk_max = if missing < 16384 { 16384 } else if missing > 65536 { 65536 } else { missing }
+        let tmp = std.bytes.Bytes.with_capacity(chunk_max)
+        let res = try std.sys.Net.recv_upto(ws.fd, mut tmp, chunk_max)
+        match res {
+            .Ok(n) => {
+                if n == 0 {
+                    fail psy_types.PsyError.net("WebSocket connection closed by peer")
+                }
+                ws.rx_buf.push_bytes(tmp.view_of())
+            },
+            .Err(err) => {
+                if err.kind == .WouldBlock {
+                    if std.sys.Clock.now() >= deadline_ns {
+                        return false
+                    }
+                    std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000 })
+                    continue
+                }
+                fail psy_types.PsyError.net("WebSocket recv failed (${err.kind.message()})")
+            },
+        }
+    }
+    true
+}
+
+/// Receive one complete UTF-8 text message within `timeout_ms`, returning `.None` if no
+/// complete frame arrived before the deadline (preserving any partial bytes in `ws.rx_buf`).
+/// Fails immediately on peer EOF, Close frame, or socket error.
+pub fn WsClient.recv_text_timeout(
+    mut ws: WsClient,
+    timeout_ms: u64,
+) -> Option<str> needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    std.sys.Net.set_nonblocking(ws.fd, true) catch {
+        err => fail psy_types.PsyError.net("WebSocket set_nonblocking failed (${err.kind.message()})")
+    }
+    defer {
+        let _ = try std.sys.Net.set_nonblocking(ws.fd, false)
+    }
+
+    let deadline_ns = std.sys.Clock.now() + timeout_ms * 1_000_000
+    let fragments = Vec.new<u8>()
+    let assembling = false
+    while true {
+        // Only return .None on timeout when we are not mid-message, so we never lose place in fragmented frames.
+        let step_deadline = if assembling {
+            std.sys.Clock.now() + 2_000_000_000
+        } else {
+            deadline_ns
+        }
+        let got_hdr = ensure_rx_bytes_timeout(mut ws, 2, step_deadline)?
+        if !got_hdr {
+            return .None
+        }
+        let hdr_opt = decode_ws_frame_header(ws.rx_buf.view_of(), ws.max_frame_bytes)?
+        while hdr_opt is .None {
+            let cur_len = ws.rx_buf.len()
+            let more = ensure_rx_bytes_timeout(mut ws, cur_len + 1, step_deadline)?
+            if !more {
+                return .None
+            }
+            hdr_opt = decode_ws_frame_header(ws.rx_buf.view_of(), ws.max_frame_bytes)?
+        }
+        let .Some(hdr) = hdr_opt else { continue }
+        let frame_total = hdr.header_len + hdr.payload_len
+        if ws.rx_buf.len() < frame_total {
+            let got_body = ensure_rx_bytes_timeout(mut ws, frame_total, step_deadline)?
+            if !got_body {
+                return .None
+            }
+        }
+
+        let payload = slice_to_vec(ws.rx_buf.view_of()[hdr.header_len..frame_total])
+        if hdr.masked {
+            for i in 0..payload.len() {
+                payload[i] = payload[i] ^ hdr.mask_key[i & 3]
+            }
+        }
+        consume_rx_prefix(mut ws, frame_total)
+
+        if hdr.opcode == WS_OP_CLOSE {
+            fail psy_types.PsyError.net("WebSocket closed by server")
+        }
+        if hdr.opcode == WS_OP_PING {
+            ws.send_frame(WS_OP_PONG, payload.view_of())?
+            continue
+        }
+        if hdr.opcode == WS_OP_PONG {
+            ws.last_pong_ns = std.sys.Clock.now()
+            continue
+        }
+
+        if hdr.opcode == WS_OP_TEXT {
+            if hdr.fin && !assembling {
+                return .Some(std.text.from_utf8(payload) catch {
+                    std.Malformed { .. } => fail psy_types.PsyError.protocol("invalid UTF-8 in WebSocket text frame")
+                })
+            }
+            assembling = true
+            fragments = payload
+            if hdr.fin {
+                return .Some(std.text.from_utf8(fragments) catch {
+                    std.Malformed { .. } => fail psy_types.PsyError.protocol("invalid UTF-8 in WebSocket text frame")
+                })
+            }
+            continue
+        }
+
+        if hdr.opcode == WS_OP_CONT && assembling {
+            if fragments.len() + payload.len() > ws.max_frame_bytes {
+                fail psy_types.PsyError.protocol(
+                    "WebSocket reassembled message exceeds max_frame_bytes (${ws.max_frame_bytes})"
+                )
+            }
+            fragments.push_bytes(payload.view_of())
+            if hdr.fin {
+                return .Some(std.text.from_utf8(fragments) catch {
+                    std.Malformed { .. } => fail psy_types.PsyError.protocol("invalid UTF-8 in reassembled WebSocket message")
+                })
+            }
+            continue
+        }
+    }
+    .None
+}
+
 fn send_close_frame_best_effort(fd: std.os.Fd, mask: [u8; 4]) -> bool needs { std.sys.Net } {
     let frame = encode_ws_frame(WS_OP_CLOSE, [], mask, true, true)
     try {

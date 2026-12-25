@@ -39,20 +39,21 @@ blood bench pkg/psy_vision -k psy_
 - **Stdio MCP (default):** `./psycursis --backend auto --tool-profile full` (clean NDJSON JSON-RPC 2.0 on stdout; diagnostics strictly on stderr).
 - **Streamable HTTP/SSE MCP:** `./psycursis --transport http --host 127.0.0.1 --port 8790 --auth-token <secret>`
   - Public liveness: `GET /health`
-  - Bearer-authenticated routes (`Authorization: Bearer <token>` header only — query-string `?token=` is rejected with `401`): `POST /mcp` (`Mcp-Session-Id`, `404` on forged/unknown session), `DELETE /mcp`, `GET /`, `GET /metrics`, `GET /watch` (**Swarmsight** dual-polarity Wayfind UI with `Aperture × Finish × Polarity`, `0` unsafe DOM sinks, `0` CDNs), `GET /events` (`?format=ag-ui`), `GET /events/recent`, `POST /ag-ui`, `GET /stream`, `GET /stream/<cursor_id>`, `GET /stream/<cursor_id>/mjpeg`, `GET/POST /control/*` (profile-enforced `403` for disabled tools), and optional static decks at `/decks/*` (`--serve-decks`).
+  - Bearer-authenticated routes (`Authorization: Bearer <token>` header only — query-string `?token=` is rejected with `401`): `POST /mcp` (`Mcp-Session-Id`, `404` on forged/unknown session), `DELETE /mcp`, `GET /`, `GET /metrics`, `GET /watch` (**Swarmsight** dual-polarity 2035 UI with `Aperture × Finish × Polarity`, `0` unsafe DOM sinks, `0` CDNs), `GET /events` (`?format=ag-ui`), `GET /events/recent`, `POST /ag-ui`, `GET /stream`, `GET /stream/<cursor_id>` (`?after=<seq>` pushed `Page.startScreencast` JPEGs + `X-Frame`), `GET /stream/<cursor_id>/mjpeg`, `GET/POST /control/*` (incl. `POST /control/view`, profile-enforced `403` for disabled tools), and optional static decks at `/decks/*` (`--serve-decks`).
   - Refuses non-loopback binds without `--auth-token` unless explicitly overridden, and exits `2` on unknown CLI flags.
 
 ## Swarmsight (`/watch`) & Layered Optical Overlay
 
-- **Dual-polarity theme:** Hallmark v2.0.0 **Wayfind** Daylight (`#ECEFF3`, `#0D1520`, `#1B5CFF`, `#D97706`) and Obsidian Night (`#0B1018`, `#E8EEF7`, `#2E74FF`, `#F59E0B`), with automatic host-surface luminance adaptation (`>= 0.52` daylight ink vs. `< 0.52` obsidian optical glass) and invariant crimson/emerald **Pawl Catch** / **Ratchet 12** accents.
+- **Dual-polarity theme:** Daylight (`#ECEFF3`, `#0D1520`, `#1B5CFF`, `#D97706`) and Obsidian Night (`#0B1018`, `#E8EEF7`, `#2E74FF`, `#F59E0B`), with automatic host-surface luminance adaptation (`>= 0.52` daylight ink vs. `< 0.52` obsidian optical glass), Gordon `K(x)` coalescing Focus Lens, velocity-gated Beltrami curl, Kerr laminar Yield-Field deflection, and invariant crimson/emerald **Pawl Catch** / **Ratchet 12** accents.
 - **Independent controls (zero hidden features):** **Aperture** (`0 Quiet` · `1 Working` · `2 Forecast` · `3 Full`), **Finish** (`Line` · `Glass` · `Optic`), and **Polarity** (`Day` · `Night` · `Auto`).
 - **Three live views:** `Viewport` (uniform `640×360` contain projection with per-cursor RGB PNG markers and Shift+click **Yield Field**), `2D Map` (data-driven proportional sector map), and `3D Strata` (`PAGE`, `PAGE TOOLS`, `STREAM`, `PAWL CATCH` isometric stack with `Pause motion` / `Reset view` and `prefers-reduced-motion`).
-- **Live operational wiring:** **Direct** command bar (`cursor_id` + `intent`, honest `"ok":false` status tone), `Cursors` table, `Page Tools` table (`tool_name` invocation), `Clearance` strip (`PURE`, `PAGE`, `NET`), and `Stream` (`AG-UI 1.0`) polling `/events/recent`.
+- **Live operational wiring:** **Direct** command bar (`cursor_id` + `intent`, honest `"ok":false` status tone), `POST /control/view` (`ViewLayerConfig` sync), coupled cursor probe, `#pr-cell` / `#stat-pr` coherence PR collapse alert, `EXACT`/`MODEL`/`OPEN` evidence tier pills, `Cursors` table, `Page Tools` table (`tool_name` invocation), `Clearance` strip (`PURE`, `PAGE`, `NET`), `Stream` (`AG-UI 1.0`) polling `/events/recent`, pushed `?after=<seq>` / `X-Frame` screencast frames, and automatic `"No live picture"` tab-loss clearing & recovery.
+- **Verified release suite:** **114/114** release tests, `0` `blood lint` warnings, live Chromium 159 E2E (`G7`), and `0` forbidden UI labels (`swarmsight_forbidden_ui_labels = 0`).
 - **Ratchet & tamper guard (`pawl-blood`):** Configured via [`pawl.toml`](./pawl.toml), [`PAWL_DEBT.md`](./PAWL_DEBT.md), and `sh scripts/gates/g10_pawl_blood.sh` targeting [`Zero-State-LLC/pawl-blood`](https://github.com/Zero-State-LLC/pawl-blood) (`v0.4.0`, requires LLVM 18 `llc-18`/`clang-18` to compile its native binary).
 
 ## Companion Python/Rust Repo
 
-`Psycursis-blood` (`v9.0.0`) achieves security, zero-`innerHTML`, and Wayfind `/watch` UI parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) (`v8.6.0` + [PR #39](https://github.com/Zero-State-LLC/Psycursis/pull/39)).
+`Psycursis-blood` (`v9.0.0`) achieves full bidirectional **v9.0.0** parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) ([PR #42](https://github.com/Zero-State-LLC/Psycursis/pull/42) & [PR #1](https://github.com/Zero-State-LLC/Psycursis-blood/pull/1)): identical **75 MCP tools**, Dual-Polarity Swarmsight `/watch`, Kerr/Beltrami/Gordon `K(x)` + Tier 1+2 coherence/conformal math, PR #41 closed-tab fail-fast, pushed `Page.startScreencast` (`?after=` / `X-Frame`), and pure `caps: []` `desktop_sort` / `desktop_windows` planning (`desktop_windows` returns honest `background_unavailable` for Windows UI Automation on Linux).
 - **Persistent CLI daemon:**
   ```bash
   ./psycursis do serve --backend mock --port 8790
@@ -67,10 +68,10 @@ blood bench pkg/psy_vision -k psy_
 
 ```text
 pkg/psy_types/      caps: []  Pure models, errors, tuning presets, version (9.0.0)
-pkg/psy_vision/     caps: []  Pure PNG codec, BFS diff, SSIM+dHash, SAD, optical flow, 64c Boids, min-jerk, sweep-line, 5x7 annotator, RGBA compositor
-pkg/psy_domain/     caps: []  Pure policy/SSRF/redaction, ActionChecks, AXTree, Kahn DAG, Wormhole, SmartAct, WebMCP, AG-UI 1.0, Pawl, JS compactor, /watch UI
-pkg/psy_storage/    caps: [.Fs, .Env, .Random, .Clock]  Atomic stores, redacted JSONL traces, encrypted auth profiles, Pawl watcher
-pkg/psy_net/        caps: [.Net, .Clock, .Random, .Fs, .Env, .Process, .Scheduler]  HTTP/1.1, RFC 6455 WS, CDP MultiTabPool, Launcher, FleetMesh, JevClient
+pkg/psy_vision/     caps: []  Pure PNG codec, BFS diff, SSIM+dHash, SAD, optical flow, 64c Boids + Kerr/Beltrami/ReachabilityCone, coherence/nematic/bootstrap/Nystrom, min-jerk, sweep-line, 5x7 annotator, RGBA compositor
+pkg/psy_domain/     caps: []  Pure policy/SSRF/redaction, ActionChecks, AXTree, Kahn DAG, Wormhole, SmartAct, WebMCP, AG-UI 1.0, Pawl, Parcel/Sightlines, Conformal/Observability, desktop_ops (sort/lanes), JS compactor, /watch UI
+pkg/psy_storage/    caps: [.Fs, .Env, .Random, .Clock]  Atomic stores (incl. RAMP ActionCache.get_qualified), redacted JSONL traces, encrypted auth profiles, Pawl watcher
+pkg/psy_net/        caps: [.Net, .Clock, .Random, .Fs, .Env, .Process, .Scheduler]  HTTP/1.1, RFC 6455 WS (recv_text_timeout), CDP MultiTabPool (closed-tab fail-fast + startScreencast), Launcher, FleetMesh, JevClient
 pkg/psy_backends/   caps: [.Net, .Fs, .Process, .Env, .Clock, .Random, .Scheduler]  Honest 4-tier Capabilities, Mock, MPX, MultiTouch, cua-driver, noca-lite
 pkg/psy_coord/      caps: [.Net, .Fs, .Process, .Env, .Clock, .Random, .Scheduler]  Linear Coordinator wiring all 75 tools & 14 resources
 pkg/psy_mcp/        caps: [.Net, .Fs, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]  Exact catalog, stdio, Streamable HTTP/SSE, 9 harness configs, --doctor

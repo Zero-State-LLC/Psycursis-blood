@@ -129,6 +129,8 @@ pub fn close_cdp_tab(
     resp.status >= 200 && resp.status < 300
 }
 
+pub const CDP_TAB_CLOSED_MSG: str = "The browser tab was closed"
+
 /// Single-target Chrome DevTools Protocol WebSocket session.
 pub linear struct CdpSession {
     ws: WsClient,
@@ -140,6 +142,34 @@ pub linear struct CdpSession {
     pub dialogs: Vec<str>,
     pub fault_patterns: Vec<str>,
     pub overlay_visible: bool,
+    pub closed: bool,
+    pub close_reason: str,
+    pub screencast_active: bool,
+    pub screencast_seq: u64,
+    pub screencast_last_session_id: Option<u64>,
+    pub screencast_last_jpeg_b64: str,
+}
+
+/// Returns `true` while the backing CDP tab session is open and usable.
+pub fn CdpSession.is_available(s: CdpSession) -> bool {
+    !s.closed
+}
+
+/// Mark the session closed and drop stale page state so subsequent calls fail fast.
+pub fn CdpSession.mark_closed(mut s: CdpSession, reason: str) {
+    s.closed = true
+    s.close_reason = if reason.trim().is_empty() { CDP_TAB_CLOSED_MSG } else { reason.clone() }
+    s.screencast_active = false
+    s.screencast_last_session_id = .None
+    s.screencast_last_jpeg_b64 = ""
+    s.dialogs = []
+    s.fault_patterns = []
+    s.overlay_visible = false
+}
+
+/// Process a single asynchronous CDP event message.
+pub fn CdpSession.handle_event(mut s: CdpSession, method: str, params_raw: str) {
+    record_cdp_event(mut s, method, params_raw)
 }
 
 /// Connect to a CDP target's WebSocket debugger URL.
@@ -160,6 +190,12 @@ pub fn CdpSession.connect(
         dialogs: [],
         fault_patterns: [],
         overlay_visible: true,
+        closed: false,
+        close_reason: "",
+        screencast_active: false,
+        screencast_seq: 0,
+        screencast_last_session_id: .None,
+        screencast_last_jpeg_b64: "",
     }
     let _ = sess.send_command("Page.enable", "{}") catch {
         err => {
@@ -198,6 +234,42 @@ fn record_cdp_error(mut s: CdpSession, context: str, err: psy_types.PsyError) {
 
 /// Record asynchronous CDP events arriving while awaiting a command response.
 fn record_cdp_event(mut s: CdpSession, method: str, params_raw: str) {
+    if method == "Inspector.detached" {
+        let bytes = std.bytes.of_str(params_raw)
+        let cur = std.json.Cursor.new(bytes.view_of())
+        let reason_opt = cur.opt_field("reason") catch { std.json.Bad { .. } => .None }
+        let reason = match reason_opt {
+            .Some(rc) => rc.as_str() catch { std.json.Bad { .. } => "detached_unknown" },
+            .None => "detached_unknown",
+        }
+        if reason == "target_closed" || params_raw.contains("\"target_closed\"") {
+            s.mark_closed(CDP_TAB_CLOSED_MSG)
+        }
+        return
+    }
+    if method == "Page.screencastFrame" {
+        let bytes = std.bytes.of_str(params_raw)
+        let cur = std.json.Cursor.new(bytes.view_of())
+        let data_opt: Option<str> = match cur.opt_field("data") catch { std.json.Bad { .. } => .None } {
+            .Some(dc) => match try dc.as_str() {
+                .Ok(d) => if d.is_empty() { .None } else { .Some(d) },
+                .Err(std.json.Bad { .. }) => .None,
+            },
+            .None => .None,
+        }
+        let sid_opt: Option<u64> = match cur.opt_field("sessionId") catch { std.json.Bad { .. } => .None } {
+            .Some(sc) => .Some(sc.as_u64() catch { std.json.Bad { .. } => 0 }),
+            .None => .None,
+        }
+        if data_opt is .Some(data_b64) {
+            s.screencast_seq = s.screencast_seq + 1
+            s.screencast_last_jpeg_b64 = data_b64
+        }
+        if sid_opt is .Some(sid) {
+            s.screencast_last_session_id = .Some(sid)
+        }
+        return
+    }
     if method == "Runtime.consoleAPICalled" {
         if params_raw.contains("\"type\":\"error\"") || params_raw.contains("\"type\": \"error\"") {
             if s.console_errors.len() < 200 {
@@ -243,6 +315,10 @@ pub fn CdpSession.send_command(
     method: str,
     params_json: str,
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    if s.closed {
+        let msg = if s.close_reason.is_empty() { CDP_TAB_CLOSED_MSG } else { s.close_reason.clone() }
+        fail psy_types.PsyError.net(msg)
+    }
     let req_id = s.next_id
     s.next_id = req_id + 1
     let p_lit = if params_json.trim().is_empty() { "{}" } else { params_json.trim() }
@@ -253,11 +329,21 @@ pub fn CdpSession.send_command(
         },
         .None => "{\"id\":$req_id,\"method\":\"$method\",\"params\":$p_lit}",
     }
-    s.ws.send_text(msg)?
+    s.ws.send_text(msg) catch {
+        err => {
+            s.mark_closed(CDP_TAB_CLOSED_MSG)
+            fail psy_types.PsyError.net("$CDP_TAB_CLOSED_MSG (${err.message})")
+        }
+    }
 
     // Wait for matching response ID; capture interleaved CDP events along the way.
     for _ in 0..4096 {
-        let frame = s.ws.recv_text()?
+        let frame = s.ws.recv_text() catch {
+            err => {
+                s.mark_closed(CDP_TAB_CLOSED_MSG)
+                fail psy_types.PsyError.net("$CDP_TAB_CLOSED_MSG (${err.message})")
+            }
+        }
         let bytes = std.bytes.of_str(frame)
         let cur = std.json.Cursor.new(bytes.view_of())
         let kind = cur.kind() catch { std.json.Bad { .. } => continue }
@@ -306,6 +392,9 @@ pub fn CdpSession.send_command(
             }
         } else if !ev_method.is_empty() {
             record_cdp_event(mut s, ev_method, params_raw)
+            if s.closed {
+                fail psy_types.PsyError.net(CDP_TAB_CLOSED_MSG)
+            }
         }
     }
     fail psy_types.PsyError.timeout("CDP $method timed out waiting for response id $req_id")
@@ -938,6 +1027,130 @@ pub fn CdpSession.dispose_context(
 ) needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let esc = psy_domain.escape_json_str(context_id)
     let _ = s.send_command("Target.disposeBrowserContext", "{\"browserContextId\":\"$esc\"}")?
+}
+
+/// Start CDP `Page.startScreencast` pushing JPEG frames over this session.
+pub fn CdpSession.start_screencast(
+    mut s: CdpSession,
+    quality: u64,
+) needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    if s.closed {
+        fail psy_types.PsyError.net(CDP_TAB_CLOSED_MSG)
+    }
+    let q = if quality < 10 { 10 } else if quality > 100 { 100 } else { quality }
+    let _ = s.send_command("Page.startScreencast", "{\"format\":\"jpeg\",\"quality\":$q,\"everyNthFrame\":1}")?
+    s.screencast_active = true
+}
+
+/// Stop CDP `Page.startScreencast` best-effort.
+pub fn CdpSession.stop_screencast(
+    mut s: CdpSession,
+) needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
+    if s.screencast_active && !s.closed {
+        let _ = try s.send_command("Page.stopScreencast", "{}")
+    }
+    s.screencast_active = false
+    s.screencast_last_session_id = .None
+}
+
+fn ack_screencast_best_effort(mut s: CdpSession, session_id: u64) needs { std.sys.Net, std.sys.Random } {
+    if s.closed {
+        return
+    }
+    let req_id = s.next_id
+    s.next_id = req_id + 1
+    let msg = match s.session_id {
+        .Some(sid) => {
+            let esc_sid = psy_domain.escape_json_str(sid)
+            "{\"id\":$req_id,\"sessionId\":\"$esc_sid\",\"method\":\"Page.screencastFrameAck\",\"params\":{\"sessionId\":$session_id}}"
+        },
+        .None => "{\"id\":$req_id,\"method\":\"Page.screencastFrameAck\",\"params\":{\"sessionId\":$session_id}}",
+    }
+    let _ = try s.ws.send_text(msg)
+}
+
+/// Wait up to `timeout_ms` for a pushed `Page.screencastFrame` newer than `after_seq`.
+/// Sends `Page.screencastFrameAck` automatically. Returns `(after_seq, [])` on timeout,
+/// or fails fast with `CDP_TAB_CLOSED_MSG` if the tab detached or the socket closed.
+pub fn CdpSession.next_screencast_frame(
+    mut s: CdpSession,
+    after_seq: u64,
+    timeout_ms: u64,
+) -> (u64, Vec<u8>) needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    if s.closed {
+        fail psy_types.PsyError.net(CDP_TAB_CLOSED_MSG)
+    }
+    if s.screencast_seq > after_seq && !s.screencast_last_jpeg_b64.is_empty() {
+        let b64 = s.screencast_last_jpeg_b64.clone()
+        let seq = s.screencast_seq
+        s.screencast_last_jpeg_b64 = ""
+        if s.screencast_last_session_id is .Some(sid) {
+            s.screencast_last_session_id = .None
+            ack_screencast_best_effort(mut s, sid)
+        }
+        let decoded = std.enc.base64_decode_vec(std.bytes.of_str(b64).view_of(), .Standard) catch {
+            std.Malformed { .. } => fail psy_types.PsyError.malformed("invalid base64 screencast frame"),
+        }
+        return (seq, decoded)
+    }
+
+    let deadline_ns = std.sys.Clock.now() + timeout_ms * 1_000_000
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= deadline_ns {
+            return (after_seq, [])
+        }
+        let rem_ms = (deadline_ns - now) / 1_000_000
+        let wait_ms = if rem_ms == 0 { 1 } else { rem_ms }
+        let frame_opt = s.ws.recv_text_timeout(wait_ms) catch {
+            err => {
+                s.mark_closed(CDP_TAB_CLOSED_MSG)
+                fail psy_types.PsyError.net("$CDP_TAB_CLOSED_MSG (${err.message})")
+            }
+        }
+        let .Some(frame) = frame_opt else {
+            return (after_seq, [])
+        }
+        let bytes = std.bytes.of_str(frame)
+        let cur = std.json.Cursor.new(bytes.view_of())
+        let kind = cur.kind() catch { std.json.Bad { .. } => continue }
+        if kind != .Object {
+            continue
+        }
+        let ev_method = ""
+        let params_raw = "{}"
+        while true {
+            let nf = cur.next_field() catch { std.json.Bad { .. } => break }
+            let .Some(field) = nf else { break }
+            let k = field.key_str() catch { std.json.Bad { .. } => continue }
+            if k == "method" {
+                ev_method = field.value.as_str() catch { std.json.Bad { .. } => continue }
+            } else if k == "params" {
+                let raw_b = field.value.raw() catch { std.json.Bad { .. } => std.bytes.of_str("{}").view_of() }
+                params_raw = bytes_to_str_lossy(raw_b)
+            }
+        }
+        if !ev_method.is_empty() {
+            record_cdp_event(mut s, ev_method, params_raw)
+            if s.closed {
+                fail psy_types.PsyError.net(CDP_TAB_CLOSED_MSG)
+            }
+            if s.screencast_seq > after_seq && !s.screencast_last_jpeg_b64.is_empty() {
+                let b64 = s.screencast_last_jpeg_b64.clone()
+                let seq = s.screencast_seq
+                s.screencast_last_jpeg_b64 = ""
+                if s.screencast_last_session_id is .Some(sid) {
+                    s.screencast_last_session_id = .None
+                    ack_screencast_best_effort(mut s, sid)
+                }
+                let decoded = std.enc.base64_decode_vec(std.bytes.of_str(b64).view_of(), .Standard) catch {
+                    std.Malformed { .. } => fail psy_types.PsyError.malformed("invalid base64 screencast frame"),
+                }
+                return (seq, decoded)
+            }
+        }
+    }
+    (after_seq, [])
 }
 
 /// Close the underlying CDP WebSocket session.

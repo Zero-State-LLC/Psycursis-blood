@@ -362,3 +362,164 @@ test "epistemic fields on status, race test, portal teleport, and course benchma
         }?
     }
 }
+
+test "cursor_batch desktop_sort scan/plan/apply/undo/clear and desktop_windows background_unavailable" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_desktop_") { root =>
+            let desk = psy_storage.join_path(root, "desk")
+            let store = psy_storage.join_path(root, "store")
+            psy_storage.ensure_dir(desk) catch { _ => { assert false; return } }
+            psy_storage.atomic_write_text(psy_storage.join_path(desk, "a.png"), "png-a") catch { _ => { assert false; return } }
+            psy_storage.atomic_write_text(psy_storage.join_path(desk, "b.png"), "png-b") catch { _ => { assert false; return } }
+
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let scan_j = tool_cursor_batch(mut c, "{\"actions\":[{\"action\":\"desktop_sort\",\"mode\":\"scan\",\"folder\":\"${psy_domain.escape_json_str(desk)}\",\"store_dir\":\"${psy_domain.escape_json_str(store)}\"}]}")
+            assert scan_j.contains("\"ok\":true") && scan_j.contains("\"count\":2")
+
+            let plan_j = tool_cursor_batch(mut c, "{\"actions\":[{\"action\":\"desktop_sort\",\"mode\":\"plan\",\"folder\":\"${psy_domain.escape_json_str(desk)}\",\"store_dir\":\"${psy_domain.escape_json_str(store)}\"}]}")
+            assert plan_j.contains("\"plan_id\":\"")
+            let plan_arr = json_raw_array(plan_j, "results")
+            assert plan_arr.len() == 1
+            let plan_obj = json_field_raw(plan_arr[0], "plan") ?? "{}"
+            let plan_id = json_str(plan_obj, "plan_id", "")
+            assert plan_id.len() == 12
+
+            let apply_j = tool_cursor_batch(mut c, "{\"actions\":[{\"action\":\"desktop_sort\",\"mode\":\"apply\",\"plan_id\":\"$plan_id\",\"store_dir\":\"${psy_domain.escape_json_str(store)}\"}]}")
+            assert apply_j.contains("\"moved\":2") && apply_j.contains("\"failed\":0")
+            assert std.sys.Fs.exists(psy_storage.join_path(desk, "Pictures/a.png")) catch { std.sys.IoError { .. } => false }
+            assert std.sys.Fs.exists(psy_storage.join_path(desk, "Pictures/b.png")) catch { std.sys.IoError { .. } => false }
+
+            let undo_j = tool_cursor_batch(mut c, "{\"actions\":[{\"action\":\"desktop_sort\",\"mode\":\"undo\",\"store_dir\":\"${psy_domain.escape_json_str(store)}\"}]}")
+            assert undo_j.contains("\"restored\":2")
+            assert std.sys.Fs.exists(psy_storage.join_path(desk, "a.png")) catch { std.sys.IoError { .. } => false }
+            assert std.sys.Fs.exists(psy_storage.join_path(desk, "b.png")) catch { std.sys.IoError { .. } => false }
+
+            let clear_j = tool_cursor_batch(mut c, "{\"actions\":[{\"action\":\"desktop_sort\",\"mode\":\"clear\",\"store_dir\":\"${psy_domain.escape_json_str(store)}\"}]}")
+            assert clear_j.contains("\"ok\":true") && clear_j.contains("\"mode\":\"clear\"")
+
+            let win_j = tool_cursor_batch(mut c, r#"{"actions":[{"action":"desktop_windows","lanes":[{"window":"Calc","steps":[{"read":"Display","as":"total"}]},{"window":"Sheet","steps":[{"write":"{{total}}","into":"A1"}]}]}]}"#)
+            assert win_j.contains("background_unavailable")
+            assert win_j.contains("Windows UI Automation is unavailable on this host")
+            c.close()
+        }?
+    }
+}
+
+priv fn serve_fake_cdp_handshake(listener: std.os.Fd) -> bool needs { std.sys.Net } {
+    let conn = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => return false }
+    defer std.sys.Net.close_quiet(move conn)
+    let rx = std.bytes.Bytes.with_capacity(1024)
+    let _ = std.sys.Net.recv_upto(conn, mut rx, 1024) catch { std.sys.IoError { .. } => return false }
+    let req_t = psy_net.bytes_to_str_lossy(rx.view_of())
+    let key = ""
+    let lines = req_t.split("\r\n")
+    for i in 0..lines.len() {
+        if psy_domain.ascii_lower(lines[i]).starts_with("sec-websocket-key:") {
+            let idx = lines[i].find(":") catch { NotFound => continue }
+            key = lines[i][(idx + 1)..lines[i].len()].clone().trim()
+        }
+    }
+    let acc = psy_net.compute_ws_accept(key)
+    let hs = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $acc\r\n\r\n"
+    let _ = try psy_net.send_all_bytes(conn, std.bytes.of_str(hs).view_of())
+    for _ in 0..4 {
+        let buf = std.bytes.Bytes.with_capacity(4096)
+        while buf.len() < 2 {
+            let n = std.sys.Net.recv_upto(conn, mut buf, 4096) catch { std.sys.IoError { .. } => break }
+            if n == 0 { break }
+        }
+        let ho = psy_net.decode_ws_frame_header(buf.view_of(), 65536) catch { psy_types.PsyError { .. } => break }
+        while ho is .None {
+            let n = std.sys.Net.recv_upto(conn, mut buf, 4096) catch { std.sys.IoError { .. } => break }
+            if n == 0 { break }
+            ho = psy_net.decode_ws_frame_header(buf.view_of(), 65536) catch { psy_types.PsyError { .. } => break }
+        }
+        if ho is .Some(h) {
+            let need = h.header_len + h.payload_len
+            while buf.len() < need {
+                let n = std.sys.Net.recv_upto(conn, mut buf, 8192) catch { std.sys.IoError { .. } => break }
+                if n == 0 { break }
+            }
+            let v = buf.view_of()
+            if v.len() >= need {
+                let p = psy_net.slice_to_vec(v[h.header_len..need])
+                if h.masked {
+                    for j in 0..p.len() { p[j] = p[j] ^ h.mask_key[j & 3] }
+                }
+                let mt = psy_net.bytes_to_str_lossy(p.view_of())
+                let mc = std.json.Cursor.new(std.bytes.of_str(mt).view_of())
+                let id = mc.u64_or("id", 0) catch { std.json.Bad { .. } => 0 }
+                let fr = psy_net.encode_ws_frame(psy_net.WS_OP_TEXT, std.bytes.of_str("{\"id\":$id,\"result\":{}}").view_of(), [0u8, 0u8, 0u8, 0u8], false, true)
+                let _ = try psy_net.send_all_bytes(conn, fr.view_of())
+            }
+        }
+    }
+    true
+}
+
+test "closed CDP session fails fast on cursor actions and clears cached refs" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0),
+            std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 4 },
+        ) catch { _ => { assert false; return } }
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener) catch {
+            _ => { assert false; return }
+        }
+        std.test.with_temp_dir("psy_coord_closed_tab_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let _ = dispatch_tool(mut c, "pool_init", r#"{"count":1}"#) catch { psy_types.PsyError { .. } => "{}" }
+            c.last_dom_elements_json = r#"[{"ref":"e1","x":10,"y":10}]"#
+            c.last_dom_url = "http://example.local"
+
+            scope {
+                let srv = fork {
+                    serve_fake_cdp_handshake(listener)
+                }
+                let sess_res = try psy_net.CdpSession.connect("ws://127.0.0.1:$port/devtools/page/1", "t1")
+                match move sess_res {
+                    .Ok(sess_val) => {
+                        let sess = move sess_val
+                        sess.mark_closed(psy_net.CDP_TAB_CLOSED_MSG)
+                        put_cdp_session(mut c, move sess)
+                        let click_err = try {
+                            let _ = tool_cursor_click(mut c, r#"{"cursor_id":"c1","x":10,"y":10}"#)?
+                            ""
+                        } catch {
+                            psy_types.PsyError { message, .. } => message,
+                        }
+                        assert click_err.contains("tab was closed")
+                        assert c.last_dom_elements_json == "[]"
+                        let type_err = try {
+                            let _ = tool_cursor_type(mut c, r#"{"cursor_id":"c1","text":"hi"}"#)?
+                            ""
+                        } catch {
+                            psy_types.PsyError { message, .. } => message,
+                        }
+                        assert type_err.contains("tab was closed")
+                        let scroll_err = try {
+                            let _ = tool_cursor_scroll(mut c, r#"{"cursor_id":"c1","x":1,"y":1,"dy":10}"#)?
+                            ""
+                        } catch {
+                            psy_types.PsyError { message, .. } => message,
+                        }
+                        assert scroll_err.contains("tab was closed")
+                        let drag_err = try {
+                            let _ = tool_cursor_drag(mut c, r#"{"cursor_id":"c1","from_x":0,"from_y":0,"to_x":5,"to_y":5}"#)?
+                            ""
+                        } catch {
+                            psy_types.PsyError { message, .. } => message,
+                        }
+                        assert drag_err.contains("tab was closed")
+                    },
+                    .Err(_) => {
+                        assert false
+                    },
+                }
+                let _ = srv.join_ok()
+            }
+            c.close()
+        }?
+    }
+}

@@ -1,0 +1,28 @@
+{
+  "pawl_baseline": 1,
+  "updated": "2026-12-24",
+  "suites": {},
+  "metrics": {
+    "overlay_unsafe_dom_sinks": {
+      "value": 0.0,
+      "direction": "down"
+    },
+    "swarmsight_forbidden_ui_labels": {
+      "value": 0.0,
+      "direction": "down"
+    },
+    "pure_caps_packages": {
+      "value": 3.0,
+      "direction": "up"
+    },
+    "mcp_tool_count": {
+      "value": 75.0,
+      "direction": "up"
+    },
+    "overlay_bundle_bytes": {
+      "value": 267523.0,
+      "direction": "down"
+    }
+  },
+  "quarantine": []
+}

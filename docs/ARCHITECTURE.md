@@ -33,6 +33,8 @@ Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `p
   - Implements Coherence Ascent, Participation Ratio (`PR`), convex Nematic Dispersion, paired bootstrap confidence intervals, and `diag=0` Diffusion Nyström spectral projection with zero I/O or ambient capabilities.
 - **Pure Conformal Observability & Causal Gating (`pkg/psy_domain/conformal_observability.blood`, `caps: []`):**
   - Split-conformal `Sightlines` prediction sets, Loghub-3.0 outcome-split `ActionReceipt` records, RAMP applicability-qualified cache validation, AnchorOpt causal intervention gating, 3-way transfer failure and 4-mode race interference taxonomies, and neutral-tap ripple probe modeling.
+- **Pure Desktop Operations (`pkg/psy_domain/desktop_ops.blood`, `caps: []`):**
+  - Deterministic, OS-independent folder sort planning (`plan_desktop_sort`, `verify_sort_plan`, `reverse_sort_journal`, `free_collision_name`, `check_desktop_folder_name`) and multi-window lane DAG validation/planning (`plan_desktop_window_lanes`, `validate_desktop_lane_step`, single-pass `interpolate_lane_text`, max `16` lanes). Wired inside `cursor_batch` (`desktop_sort` and `desktop_windows` actions) so `mcp_tool_count` stays exact at `75`.
 
 ## Applicability-Qualified Storage & Additive Telemetry
 
@@ -80,9 +82,11 @@ Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `p
 
 ## Companion Reference
 
-Maintains parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) (`v8.6.0` + [PR #39](https://github.com/Zero-State-LLC/Psycursis/pull/39)).
+Maintains bidirectional **v9.0.0** parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) ([PR #42](https://github.com/Zero-State-LLC/Psycursis/pull/42), [PR #39](https://github.com/Zero-State-LLC/Psycursis/pull/39), PR #40 pure desktop sort/lanes planning, PR #41 closed CDP tab fail-fast, and LiveFrames pushed screencast `?after=`/`X-Frame`).
 
 ## Current Platform Limits
 
 - Zero-dep `std.sys.Net` does not link TLS: `https://` and `wss://` parse cleanly but return `PsyError.unsupported` on direct socket connect.
 - Live hardware Win32 `PT_TOUCH` and macOS Quartz native adapters require platform hosts; on headless Linux they honestly report unavailable and fall back to CDP or mock.
+- **Windows COM / UI Automation / WGL Boundary:** `desktop_windows` lane DAG planning is pure (`caps: []`) and executes on every host, while live multi-window background driving (`IUIAutomation`, COM apartment threads, Win32 `SendInput`/`SetWindowPos`, and WGL/D3D overlay surfaces) is unavailable on Linux/non-Windows hosts and returns `background_unavailable` (`"Windows UI Automation is unavailable on this host"`). `desktop_sort` (`scan`/`plan`/`apply`/`undo`/`clear`) runs directly on local folders via `std.sys.Fs` with crash-safe journals under `~/.psycursis/desktop/journal`.
+- **Closed CDP Tab Fail-Fast & LiveFrames:** `CdpSession` tracks `closed`/`close_reason`, marks itself closed on `Inspector.detached` (`target_closed`) or WebSocket EOF/Close frames, clears cached DOM refs, and fails fast with `"The browser tab was closed"` instead of hanging or routing input to another tab/desktop. `GET /stream/<cid>?after=<seq>` serves pushed `Page.startScreencast` JPEGs with `X-Frame: <seq>` and `Cache-Control: no-store` (using non-blocking `WsClient.recv_text_timeout`), falling back cleanly to screenshots when idle and returning `503` JSON (`no_live_cdp_tab`) when closed.

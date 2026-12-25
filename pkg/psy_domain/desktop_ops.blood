@@ -1,0 +1,849 @@
+namespace psy_domain
+
+pub const DESKTOP_SORT_MAX_ITEMS: u64 = 2000
+pub const MAX_DESKTOP_LANES: u64 = 16
+pub const MAX_DESKTOP_LANE_STEPS: u64 = 50
+
+/// Metadata describing one visible entry inside a folder to be sorted.
+@derive(Eq, Show, std.Json)
+pub struct DesktopSortItem {
+    pub name: str,
+    pub is_folder: bool,
+    pub is_link: bool = false,
+    pub size: u64 = 0,
+    pub modified_ns: i64 = 0,
+    pub target: str = "",
+    pub store_tool: bool = false,
+}
+
+/// Caller override mapping a single item name to a destination folder (or `None` to keep).
+@derive(Eq, Show, std.Json)
+pub struct DesktopSortAssign {
+    pub name: str,
+    pub folder: Option<str>,
+}
+
+/// One planned move in a `DesktopSortPlan`.
+@derive(Eq, Show, std.Json)
+pub struct DesktopSortEntry {
+    pub name: str,
+    pub folder: str,
+    pub reason: str,
+    pub size: u64 = 0,
+    pub modified_ns: i64 = 0,
+}
+
+/// Summary of one destination folder in a `DesktopSortPlan`.
+@derive(Eq, Show, std.Json)
+pub struct DesktopSortFolder {
+    pub name: str,
+    pub exists: bool,
+    pub items: Vec<str>,
+}
+
+/// One item explicitly left in place by `plan_desktop_sort`.
+@derive(Eq, Show, std.Json)
+pub struct DesktopSortKept {
+    pub name: str,
+    pub reason: str,
+}
+
+/// Deterministic, side-effect-free plan for sorting a folder.
+@derive(Eq, Show, std.Json)
+pub struct DesktopSortPlan {
+    pub plan_id: str,
+    pub root: str,
+    pub move_count: u64,
+    pub folders: Vec<DesktopSortFolder>,
+    pub moves: Vec<DesktopSortEntry>,
+    pub kept: Vec<DesktopSortKept>,
+}
+
+/// One persisted move record inside a `DesktopSortJournal`.
+@derive(Eq, Show, std.Json)
+pub struct DesktopSortMoveRecord {
+    pub from_rel: str,
+    pub to_rel: str,
+    pub state: str,
+    pub error: str = "",
+}
+
+/// Reversible journal written before renaming files during desktop sort.
+@derive(Eq, Show, std.Json)
+pub struct DesktopSortJournal {
+    pub sort_id: str,
+    pub plan_id: str,
+    pub root: str,
+    pub status: str,
+    pub created_folders: Vec<str>,
+    pub moves: Vec<DesktopSortMoveRecord>,
+}
+
+priv fn file_ext_lower(name: str) -> str {
+    let n = name.len()
+    let i = n
+    while i > 0 {
+        i = i - 1
+        let b = name.byte(i)
+        if b == 46u8 {
+            if i == 0 || i + 1 >= n {
+                return ""
+            }
+            return ascii_lower(name[(i + 1)..n].clone())
+        }
+        if b == 47u8 || b == 92u8 {
+            return ""
+        }
+    }
+    ""
+}
+
+priv fn split_stem_ext(name: str) -> (str, str) {
+    let n = name.len()
+    let i = n
+    while i > 0 {
+        i = i - 1
+        let b = name.byte(i)
+        if b == 46u8 {
+            if i == 0 {
+                return (name.clone(), "")
+            }
+            return (name[0..i].clone(), name[(i + 1)..n].clone())
+        }
+        if b == 47u8 || b == 92u8 {
+            break
+        }
+    }
+    (name.clone(), "")
+}
+
+priv fn ext_in_list(ext: str, list: [str]) -> bool {
+    for i in 0..list.len() {
+        if ext == list[i] {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_unfinished_ext(ext: str) -> bool {
+    let unfinished: Vec<str> = ["crdownload", "part", "partial", "download", "opdownload", "tmp"]
+    ext_in_list(ext, unfinished.view_of())
+}
+
+priv fn extension_folder(ext: str) -> Option<str> {
+    if ext.is_empty() {
+        return .None
+    }
+    let docs: Vec<str> = ["pdf", "doc", "docx", "docm", "odt", "rtf", "txt", "md", "tex", "epub", "mobi", "pages", "one", "xps"]
+    if ext_in_list(ext, docs.view_of()) { return .Some("Documents") }
+    let sheets: Vec<str> = ["xls", "xlsx", "xlsm", "xlsb", "ods", "csv", "tsv", "numbers"]
+    if ext_in_list(ext, sheets.view_of()) { return .Some("Spreadsheets") }
+    let slides: Vec<str> = ["ppt", "pptx", "pptm", "odp", "key"]
+    if ext_in_list(ext, slides.view_of()) { return .Some("Presentations") }
+    let pics: Vec<str> = ["jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "tif", "tiff", "heic", "avif", "ico", "psd", "ai", "xcf", "raw", "cr2", "nef"]
+    if ext_in_list(ext, pics.view_of()) { return .Some("Pictures") }
+    let vids: Vec<str> = ["mp4", "mkv", "mov", "avi", "webm", "wmv", "m4v", "flv", "mpg", "mpeg"]
+    if ext_in_list(ext, vids.view_of()) { return .Some("Videos") }
+    let music: Vec<str> = ["mp3", "wav", "flac", "ogg", "m4a", "aac", "wma", "opus", "mid", "midi"]
+    if ext_in_list(ext, music.view_of()) { return .Some("Music") }
+    let arch: Vec<str> = ["zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst", "iso"]
+    if ext_in_list(ext, arch.view_of()) { return .Some("Archives") }
+    let inst: Vec<str> = ["exe", "msi", "msix", "appx", "appxbundle", "msixbundle", "dmg", "pkg", "deb", "rpm", "appimage"]
+    if ext_in_list(ext, inst.view_of()) { return .Some("Installers") }
+    let code: Vec<str> = ["py", "js", "ts", "tsx", "jsx", "java", "c", "cpp", "h", "hpp", "cs", "go", "rs", "rb", "php", "html", "css", "json", "yaml", "yml", "toml", "xml", "sh", "ps1", "bat", "sql", "ipynb", "blood"]
+    if ext_in_list(ext, code.view_of()) { return .Some("Code") }
+    let models: Vec<str> = ["stl", "obj", "fbx", "glb", "gltf", "blend", "3mf", "step", "stp", "dae", "usdz"]
+    if ext_in_list(ext, models.view_of()) { return .Some("3D Models") }
+    let fonts: Vec<str> = ["ttf", "otf", "woff", "woff2"]
+    if ext_in_list(ext, fonts.view_of()) { return .Some("Fonts") }
+    .None
+}
+
+priv fn is_reserved_folder_name(upper: str) -> bool {
+    let base_end = upper.find(".") catch { NotFound => upper.len() }
+    let base = if base_end < upper.len() { upper[0..base_end].clone() } else { upper.clone() }
+    if base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" {
+        return true
+    }
+    if base.len() == 4 && (base.starts_with("COM") || base.starts_with("LPT")) {
+        let d = base.byte(3)
+        if d >= 49u8 && d <= 57u8 {
+            return true
+        }
+    }
+    false
+}
+
+/// Accept only a plain name for a folder directly inside the sorted directory.
+pub fn check_desktop_folder_name(name: str) -> str fails { psy_types.PsyError } {
+    let clean = name.trim()
+    if clean.is_empty() || clean.len() > 100 || clean.ends_with(".") {
+        fail psy_types.PsyError.invalid("'$name' cannot be a folder name here; use a plain name such as 'Work'")
+    }
+    for i in 0..clean.len() {
+        let b = clean.byte(i)
+        if b < 32u8 || b == 60u8 || b == 62u8 || b == 58u8 || b == 34u8
+            || b == 47u8 || b == 92u8 || b == 124u8 || b == 63u8 || b == 42u8
+        {
+            fail psy_types.PsyError.invalid("'$name' cannot be a folder name here; use a plain name such as 'Work'")
+        }
+    }
+    if clean == "." || clean == ".." || is_reserved_folder_name(ascii_upper(clean)) {
+        fail psy_types.PsyError.invalid("'$name' cannot be a folder name here; use a plain name such as 'Work'")
+    }
+    clean
+}
+
+priv fn is_game_url(target: str) -> bool {
+    let low = ascii_lower(target.trim())
+    low.starts_with("steam:")
+        || low.starts_with("com.epicgames.launcher:")
+        || low.starts_with("uplay:")
+        || low.starts_with("origin:")
+        || low.starts_with("origin2:")
+        || low.starts_with("battlenet:")
+        || low.starts_with("goggalaxy:")
+        || low.starts_with("roblox")
+}
+
+priv fn is_game_path(target: str) -> bool {
+    let low = ascii_lower(target)
+    low.contains("/steamapps/") || low.contains("\\steamapps\\")
+        || low.contains("/riot games/") || low.contains("\\riot games\\")
+        || low.contains("/gog games/") || low.contains("\\gog games\\")
+        || low.contains("/gog galaxy/games/") || low.contains("\\gog galaxy\\games\\")
+        || low.contains("/ea games/") || low.contains("\\ea games\\")
+        || low.contains("/ubisoft game launcher/games/") || low.contains("\\ubisoft game launcher\\games\\")
+        || low.contains("/xboxgames/") || low.contains("\\xboxgames\\")
+        || ((low.contains("/epic games/") || low.contains("\\epic games\\"))
+            && !low.contains("launcher") && !low.contains("\\ue_") && !low.contains("/ue_"))
+}
+
+/// Suggest a destination folder and plain-language reason for one file.
+pub fn suggest_desktop_folder(item: DesktopSortItem) -> (str, str) {
+    let ext = file_ext_lower(item.name)
+    if ext == "url" {
+        if is_game_url(item.target) {
+            if item.store_tool {
+                return ("Apps", "software from a game store")
+            }
+            return ("Games", "shortcut that starts a game")
+        }
+        return ("Web Links", "web shortcut")
+    }
+    if ext == "lnk" {
+        if is_game_path(item.target) && !item.store_tool {
+            return ("Games", "shortcut to an installed game")
+        }
+        let text_ext = file_ext_lower(item.target)
+        if text_ext != "exe" && text_ext != "msi" && text_ext != "bat" && text_ext != "ps1" {
+            if extension_folder(text_ext) is .Some(f) {
+                return (f, "shortcut to a .$text_ext file")
+            }
+        }
+        return ("Apps", "app shortcut")
+    }
+    if extension_folder(ext) is .Some(f) {
+        return (f, ".$ext file")
+    }
+    if ext.is_empty() {
+        ("Other", "no file type")
+    } else {
+        ("Other", "unknown type .$ext")
+    }
+}
+
+priv fn alias_candidates(folder_lower: str) -> Vec<str> {
+    if folder_lower == "pictures" { return ["pictures", "images", "photos", "pics", "screenshots"] }
+    if folder_lower == "documents" { return ["documents", "docs"] }
+    if folder_lower == "music" { return ["music", "audio", "songs"] }
+    if folder_lower == "videos" { return ["videos", "movies", "video", "clips"] }
+    if folder_lower == "apps" { return ["apps", "applications", "programs", "shortcuts", "software"] }
+    if folder_lower == "games" { return ["games"] }
+    if folder_lower == "web links" { return ["web links", "links", "bookmarks"] }
+    if folder_lower == "archives" { return ["archives", "zips", "compressed"] }
+    if folder_lower == "installers" { return ["installers", "setup files", "setups"] }
+    if folder_lower == "code" { return ["code", "scripts"] }
+    let empty: Vec<str> = []
+    empty
+}
+
+priv fn match_existing_folder(folder: str, existing: Map<str, str>) -> str {
+    let key = ascii_lower(folder)
+    if existing.lookup(key) is .Some(real) {
+        return real
+    }
+    let aliases = alias_candidates(key)
+    for i in 0..aliases.len() {
+        if existing.lookup(aliases[i]) is .Some(real) {
+            return real
+        }
+    }
+    folder.clone()
+}
+
+priv fn parent_group(folder: str) -> str {
+    if folder == "Spreadsheets" || folder == "Presentations" {
+        "Documents"
+    } else {
+        "Other"
+    }
+}
+
+/// Return `name`, or `"name (2).ext"` etc. when a lower-cased collision exists in `taken`.
+pub fn free_collision_name(name: str, taken: Vec<str>) -> str {
+    let (stem, ext) = split_stem_ext(name)
+    let candidate = name.clone()
+    let n: u64 = 2
+    while true {
+        let low = ascii_lower(candidate)
+        let clash = for i in 0..taken.len() {
+            if ascii_lower(taken[i]) == low {
+                break true
+            }
+        } else {
+            false
+        }
+        if !clash {
+            return candidate
+        }
+        candidate = if ext.is_empty() {
+            "$stem ($n)"
+        } else {
+            "$stem ($n).$ext"
+        }
+        n = n + 1
+    }
+    candidate
+}
+
+priv fn compute_sort_plan_id(root: str, moves: Vec<DesktopSortEntry>) -> str {
+    let parts: Vec<str> = []
+    for i in 0..moves.len() {
+        let m = moves[i]
+        let en = escape_json_str(m.name)
+        let ef = escape_json_str(m.folder)
+        parts.push("[\"$en\",\"$ef\",${m.size},${m.modified_ns}]")
+    }
+    let er = escape_json_str(root)
+    let payload = "[\"$er\",[${std.text.join(parts, ",")}]]"
+    let digest = sha256_hex(payload)
+    if digest.len() >= 12 {
+        digest[0..12].clone()
+    } else {
+        digest
+    }
+}
+
+/// Deterministic sort comparison: `(folder_lower, name_lower)`.
+priv fn move_comes_before(a: DesktopSortEntry, b: DesktopSortEntry) -> bool {
+    let af = ascii_lower(a.folder)
+    let bf = ascii_lower(b.folder)
+    if af != bf {
+        return af < bf
+    }
+    ascii_lower(a.name) < ascii_lower(b.name)
+}
+
+/// Build a deterministic, side-effect-free `DesktopSortPlan` from scanned folder items.
+pub fn plan_desktop_sort(
+    root: str,
+    items: Vec<DesktopSortItem>,
+    assigns: Vec<DesktopSortAssign>,
+    keep: Vec<str>,
+    include_folders: bool,
+    min_group: u64,
+) -> DesktopSortPlan fails { psy_types.PsyError } {
+    if items.len() > DESKTOP_SORT_MAX_ITEMS {
+        fail psy_types.PsyError.invalid("$root holds more than $DESKTOP_SORT_MAX_ITEMS items; sort a smaller folder")
+    }
+    let by_name: Map<str, DesktopSortItem> = Map.new()
+    let existing: Map<str, str> = Map.new()
+    for i in 0..items.len() {
+        let it = items[i]
+        by_name.insert(it.name.clone(), it.clone())
+        if it.is_folder && !it.is_link {
+            existing.insert(ascii_lower(it.name), it.name.clone())
+        }
+    }
+
+    let overrides: Map<str, Option<str>> = Map.new()
+    let unknown: Vec<str> = []
+    for i in 0..assigns.len() {
+        let a = assigns[i]
+        if by_name.lookup(a.name).is_none() {
+            unknown.push(a.name.clone())
+        }
+        overrides.insert(a.name.clone(), a.folder.clone())
+    }
+    let kept_set: Set<str> = Set.new()
+    for i in 0..keep.len() {
+        let kn = keep[i]
+        if by_name.lookup(kn).is_none() {
+            unknown.push(kn.clone())
+        }
+        let _ = kept_set.insert(kn.clone())
+    }
+    if !unknown.is_empty() {
+        fail psy_types.PsyError.invalid("Not in this folder: ${std.text.join(unknown, ", ")}")
+    }
+
+    let chosen_folder: Map<str, str> = Map.new()
+    let chosen_reason: Map<str, str> = Map.new()
+    let chosen_names: Vec<str> = []
+    let kept: Vec<DesktopSortKept> = []
+
+    for i in 0..items.len() {
+        let it = items[i]
+        let name = it.name.clone()
+        let ov_opt = overrides.lookup(name)
+        let is_kept_ov = match ov_opt {
+            .Some(inner) => inner.is_none(),
+            .None => false,
+        }
+        if kept_set.contains(name) || is_kept_ov {
+            kept.push(DesktopSortKept { name, reason: "you asked to keep it" })
+        } else if ov_opt is .Some(inner) {
+            if inner is .Some(target_f) {
+                let checked = check_desktop_folder_name(target_f)?
+                let final_f = match existing.lookup(ascii_lower(checked)) {
+                    .Some(real) => real,
+                    .None => checked,
+                }
+                chosen_folder.insert(name.clone(), final_f)
+                chosen_reason.insert(name.clone(), "you chose this folder")
+                chosen_names.push(name)
+            }
+        } else if it.is_folder {
+            if include_folders && !it.is_link {
+                chosen_folder.insert(name.clone(), "Folders")
+                chosen_reason.insert(name.clone(), "folder")
+                chosen_names.push(name)
+            } else {
+                kept.push(DesktopSortKept { name, reason: "folder" })
+            }
+        } else if is_unfinished_ext(file_ext_lower(name)) {
+            kept.push(DesktopSortKept { name, reason: "still being downloaded or written" })
+        } else {
+            let (sug, why) = suggest_desktop_folder(it)
+            let final_f = match_existing_folder(sug, existing)
+            chosen_folder.insert(name.clone(), final_f)
+            chosen_reason.insert(name.clone(), why)
+            chosen_names.push(name)
+        }
+    }
+
+    // Two-pass small-group folding matching desktop_sort.py.
+    for _pass in 0..2 {
+        let sizes: Map<str, u64> = Map.new()
+        for i in 0..chosen_names.len() {
+            let n = chosen_names[i]
+            let f = chosen_folder.lookup(n) ?? "Other"
+            let cur = sizes.lookup(f) ?? 0u64
+            sizes.insert(f, cur + 1u64)
+        }
+        for i in 0..chosen_names.len() {
+            let n = chosen_names[i]
+            let f = chosen_folder.lookup(n) ?? "Other"
+            let why = chosen_reason.lookup(n) ?? ""
+            let sz = sizes.lookup(f) ?? 0u64
+            let is_existing = existing.lookup(ascii_lower(f)).is_some()
+            if sz < min_group && !is_existing && f != "Other" && why != "you chose this folder" {
+                let broadened = match_existing_folder(parent_group(f), existing)
+                chosen_folder.insert(n.clone(), broadened)
+            }
+        }
+    }
+
+    // Drop singleton "Other" suggestions if below min_group and no "Other" folder exists.
+    let other_count: u64 = 0
+    for i in 0..chosen_names.len() {
+        let f = chosen_folder.lookup(chosen_names[i]) ?? ""
+        if f == "Other" {
+            other_count = other_count + 1u64
+        }
+    }
+    let keep_other = other_count >= min_group || existing.lookup("other").is_some()
+    let surviving: Vec<str> = []
+    for i in 0..chosen_names.len() {
+        let n = chosen_names[i].clone()
+        let f = chosen_folder.lookup(n) ?? ""
+        let why = chosen_reason.lookup(n) ?? ""
+        if !keep_other && f == "Other" && why != "you chose this folder" {
+            let _ = chosen_folder.remove(n)
+            kept.push(DesktopSortKept { name: n, reason: "nothing else like it here" })
+        } else {
+            surviving.push(n)
+        }
+    }
+
+    // Prevent moving an item whose name collides with a receiving folder.
+    let receiving: Set<str> = Set.new()
+    for i in 0..surviving.len() {
+        let f = chosen_folder.lookup(surviving[i]) ?? ""
+        let _ = receiving.insert(ascii_lower(f))
+    }
+    let moves: Vec<DesktopSortEntry> = []
+    for i in 0..surviving.len() {
+        let n = surviving[i].clone()
+        let it = by_name.lookup(n) ?? DesktopSortItem { name: n.clone(), is_folder: false }
+        if receiving.contains(ascii_lower(n)) {
+            if !it.is_folder {
+                fail psy_types.PsyError.invalid("A file is already named '$n', so no folder can have that name")
+            }
+            kept.push(DesktopSortKept { name: n, reason: "receives other items" })
+            continue
+        }
+        let f = chosen_folder.lookup(n) ?? "Other"
+        let why = chosen_reason.lookup(n) ?? ""
+        moves.push(DesktopSortEntry {
+            name: n,
+            folder: f,
+            reason: why,
+            size: it.size,
+            modified_ns: it.modified_ns,
+        })
+    }
+
+    // Deterministic insertion sort by (folder_lower, name_lower).
+    for i in 1..moves.len() {
+        let key = moves[i].clone()
+        let j = i
+        while j > 0 && move_comes_before(key, moves[j - 1]) {
+            moves[j] = moves[j - 1].clone()
+            j = j - 1
+        }
+        moves[j] = key
+    }
+
+    // Group moves into folders preserving sorted order.
+    let folder_order: Vec<str> = []
+    let folder_items: Map<str, Vec<str>> = Map.new()
+    for i in 0..moves.len() {
+        let m = moves[i]
+        if folder_items.lookup(m.folder) is .Some(list) {
+            let next = list.clone()
+            next.push(m.name.clone())
+            folder_items.insert(m.folder.clone(), next)
+        } else {
+            folder_order.push(m.folder.clone())
+            let single: Vec<str> = [m.name.clone()]
+            folder_items.insert(m.folder.clone(), single)
+        }
+    }
+    let folders: Vec<DesktopSortFolder> = []
+    for i in 0..folder_order.len() {
+        let fname = folder_order[i]
+        let items_list = folder_items.lookup(fname) ?? []
+        folders.push(DesktopSortFolder {
+            name: fname.clone(),
+            exists: existing.lookup(ascii_lower(fname)).is_some(),
+            items: items_list,
+        })
+    }
+
+    let plan_id = compute_sort_plan_id(root, moves)
+    DesktopSortPlan {
+        plan_id,
+        root: root.clone(),
+        move_count: moves.len(),
+        folders,
+        moves,
+        kept,
+    }
+}
+
+/// Refuse a plan if any planned item vanished, changed size/mtime, or a target folder is blocked by a file.
+pub fn verify_sort_plan(
+    plan: DesktopSortPlan,
+    current_items: Vec<DesktopSortItem>,
+) fails { psy_types.PsyError } {
+    let now: Map<str, DesktopSortItem> = Map.new()
+    for i in 0..current_items.len() {
+        now.insert(current_items[i].name.clone(), current_items[i].clone())
+    }
+    let changed: Vec<str> = []
+    for i in 0..plan.moves.len() {
+        let m = plan.moves[i]
+        match now.lookup(m.name) {
+            .None => changed.push(m.name.clone()),
+            .Some(it) => {
+                if it.size != m.size || (!it.is_folder && it.modified_ns != m.modified_ns) {
+                    changed.push(m.name.clone())
+                }
+            },
+        }
+    }
+    for i in 0..plan.folders.len() {
+        let f = plan.folders[i]
+        if now.lookup(f.name) is .Some(it) {
+            if !it.is_folder {
+                changed.push(f.name.clone())
+            }
+        }
+    }
+    if !changed.is_empty() {
+        let shown: Vec<str> = []
+        let lim = if changed.len() < 5 { changed.len() } else { 5 }
+        for i in 0..lim {
+            shown.push(changed[i].clone())
+        }
+        fail psy_types.PsyError.integrity(
+            "The folder changed since this plan was made (${std.text.join(shown, ", ")}). Nothing was moved. Make a new plan."
+        )
+    }
+}
+
+/// Return reversed undo move records `(from_rel = moved_to, to_rel = original_from)`
+/// for every journal entry whose state is `"moved"` or `"planned"` (crash-midway safe).
+pub fn reverse_sort_journal(journal: DesktopSortJournal) -> Vec<DesktopSortMoveRecord> {
+    let out: Vec<DesktopSortMoveRecord> = []
+    let i = journal.moves.len()
+    while i > 0 {
+        i = i - 1
+        let m = journal.moves[i]
+        if m.state == "moved" || m.state == "planned" {
+            out.push(DesktopSortMoveRecord {
+                from_rel: m.to_rel.clone(),
+                to_rel: m.from_rel.clone(),
+                state: "undo_planned",
+                error: "",
+            })
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Desktop Windows Lanes (DAG planning & {{var}} interpolation)
+// ---------------------------------------------------------------------------
+
+/// One declarative step inside a `DesktopWindowLane`.
+@derive(Eq, Show, std.Json)
+pub struct DesktopLaneStep {
+    pub kind: str,
+    pub text: str,
+    pub into: str = "",
+    pub save_as: str = "",
+    pub timeout_s: f64 = 30.0,
+}
+
+/// Ordered steps executed against a single target window lane.
+@derive(Eq, Show, std.Json)
+pub struct DesktopWindowLane {
+    pub window: str,
+    pub steps: Vec<DesktopLaneStep>,
+}
+
+/// Validated DAG execution plan across desktop window lanes.
+@derive(Eq, Show, std.Json)
+pub struct DesktopLanePlan {
+    pub lanes: Vec<DesktopWindowLane>,
+    pub execution_order: Vec<u64>,
+    pub produced_vars: Vec<str>,
+}
+
+priv fn is_simple_ident(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !is_ascii_alnum(b) && b != 95u8 {
+            return false
+        }
+    }
+    true
+}
+
+/// Extract unique `{{var}}` placeholder names appearing in `text`.
+pub fn extract_placeholders(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let i: u64 = 0
+    let n = text.len()
+    while i + 3 < n {
+        if text.byte(i) == 123u8 && text.byte(i + 1) == 123u8 {
+            let close = text.find_from("}}", i + 2) catch { NotFound => break }
+            let inner = text[(i + 2)..close].clone().trim()
+            if is_simple_ident(inner) && !seen.contains(inner) {
+                let _ = seen.insert(inner.clone())
+                out.push(inner)
+            }
+            i = close + 2
+        } else {
+            i = i + 1
+        }
+    }
+    out
+}
+
+/// Single-pass `{{var}}` interpolation so injected values containing `{{...}}` stay literal.
+pub fn interpolate_lane_text(text: str, vars: Vec<(str, str)>) -> str {
+    let lookup: Map<str, str> = Map.new()
+    for i in 0..vars.len() {
+        lookup.insert(vars[i].0.clone(), vars[i].1.clone())
+    }
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        if i + 3 < n && text.byte(i) == 123u8 && text.byte(i + 1) == 123u8 {
+            let close_opt: Option<u64> = try {
+                .Some(text.find_from("}}", i + 2)?)
+            } catch {
+                NotFound => .None,
+            }
+            if close_opt is .Some(close) {
+                let inner = text[(i + 2)..close].clone().trim()
+                if is_simple_ident(inner) {
+                    if lookup.lookup(inner) is .Some(val) {
+                        out.push_str(val)
+                        i = close + 2
+                        continue
+                    }
+                }
+            }
+        }
+        out.push_byte(text.byte(i))
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Return placeholder variable names that `step` waits for before executing.
+pub fn DesktopLaneStep.needs_vars(step: DesktopLaneStep) -> Vec<str> {
+    if step.kind == "press" || step.kind == "read" {
+        let empty: Vec<str> = []
+        return empty
+    }
+    extract_placeholders(step.text)
+}
+
+/// Validate a single `DesktopLaneStep`.
+pub fn validate_desktop_lane_step(step: DesktopLaneStep) fails { psy_types.PsyError } {
+    let k = step.kind
+    if k != "press" && k != "write" && k != "read" && k != "wait_for" && k != "wait_gone" {
+        fail psy_types.PsyError.invalid("unknown desktop lane step kind '$k'")
+    }
+    if step.text.is_empty() && k != "write" {
+        fail psy_types.PsyError.invalid("'$k' needs non-empty text")
+    }
+    if (k == "press" || k == "read") && !extract_placeholders(step.text).is_empty() {
+        fail psy_types.PsyError.invalid("A '$k' step names its control directly; values only go into 'write' and the waits")
+    }
+    if k == "write" && step.into.trim().is_empty() {
+        fail psy_types.PsyError.invalid("A 'write' step needs 'into', the name of the field")
+    }
+    if !step.save_as.is_empty() && !is_simple_ident(step.save_as) {
+        fail psy_types.PsyError.invalid("'as' must be a simple name, not '${step.save_as}'")
+    }
+    if step.timeout_s <= 0.0 || step.timeout_s > 600.0 {
+        fail psy_types.PsyError.invalid("'timeout_s' must be between 0 and 600")
+    }
+}
+
+/// Validate up to `MAX_DESKTOP_LANES` (16) window lanes and compute a deadlock-free DAG order.
+pub fn plan_desktop_window_lanes(
+    lanes: Vec<DesktopWindowLane>,
+) -> DesktopLanePlan fails { psy_types.PsyError } {
+    if lanes.is_empty() {
+        fail psy_types.PsyError.invalid("'lanes' must contain at least one window lane")
+    }
+    if lanes.len() > MAX_DESKTOP_LANES {
+        fail psy_types.PsyError.invalid("${lanes.len()} lanes are too many at once; the limit is $MAX_DESKTOP_LANES")
+    }
+    let makers: Map<str, u64> = Map.new()
+    let produced_vars: Vec<str> = []
+    for li in 0..lanes.len() {
+        let lane = lanes[li]
+        if lane.window.trim().is_empty() {
+            fail psy_types.PsyError.invalid("lane $li needs a non-empty window identifier")
+        }
+        if lane.steps.is_empty() || lane.steps.len() > MAX_DESKTOP_LANE_STEPS {
+            fail psy_types.PsyError.invalid("A lane needs between 1 and $MAX_DESKTOP_LANE_STEPS steps")
+        }
+        for si in 0..lane.steps.len() {
+            let st = lane.steps[si]
+            validate_desktop_lane_step(st)?
+            if !st.save_as.is_empty() {
+                if makers.lookup(st.save_as) is .Some(prev_lane) {
+                    if prev_lane != li {
+                        fail psy_types.PsyError.invalid("More than one lane reads a value called '${st.save_as}'; give each its own name")
+                    }
+                } else {
+                    makers.insert(st.save_as.clone(), li)
+                    produced_vars.push(st.save_as.clone())
+                }
+            }
+        }
+    }
+
+    // Play the plan through on paper to detect missing producers and circular waits.
+    let known: Set<str> = Set.new()
+    let at: Vec<u64> = []
+    let completed: Vec<bool> = []
+    for _ in 0..lanes.len() {
+        at.push(0u64)
+        completed.push(false)
+    }
+    let execution_order: Vec<u64> = []
+    let moved = true
+    while moved {
+        moved = false
+        for li in 0..lanes.len() {
+            let lane = lanes[li]
+            while at[li] < lane.steps.len() {
+                let st = lane.steps[at[li]]
+                let reqs = st.needs_vars()
+                let ready = for ri in 0..reqs.len() {
+                    if !known.contains(reqs[ri]) {
+                        break false
+                    }
+                } else {
+                    true
+                }
+                if !ready {
+                    break
+                }
+                if !st.save_as.is_empty() {
+                    let _ = known.insert(st.save_as.clone())
+                }
+                at[li] = at[li] + 1u64
+                moved = true
+            }
+            if !completed[li] && at[li] >= lane.steps.len() {
+                completed[li] = true
+                execution_order.push(li)
+            }
+        }
+    }
+
+    for li in 0..lanes.len() {
+        let lane = lanes[li]
+        if at[li] < lane.steps.len() {
+            let st = lane.steps[at[li]]
+            let reqs = st.needs_vars()
+            let waits: Vec<str> = []
+            let has_missing = false
+            for ri in 0..reqs.len() {
+                let v = reqs[ri]
+                if !known.contains(v) {
+                    waits.push(v.clone())
+                    if makers.lookup(v).is_none() {
+                        has_missing = true
+                    }
+                }
+            }
+            let why = if has_missing { "no lane reads it" } else { "the lanes wait for each other" }
+            fail psy_types.PsyError.invalid("The steps for '${lane.window}' would wait for ${std.text.join(waits, ", ")} forever: $why")
+        }
+    }
+
+    DesktopLanePlan {
+        lanes: lanes.clone(),
+        execution_order,
+        produced_vars,
+    }
+}

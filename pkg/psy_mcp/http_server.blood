@@ -380,8 +380,8 @@ priv fn handle_http_connection(
     }
 
     if req.method == "GET" && (req.path == "/stream" || req.path.starts_with("/stream/")) {
-        let png = render_overlay_png(coord, 640, 360)
         if req.path.ends_with("/mjpeg") {
+            let png = render_overlay_png(coord, 640, 360)
             let ok_m = try {
                 psy_net.write_mjpeg_headers(fd, "frame")?
                 psy_net.write_mjpeg_frame(fd, "frame", png.view_of(), "image/png")?
@@ -395,7 +395,106 @@ priv fn handle_http_connection(
             let _ = ok_m
             return
         }
+
+        let after_opt: Option<u64> = match req.query_param("after") {
+            .Some(raw_a) => {
+                let parsed_a: Option<u64> = try std.text.parse_u64(raw_a.trim())
+                parsed_a
+            },
+            .None => .None,
+        }
+
+        if coord.cdp_session.is_some() {
+            if psy_coord.is_cdp_session_closed(mut coord) {
+                let resp = psy_net.HttpResponse.status_json(
+                    503,
+                    "{\"error\":\"${psy_net.CDP_TAB_CLOSED_MSG}\",\"reason\":\"no_live_cdp_tab\"}"
+                )
+                let _ = write_resp_quiet(fd, resp)
+                return
+            }
+            let sess_opt = std.mem.replace(mut coord.cdp_session, .None)
+            match move sess_opt {
+                .Some(s_val) => {
+                    let s = move s_val
+                    let pushed_resp: Option<psy_net.HttpResponse> = .None
+                    let closed_now = false
+                    if after_opt is .Some(after_seq) {
+                        if !s.screencast_active {
+                            let _ = try s.start_screencast(72)
+                        }
+                        if s.screencast_active && s.is_available() {
+                            let fr = try s.next_screencast_frame(after_seq, 350)
+                            match fr {
+                                .Ok((seq, jpeg)) => {
+                                    if seq > after_seq && jpeg.len() > 0 {
+                                        let r = psy_net.HttpResponse.new(200, "image/jpeg", jpeg)
+                                        r.headers.push(psy_net.HttpHeader { name: "Cache-Control", value: "no-store" })
+                                        r.headers.push(psy_net.HttpHeader { name: "X-Frame", value: "$seq" })
+                                        pushed_resp = .Some(r)
+                                    }
+                                },
+                                .Err(_) => {
+                                    if !s.is_available() {
+                                        closed_now = true
+                                    }
+                                },
+                            }
+                        } else if !s.is_available() {
+                            closed_now = true
+                        }
+                    }
+                    if pushed_resp is .Some(resp) {
+                        psy_coord.put_cdp_session(mut coord, move s)
+                        let _ = write_resp_quiet(fd, resp)
+                        return
+                    }
+                    if closed_now {
+                        psy_coord.put_cdp_session(mut coord, move s)
+                        let _ = psy_coord.is_cdp_session_closed(mut coord)
+                        let resp = psy_net.HttpResponse.status_json(
+                            503,
+                            "{\"error\":\"${psy_net.CDP_TAB_CLOSED_MSG}\",\"reason\":\"no_live_cdp_tab\"}"
+                        )
+                        let _ = write_resp_quiet(fd, resp)
+                        return
+                    }
+                    let shot_res = try s.capture_screenshot_png(false)
+                    let shot_closed = !s.is_available()
+                    psy_coord.put_cdp_session(mut coord, move s)
+                    match shot_res {
+                        .Ok(png_bytes) => {
+                            let resp = psy_net.HttpResponse.new(200, "image/png", png_bytes)
+                            resp.headers.push(psy_net.HttpHeader { name: "Cache-Control", value: "no-store" })
+                            if after_opt is .Some(after_seq) {
+                                resp.headers.push(psy_net.HttpHeader { name: "X-Frame", value: "$after_seq" })
+                            }
+                            let _ = write_resp_quiet(fd, resp)
+                            return
+                        },
+                        .Err(_) => {
+                            if shot_closed {
+                                let _ = psy_coord.is_cdp_session_closed(mut coord)
+                            }
+                            let resp = psy_net.HttpResponse.status_json(
+                                503,
+                                "{\"error\":\"${psy_net.CDP_TAB_CLOSED_MSG}\",\"reason\":\"no_live_cdp_tab\"}"
+                            )
+                            let _ = write_resp_quiet(fd, resp)
+                            return
+                        },
+                    }
+                },
+                .None => {},
+            }
+        }
+
+        let png = render_overlay_png(coord, 640, 360)
         let resp = psy_net.HttpResponse.new(200, "image/png", png)
+        resp.headers.push(psy_net.HttpHeader { name: "Cache-Control", value: "no-store" })
+        if after_opt is .Some(after_seq) {
+            resp.headers.push(psy_net.HttpHeader { name: "X-Frame", value: "$after_seq" })
+        }
         let _ = write_resp_quiet(fd, resp)
         return
     }

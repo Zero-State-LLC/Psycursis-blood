@@ -1,6 +1,6 @@
 # Benchmarks — Psycursis Blood Edition (v9.0.0)
 
-All Blood numbers below were measured directly on this Linux x86-64 host (Blood `0.0.22`, LLVM/Clang `23.1.8`, `--opt 3`). Psycursis v8.6.0 Rust `abi=800` numbers are quoted verbatim from `Psycursis-visual-engine/README.md` for reference.
+All Blood numbers below were measured directly on this Linux x86-64 host (Blood `0.0.22`, LLVM/Clang `23.1.8`, `--opt 3`). Historical Psycursis v8.6.0 Rust `abi=800` numbers are quoted verbatim from the prior baseline for reference (v9.0.0 Rust preserves `abi=800` with additive Kerr/Beltrami/coherence exports).
 
 ## `blood bench pkg/psy_vision -k psy_ --samples 10 --warmup-ms 25 --min-ms 40` (`-O3`)
 

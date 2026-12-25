@@ -1535,6 +1535,9 @@ r#"<!doctype html>
     lastSyncLabel: '--',
     frameImg: null,
     frameUrl: null,
+    frameNumber: 0,
+    frameLoopActive: false,
+    frameTimer: null,
     probedCursorId: null,
     probedLocked: false,
     abort: null,
@@ -2675,6 +2678,9 @@ r#"<!doctype html>
     }
     stopStrataLoop();
     renderActiveView();
+    if (view === 'viewport' && state.connected && !document.hidden) {
+      scheduleFrameLoop();
+    }
     if (view === 'strata' && !state.strata.paused && !prefersReduced) {
       state.strata.raf = requestAnimationFrame(tickStrata);
     }
@@ -2822,10 +2828,40 @@ r#"<!doctype html>
     }
   };
 
-  const fetchFrame = async () => {
+  const clearLiveFrame = (message) => {
+    if (state.frameUrl) {
+      URL.revokeObjectURL(state.frameUrl);
+      state.frameUrl = null;
+    }
+    state.frameImg = null;
+    state.frameNumber = 0;
+    const frameEl = document.getElementById('frame');
+    if (frameEl) {
+      frameEl.removeAttribute('src');
+    }
+    if (stageNote && state.view === 'viewport') {
+      stageNote.textContent = message || 'No live picture';
+    }
+    if (state.view === 'viewport') drawViewport();
+  };
+
+  const refreshFrame = async () => {
     try {
-      const r = await fetch('/stream/c1', { method: 'GET', headers: authHeaders(false) });
-      if (!r.ok) return;
+      const useAfter = !document.hidden && state.view === 'viewport' && state.connected;
+      const url = useAfter ? ('/stream/c1?after=' + String(state.frameNumber)) : '/stream/c1';
+      const r = await fetch(url, { method: 'GET', headers: authHeaders(false) });
+      const ct = (r.headers.get('content-type') || '').toLowerCase();
+      if (!r.ok || !ct.startsWith('image/')) {
+        clearLiveFrame('No live picture');
+        return false;
+      }
+      const xFrame = r.headers.get('x-frame');
+      if (xFrame !== null && xFrame !== '') {
+        const parsedSeq = Number(xFrame);
+        if (Number.isFinite(parsedSeq) && parsedSeq >= 0) {
+          state.frameNumber = parsedSeq;
+        }
+      }
       const blob = await r.blob();
       const nextUrl = URL.createObjectURL(blob);
       const img = new Image();
@@ -2833,11 +2869,41 @@ r#"<!doctype html>
         if (state.frameUrl) URL.revokeObjectURL(state.frameUrl);
         state.frameUrl = nextUrl;
         state.frameImg = img;
+        const frameEl = document.getElementById('frame');
+        if (frameEl) frameEl.src = nextUrl;
+        if (stageNote && state.view === 'viewport') {
+          stageNote.textContent = 'Shift+click stage to place Yield Field';
+        }
         if (state.view === 'viewport') drawViewport();
       };
-      img.onerror = () => { URL.revokeObjectURL(nextUrl); };
+      img.onerror = () => {
+        URL.revokeObjectURL(nextUrl);
+        clearLiveFrame('No live picture');
+      };
       img.src = nextUrl;
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      clearLiveFrame('No live picture');
+      return false;
+    }
+  };
+
+  const fetchFrame = refreshFrame;
+
+  const scheduleFrameLoop = () => {
+    if (state.frameLoopActive) return;
+    if (!state.connected || state.view !== 'viewport' || document.hidden) return;
+    state.frameLoopActive = true;
+    const step = async () => {
+      if (!state.connected || state.view !== 'viewport' || document.hidden) {
+        state.frameLoopActive = false;
+        return;
+      }
+      const ok = await refreshFrame();
+      const delayMs = ok ? 16 : 500;
+      state.frameTimer = setTimeout(step, delayMs);
+    };
+    state.frameTimer = setTimeout(step, 16);
   };
 
   const fetchWebMcp = async () => {
@@ -2949,11 +3015,14 @@ r#"<!doctype html>
     await fetchRecentEvents();
 
     if (state.pollTimer) clearInterval(state.pollTimer);
+    if (state.frameTimer) { clearTimeout(state.frameTimer); state.frameTimer = null; }
+    state.frameLoopActive = false;
+    scheduleFrameLoop();
     state.pollTimer = setInterval(() => {
       if (state.connected) {
         fetchTelemetry();
         fetchRecentEvents();
-        if (state.view === 'viewport') fetchFrame();
+        if (state.view === 'viewport' && document.hidden) refreshFrame();
       }
     }, 3000);
 
@@ -3024,7 +3093,12 @@ r#"<!doctype html>
   });
 
   connectBtn.addEventListener('click', connectAgUi);
-  refreshFrameBtn.addEventListener('click', fetchFrame);
+  refreshFrameBtn.addEventListener('click', refreshFrame);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && state.connected && state.view === 'viewport') {
+      scheduleFrameLoop();
+    }
+  });
   document.getElementById('telemetry-refresh-btn').addEventListener('click', fetchTelemetry);
   document.getElementById('webmcp-refresh-btn').addEventListener('click', fetchWebMcp);
   document.getElementById('log-clear-btn').addEventListener('click', () => {
