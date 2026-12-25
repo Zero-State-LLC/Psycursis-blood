@@ -143,6 +143,7 @@ pub linear struct WsClient {
     pub url: str,
     pub max_frame_bytes: u64,
     pub last_pong_ns: u64,
+    pub last_error: str,
     rx_buf: Vec<u8>,
 }
 
@@ -255,6 +256,7 @@ pub fn WsClient.connect(
         url: url.clone(),
         max_frame_bytes: limit,
         last_pong_ns: 0,
+        last_error: "",
         rx_buf: leftover,
     }
 }
@@ -434,7 +436,12 @@ pub fn WsClient.recv_text_timeout(
         err => fail psy_types.PsyError.net("WebSocket set_nonblocking failed (${err.kind.message()})")
     }
     defer {
-        let _ = try std.sys.Net.set_nonblocking(ws.fd, false)
+        match try std.sys.Net.set_nonblocking(ws.fd, false) {
+            .Ok(_) => {},
+            .Err(err) => {
+                ws.last_error = "WebSocket restore blocking mode failed (${err.kind.message()})"
+            },
+        }
     }
 
     let deadline_ns = std.sys.Clock.now() + timeout_ms * 1_000_000

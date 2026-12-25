@@ -656,3 +656,47 @@ test "parse_powershell_uia_output handles valid JSON, non-zero exit, empty, and 
     tr_cur.skip_value()?
     assert tr_cur.at_end()
 }
+
+test "WindowsDesktopUiaAdapter persists bounds, prefers ValuePattern, and reports missing elements" {
+    let adapter = WindowsDesktopUiaAdapter.default()
+
+    let read_s = adapter.build_script(DesktopWindowsRequest {
+        mode: "read",
+        windows: ["Editor"],
+        controls: ["Title"],
+    })?
+    assert read_s.contains("ValuePattern")
+    assert read_s.contains("element_not_found")
+
+    let run_s = adapter.build_script(DesktopWindowsRequest {
+        mode: "run",
+        lanes: [
+            psy_domain.DesktopWindowLane {
+                window: "Editor",
+                steps: [
+                    psy_domain.DesktopLaneStep { kind: "read", text: "Status", save_as: "st" },
+                    psy_domain.DesktopLaneStep { kind: "press", text: "Save" },
+                ],
+            },
+        ],
+    })?
+    assert run_s.contains("ValuePattern")
+    assert run_s.contains("element_not_found")
+
+    let arrange_s = adapter.build_script(DesktopWindowsRequest {
+        mode: "arrange",
+        state_dir: "/tmp/psy-uia-test",
+        tiles: [DesktopWindowsTileRect { window: "Editor", x: 10i64, y: 20i64, width: 800i64, height: 600i64 }],
+    })?
+    assert arrange_s.contains("windows_bounds.json")
+    assert arrange_s.contains("Set-Content")
+
+    let restore_s = adapter.build_script(DesktopWindowsRequest {
+        mode: "restore",
+        state_dir: "/tmp/psy-uia-test",
+        windows: ["Editor"],
+    })?
+    assert restore_s.contains("windows_bounds.json")
+    assert restore_s.contains("Get-Content")
+    assert restore_s.contains("SetWindowPos")
+}

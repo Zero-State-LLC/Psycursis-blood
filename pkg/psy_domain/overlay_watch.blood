@@ -1460,6 +1460,7 @@ r#"<!doctype html>
       </div>
     </div>
     <div id="pane-viewport" class="canvas-wrap">
+      <img id="frame" alt="" hidden src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" />
       <canvas id="viewport-canvas" class="stage-canvas" aria-label="Live overlay viewport canvas"></canvas>
     </div>
     <div id="pane-map" class="canvas-wrap" hidden>
@@ -3023,7 +3024,7 @@ r#"<!doctype html>
     state.frameNumber = 0;
     const frameEl = document.getElementById('frame');
     if (frameEl) {
-      frameEl.removeAttribute('src');
+      frameEl.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
     }
     if (stageNote && state.view === 'viewport') {
       stageNote.textContent = message || 'No live picture';

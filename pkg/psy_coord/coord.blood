@@ -53,6 +53,9 @@ pub linear struct Coordinator {
     pub view_aperture: u8 = 2u8,
     pub view_finish: str = "glass",
     pub view_polarity: str = "light",
+    pub conformal_residuals: Vec<f64>,
+    pub intervention_budget: psy_domain.InterventionBudget,
+    pub step_latencies_ms: Vec<f64>,
     priv contexts: Map<str, str>,
     priv hotfixes: Map<str, str>,
     priv network_capturing: bool,
@@ -104,7 +107,7 @@ pub fn Coordinator.new(
     }
     let auth_store = psy_storage.AuthProfileStore.with_iterations(
         psy_storage.join_path(dir, "auth_profiles"),
-        10_000u32,
+        psy_storage.DEFAULT_PBKDF2_ITERS,
     )
     Coordinator {
         cursors: [],
@@ -152,6 +155,13 @@ pub fn Coordinator.new(
         noca_backend: psy_backends.NocaLiteBackend.default(),
         pool_active: false,
         overlay_injected: false,
+        conformal_residuals: [],
+        intervention_budget: psy_domain.InterventionBudget {
+            max_interventions: 16u64,
+            used: 0u64,
+            redundant_calls: 0u64,
+        },
+        step_latencies_ms: [],
         contexts: Map.new(),
         hotfixes: Map.new(),
         network_capturing: false,
@@ -674,7 +684,50 @@ pub fn status_json(mut c: Coordinator) -> str needs { std.sys.Clock, std.sys.Env
         .Some(u) => "\"${psy_domain.escape_json_str(u)}\"",
         .None => "null",
     }
-    "{\"version\":\"${psy_types.VERSION}\",\"pool_active\":${c.pool_active},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(c_parts, ",")}],\"leases\":[${std.text.join(l_parts, ",")}],\"enforce_leases\":${c.enforce_leases},\"conflict_policy\":\"${c.conflict_policy.as_str()}\",\"cdp_url\":$cdp_str,\"cdp_connected\":${c.cdp_session.is_some()},\"cdp_mode\":\"${psy_domain.escape_json_str(c.cdp_mode)}\",\"visual_profile\":\"${c.visual_profile.as_str()}\",\"backend_pref\":\"${psy_domain.escape_json_str(c.backend_pref)}\",\"paused\":${c.paused},\"escalation_count\":${c.escalations.len()},\"tool_calls\":${c.tool_calls},\"capabilities\":${std.json.encode(caps)}}"
+    let last_lat = if c.step_latencies_ms.len() > 0u64 {
+        c.step_latencies_ms[c.step_latencies_ms.len() - 1u64]
+    } else {
+        0.0
+    }
+    let budget_json = std.json.encode(c.intervention_budget)
+    "{\"version\":\"${psy_types.VERSION}\",\"pool_active\":${c.pool_active},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(c_parts, ",")}],\"leases\":[${std.text.join(l_parts, ",")}],\"enforce_leases\":${c.enforce_leases},\"conflict_policy\":\"${c.conflict_policy.as_str()}\",\"cdp_url\":$cdp_str,\"cdp_connected\":${c.cdp_session.is_some()},\"cdp_mode\":\"${psy_domain.escape_json_str(c.cdp_mode)}\",\"visual_profile\":\"${c.visual_profile.as_str()}\",\"backend_pref\":\"${psy_domain.escape_json_str(c.backend_pref)}\",\"paused\":${c.paused},\"escalation_count\":${c.escalations.len()},\"tool_calls\":${c.tool_calls},\"conformal_residual_count\":${c.conformal_residuals.len()},\"intervention_budget\":$budget_json,\"step_latency_count\":${c.step_latencies_ms.len()},\"last_step_latency_ms\":$last_lat,\"capabilities\":${std.json.encode(caps)}}"
+}
+
+/// Compute a deterministic FNV-1a signature over DOM elements so RAMP `ActionCache`
+/// entries auto-invalidate whenever the element structure changes.
+pub fn compute_dom_signature(elements: [psy_domain.DomElement]) -> str {
+    let h: u64 = 0xcbf29ce484222325u64
+    let prime: u64 = 0x100000001b3u64
+    let parts: Vec<str> = ["n=${elements.len()}"]
+    for i in 0..elements.len() {
+        let e = elements[i]
+        parts.push("${e.ref_id}|${e.tag}|${e.role}|${e.testid}|${e.label}")
+    }
+    let blob = std.text.join(parts, ";")
+    for i in 0..blob.len() {
+        h = h ^ blob.byte(i).to_u64()
+        h = h.wrapping_mul(prime)
+    }
+    "dom_$h"
+}
+
+/// Compute a deterministic policy version from active `SecurityPolicy` fields so
+/// cached actions auto-invalidate when security settings change.
+pub fn compute_policy_version(policy: psy_domain.SecurityPolicy) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    let prime: u64 = 0x100000001b3u64
+    let ttl_str = match policy.default_lease_ttl_s {
+        .Some(t) => "$t",
+        .None => "none",
+    }
+    let hosts = std.text.join(policy.allowed_hosts, ",")
+    let blob = "${policy.block_destructive}|${policy.redact_secrets}|$ttl_str|$hosts"
+    for i in 0..blob.len() {
+        h = h ^ blob.byte(i).to_u64()
+        h = h.wrapping_mul(prime)
+    }
+    let ver = (h & 0x7FFFFFFFFFFFFFFFu64)
+    if ver == 0u64 { 1u64 } else { ver }
 }
 
 pub fn native_status_json() -> str {

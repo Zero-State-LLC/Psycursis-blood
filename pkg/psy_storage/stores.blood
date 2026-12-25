@@ -588,7 +588,8 @@ pub fn ActionCache.get_qualified(
     }
 }
 
-/// Insert or update a cached selector entry and persist atomically.
+/// Insert or update a cached selector entry (preserving any existing `dom_sig`/`policy_version`)
+/// and persist atomically.
 pub fn ActionCache.put(
     mut c: ActionCache,
     origin: str,
@@ -598,9 +599,26 @@ pub fn ActionCache.put(
     label: str,
     healed: bool,
 ) -> CachedSelector needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    c.put_qualified(origin, action_key, selector, testid, label, healed, "", 1u64)?
+}
+
+/// Insert or update a cached selector entry with explicit `dom_sig` and `policy_version`
+/// for RAMP applicability checking on subsequent `get_qualified` lookups.
+pub fn ActionCache.put_qualified(
+    mut c: ActionCache,
+    origin: str,
+    action_key: str,
+    selector: str,
+    testid: str,
+    label: str,
+    healed: bool,
+    dom_sig: str,
+    policy_version: u64,
+) -> CachedSelector needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
     let norm_origin = normalize_origin(origin)
     let norm_key = action_key.trim()
     let now_ms = wall_timestamp_ms()
+    let pv = if policy_version == 0u64 { 1u64 } else { policy_version }
 
     let found_idx: Option<u64> = .None
     let i: u64 = 0u64
@@ -616,6 +634,8 @@ pub fn ActionCache.put(
     let updated = match found_idx {
         .Some(idx) => {
             let prev = c.entries[idx].clone()
+            let next_sig = if dom_sig.trim().is_empty() { prev.dom_sig } else { dom_sig.trim() }
+            let next_pv = if dom_sig.trim().is_empty() && policy_version == 1u64 { prev.policy_version } else { pv }
             let next = CachedSelector {
                 origin: norm_origin.clone(),
                 action_key: norm_key.clone(),
@@ -625,8 +645,8 @@ pub fn ActionCache.put(
                 hits: prev.hits + 1u64,
                 heals: if healed { prev.heals + 1u64 } else { prev.heals },
                 updated_at_ms: now_ms,
-                dom_sig: prev.dom_sig,
-                policy_version: prev.policy_version,
+                dom_sig: next_sig,
+                policy_version: next_pv,
                 role: prev.role,
             }
             let _ = std.mem.replace(mut c.entries[idx], next.clone())
@@ -642,6 +662,9 @@ pub fn ActionCache.put(
                 hits: 1u64,
                 heals: if healed { 1u64 } else { 0u64 },
                 updated_at_ms: now_ms,
+                dom_sig: dom_sig.trim(),
+                policy_version: pv,
+                role: "",
             }
             c.entries.push(next.clone())
             next

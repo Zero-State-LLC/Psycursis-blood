@@ -494,3 +494,67 @@ test "CdpSession fails fast on Inspector.detached target_closed and recv_text_ti
         assert got_closed_err
     }
 }
+
+test "decide_fetch_action handles mock fulfill, fault fail, continue, and delay clamping" {
+    assert url_matches_pattern("https://api.example.com/v1/items", "https://api.example.com/*")
+    assert url_matches_pattern("https://api.example.com/v1/items", "*items")
+    assert !url_matches_pattern("https://other.example.com/v1/items", "https://api.example.com/*")
+    assert url_matches_pattern("http://localhost:8080/a", "*")
+
+    let mocks: Vec<CdpMockRule> = [
+        CdpMockRule {
+            url_pattern: "*/api/mock*",
+            status: 201u16,
+            body: "{\"ok\":true}",
+            content_type: "application/json",
+            delay_ms: 99_999u64,
+        },
+    ]
+    let faults: Vec<CdpFaultRule> = [
+        CdpFaultRule {
+            url_pattern: "*/api/*",
+            status: 503u16,
+            error_reason: "ConnectionReset",
+            delay_ms: 25u64,
+        },
+    ]
+
+    // Mock takes priority over overlapping fault rule and clamps delay to 5000ms.
+    let d_mock = decide_fetch_action("req-1", "http://local/api/mock?x=1", mocks.view_of(), faults.view_of())
+    assert d_mock.kind == "fulfill"
+    assert d_mock.request_id == "req-1"
+    assert d_mock.status == 201u16
+    assert d_mock.body == "{\"ok\":true}"
+    assert d_mock.delay_ms == 5000u64
+
+    // Non-mocked fault URL fails with configured error reason.
+    let d_fail = decide_fetch_action("req-2", "http://local/api/fail", mocks.view_of(), faults.view_of())
+    assert d_fail.kind == "fail"
+    assert d_fail.error_reason == "ConnectionReset"
+    assert d_fail.delay_ms == 25u64
+
+    // Unmatched URL continues so it never hangs.
+    let d_cont = decide_fetch_action("req-3", "http://local/static/app.js", mocks.view_of(), faults.view_of())
+    assert d_cont.kind == "continue"
+    assert d_cont.request_id == "req-3"
+}
+
+test "parse_ax_tree_nodes and merge_ax_into_dom enrich DOM with AX semantics" {
+    let ax_raw = r#"{"nodes":[{"nodeId":"1","ignored":true,"role":{"value":"generic"}},{"nodeId":"2","ignored":false,"role":{"value":"button"},"name":{"value":"Approve"},"value":{"value":""}},{"nodeId":"3","ignored":false,"role":{"value":"textbox"},"name":{"value":"Query"},"value":{"value":"alpha"}}]}"#
+    let ax_nodes = parse_ax_tree_nodes(ax_raw)
+    assert ax_nodes.len() == 2u64
+    assert ax_nodes[0].role == "button"
+    assert ax_nodes[0].label == "Approve"
+    assert ax_nodes[1].value == .Some("alpha")
+
+    let dom_els: Vec<psy_domain.DomElement> = [
+        psy_domain.DomElement { ref_id: "e1", role: "div", tag: "div", label: "Approve", x: 100.0, y: 50.0, width: 80.0, height: 32.0, in_viewport: true },
+        psy_domain.DomElement { ref_id: "e2", role: "input", tag: "input", label: "Query", x: 200.0, y: 50.0, width: 120.0, height: 30.0, in_viewport: true },
+    ]
+    let merged = merge_ax_into_dom(dom_els.view_of(), ax_nodes.view_of())
+    assert merged.len() == 2u64
+    assert merged[0].ax_role == "button"
+    assert merged[1].value == .Some("alpha")
+    let snap = psy_domain.format_ax_snapshot(merged.view_of(), false, true, .None, 20u64, "http://local", "Test")
+    assert snap.ax_text.contains("Approve")
+}

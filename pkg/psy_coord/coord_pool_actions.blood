@@ -807,7 +807,7 @@ priv fn handle_desktop_sort_action(
     fail psy_types.PsyError.invalid("unknown desktop_sort mode '$mode'")
 }
 
-priv fn handle_desktop_windows_action(item: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { psy_types.PsyError } {
+priv fn handle_desktop_windows_action(item: str, state_dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { psy_types.PsyError } {
     let mode = json_str(item, "mode", "run")
     let windows = json_str_array(item, "windows")
     let controls = json_str_array(item, "controls")
@@ -862,6 +862,7 @@ priv fn handle_desktop_windows_action(item: str) -> str needs { std.sys.Env, std
         allow_destructive: json_bool(item, "allow_destructive", false),
         allow_modal: json_bool(item, "allow_modal", false),
         include_offscreen: json_bool(item, "include_offscreen", false),
+        state_dir: state_dir.clone(),
     }
     let adapter = psy_backends.WindowsDesktopUiaAdapter.default()
     adapter.execute(req)?
@@ -892,7 +893,7 @@ pub fn tool_cursor_batch(
             } else if act == "desktop_sort" {
                 handle_desktop_sort_action(item)?
             } else if act == "desktop_windows" {
-                handle_desktop_windows_action(item)?
+                handle_desktop_windows_action(item, c.state_dir)?
             } else if act == "webmcp_call" {
                 let tname = json_str(item, "tool_name", "")
                 let targs = match json_field_raw(item, "arguments") {
@@ -943,6 +944,12 @@ pub fn tool_cursor_batch(
     "{\"ok\":${errors == 0},\"count\":${actions.len()},\"errors\":$errors,\"results\":[${std.text.join(results, ",")}],\"observe\":$obs_json}"
 }
 
+/// Return `true` when CDP parallel drag should try multi-touch dispatch before pointer fallback.
+pub fn should_try_touch_first(cdp_mode: str) -> bool {
+    let m = psy_domain.ascii_lower(cdp_mode.trim())
+    m == "touch" || m == "hybrid"
+}
+
 pub fn tool_cursor_parallel_drag(
     mut c: Coordinator,
     args: str,
@@ -980,11 +987,27 @@ pub fn tool_cursor_parallel_drag(
         match move sess_opt {
             .Some(s_val) => {
                 let s = move s_val
+                let used_mode = "cdp_${psy_domain.escape_json_str(c.cdp_mode)}"
                 let res = try {
-                    if c.cdp_mode == "touch" {
-                        s.parallel_drag_touch(specs)?
+                    if should_try_touch_first(c.cdp_mode) {
+                        match try s.parallel_drag_touch(specs) {
+                            .Ok(d) => {
+                                used_mode = "cdp_touch"
+                                d
+                            },
+                            .Err(te) => {
+                                if !s.is_available() {
+                                    fail te
+                                }
+                                let pd = s.parallel_drag_pointer(specs)?
+                                used_mode = "cdp_pointer_fallback"
+                                pd
+                            },
+                        }
                     } else {
-                        s.parallel_drag_pointer(specs)?
+                        let pd = s.parallel_drag_pointer(specs)?
+                        used_mode = "cdp_pointer"
+                        pd
                     }
                 }
                 let became_closed = !s.is_available()
@@ -994,8 +1017,8 @@ pub fn tool_cursor_parallel_drag(
                         for i in 0..specs.len() {
                             update_cursor_pos(mut c, specs[i].cursor_id, specs[i].to_x, specs[i].to_y)
                         }
-                        emit_event(mut c, "parallel_drag", .None, "{\"tier\":\"cdp_browser\",\"mode\":\"cdp_${psy_domain.escape_json_str(c.cdp_mode)}\",\"count\":$dispatched}")
-                        return "{\"ok\":true,\"tier\":\"cdp_browser\",\"execution_mode\":\"cdp_${psy_domain.escape_json_str(c.cdp_mode)}\",\"count\":$dispatched,\"warning\":null}"
+                        emit_event(mut c, "parallel_drag", .None, "{\"tier\":\"cdp_browser\",\"mode\":\"$used_mode\",\"count\":$dispatched}")
+                        return "{\"ok\":true,\"tier\":\"cdp_browser\",\"execution_mode\":\"$used_mode\",\"count\":$dispatched,\"warning\":null}"
                     },
                     .Err(e) => {
                         if became_closed {
