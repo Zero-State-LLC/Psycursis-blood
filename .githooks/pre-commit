@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
+
+sh scripts/gates/g1_workspace.sh
+sh scripts/gates/g3_domain.sh
