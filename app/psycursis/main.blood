@@ -29,6 +29,7 @@ priv struct CliOpts {
     pub ag_ui_token: Option<str> = .None,
     pub watch_pawl: Option<str> = .None,
     pub worker: bool = false,
+    pub guest_agent: bool = false,
     pub browsers: u64 = 1u64,
     pub fleet: Option<str> = .None,
     pub join_url: Option<str> = .None,
@@ -128,6 +129,11 @@ priv fn parse_args(args: Vec<str>) -> CliOpts {
         }
         if a == "--worker" {
             o.worker = true
+            i = i + 1
+            continue
+        }
+        if a == "--guest-agent" {
+            o.guest_agent = true
             i = i + 1
             continue
         }
@@ -767,7 +773,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
         allow_insecure_remote: opts.allow_insecure_remote,
     }
 
-    let exit_code: u8 = if opts.transport == "http" {
+    let exit_code: u8 = if opts.guest_agent {
+        std.sys.Stdio.eprintln("psycursis: guest-agent mode active on http://${cfg.host}:${cfg.port} (/guest/delta, /guest/act)")
+        psy_mcp.run_http_server(mut coord, cfg)
+    } else if opts.transport == "http" {
         psy_mcp.run_http_server(mut coord, cfg)
     } else {
         psy_mcp.run_stdio_server(mut coord, cfg)

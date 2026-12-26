@@ -140,7 +140,12 @@ pub fn tool_swarm_step(
     push_bounded_f64(mut c.step_latencies_ms, step_elapsed_ms, 64u64)
     emit_event(mut c, "swarm_step", .None, "{\"step_index\":$step_idx,\"goals\":${goals.len()},\"escalated\":$escalated,\"elapsed_ms\":$step_elapsed_ms,\"cal_count\":${c.conformal_residuals.len()},\"budget_used\":${c.intervention_budget.used}}")
     let disp_field = if coherence_dispersion { "\"dispersion_applied\":$dispersion_applied," } else { "" }
-    "{\"ok\":true,${disp_field}\"step_index\":$step_idx,\"goal_count\":${goals.len()},\"escalated\":$escalated,\"elapsed_ms\":$step_elapsed_ms,\"cal_count\":${c.conformal_residuals.len()},\"budget_used\":${c.intervention_budget.used},\"budget_max\":${c.intervention_budget.max_interventions},\"results\":[${std.text.join(step_results, ",")}]}"
+    let cascade_field = if json_str_opt(args, "cascade_mode").is_some() {
+        "${platform_eval_cascade(mut c, args)},"
+    } else {
+        ""
+    }
+    "{\"ok\":true,${disp_field}${cascade_field}\"step_index\":$step_idx,\"goal_count\":${goals.len()},\"escalated\":$escalated,\"elapsed_ms\":$step_elapsed_ms,\"cal_count\":${c.conformal_residuals.len()},\"budget_used\":${c.intervention_budget.used},\"budget_max\":${c.intervention_budget.max_interventions},\"results\":[${std.text.join(step_results, ",")}]}"
 }
 
 pub fn tool_swarm_run(
@@ -249,8 +254,15 @@ pub fn tool_policy_set(mut c: Coordinator, args: str) -> str {
     if json_f64_opt(args, "default_lease_ttl_s") is .Some(ttl) {
         c.policy.default_lease_ttl_s = .Some(ttl)
     }
+    let has_platform_policy = json_field_raw(args, "capability_manifest").is_some() || json_bool_opt(args, "taint_enforcement").is_some()
+    platform_apply_policy(mut c, args)
     c.fleet_mesh.policy = c.policy.clone()
-    std.json.encode(c.policy)
+    let encoded = std.json.encode(c.policy).trim()
+    if has_platform_policy && encoded.len() >= 2u64 && encoded.ends_with("}") {
+        let prefix = encoded[0u64..(encoded.len() - 1u64)].clone()
+        return "$prefix,\"taint_enforcement\":${c.platform.taint_enabled},\"manifest_id\":\"${psy_domain.escape_json_str(c.platform.manifest.manifest_id)}\",\"allow_tainted_privileged_sink\":${c.platform.manifest.allow_tainted_privileged_sink}}"
+    }
+    encoded
 }
 
 pub fn tool_swarm_resume(
@@ -282,6 +294,9 @@ pub fn tool_trace_control(
     args: str,
 ) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "status"))
+    if handle_trace_platform_action(mut c, act, args) is .Some(res) {
+        return res?
+    }
     if act == "start" {
         c.trace.start(json_str_opt(args, "path"))
         return "{\"ok\":true,\"action\":\"start\",\"recording\":true}"
@@ -310,6 +325,55 @@ pub fn tool_swarm_fork(
     let branches = json_raw_array(args, "branches")
     let collapse = json_bool(args, "collapse_on_win", true)
     let split_lease = json_bool(args, "split_lease", false)
+    let fork_seats = json_bool(args, "fork_seats", false)
+    let seat_id_opt = json_str_opt(args, "seat_id")
+    let seat_fork_json = ""
+    if fork_seats {
+        let base_seat_id = match seat_id_opt {
+            .Some(sid) => sid.trim(),
+            .None => if c.platform.seat_fabric.seats.len() > 0u64 {
+                c.platform.seat_fabric.seats[0u64].seat_id.clone()
+            } else {
+                ""
+            },
+        }
+        if base_seat_id.is_empty() {
+            return "{\"ok\":false,\"fork_seats\":true,\"error\":\"fork_seats requires an existing 'seat_id'\"}"
+        }
+        let snap = match psy_domain.snapshot_seat(mut c.platform.seat_fabric, base_seat_id, "") {
+            .Ok(sn) => sn,
+            .Err(e) => return "{\"ok\":false,\"fork_seats\":true,\"error\":\"${psy_domain.escape_json_str(e)}\"}",
+        }
+        let _ = platform_record_receipt(mut c, "operator", "seat_snapshot", "fork_seats snapshot ${snap.seat_id}->${snap.snapshot_id}", base_seat_id, snap.snapshot_id, true)
+        let forked_ids: Vec<str> = []
+        let branch_count = if branches.len() > 0u64 { branches.len() } else { 1u64 }
+        for bi in 0..branch_count {
+            let new_sid = "${base_seat_id}-fork-${c.platform.seat_fabric.next_seat_seq}"
+            let fs = match psy_domain.fork_seat(mut c.platform.seat_fabric, snap.snapshot_id, new_sid, ":0", "", "") {
+                .Ok(seat) => seat,
+                .Err(e) => return "{\"ok\":false,\"fork_seats\":true,\"error\":\"${psy_domain.escape_json_str(e)}\"}",
+            }
+            let _ = platform_record_receipt(mut c, "operator", "seat_fork", "fork_seats ${snap.snapshot_id}->${fs.seat_id}", snap.snapshot_id, fs.seat_id, true)
+            forked_ids.push(fs.seat_id.clone())
+        }
+        let winner_json = "null"
+        let collapsed_ids: Vec<str> = []
+        if collapse && forked_ids.len() > 0u64 {
+            let win_req = json_u64(args, "winner_index", 0u64)
+            let win_idx = if win_req < forked_ids.len() { win_req } else { 0u64 }
+            let winner_id = forked_ids[win_idx].clone()
+            for li in 0..forked_ids.len() {
+                if li != win_idx {
+                    collapsed_ids.push(forked_ids[li].clone())
+                }
+            }
+            if psy_domain.collapse_fork(mut c.platform.seat_fabric, winner_id, collapsed_ids.view_of()) is .Ok(wseat) {
+                let _ = platform_record_receipt(mut c, "operator", "seat_collapse", "fork_seats collapse winner=${wseat.seat_id}", std.text.join(collapsed_ids, ","), wseat.seat_id, true)
+                winner_json = "\"${psy_domain.escape_json_str(wseat.seat_id)}\""
+            }
+        }
+        seat_fork_json = ",\"fork_seats\":true,\"base_seat_id\":\"${psy_domain.escape_json_str(base_seat_id)}\",\"snapshot_id\":\"${psy_domain.escape_json_str(snap.snapshot_id)}\",\"forked_seats\":${encode_str_array(forked_ids)},\"winner_seat_id\":$winner_json,\"collapsed_seats\":${encode_str_array(collapsed_ids)}"
+    }
     if !split_lease {
         let results: Vec<str> = []
         for i in 0..branches.len() {
@@ -318,8 +382,8 @@ pub fn tool_swarm_fork(
             let cid = if c.cursors.len() > 0 { c.cursors[i % c.cursors.len()].cursor_id } else { "c1" }
             results.push("{\"label\":\"${psy_domain.escape_json_str(label)}\",\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"status\":\"ready\"}")
         }
-        emit_event(mut c, "swarm_fork", .None, "{\"branches\":${branches.len()},\"collapse_on_win\":$collapse}")
-        return "{\"ok\":true,\"branch_count\":${branches.len()},\"collapse_on_win\":$collapse,\"branches\":[${std.text.join(results, ",")}]}"
+        emit_event(mut c, "swarm_fork", .None, "{\"branches\":${branches.len()},\"collapse_on_win\":$collapse,\"fork_seats\":$fork_seats}")
+        return "{\"ok\":true,\"branch_count\":${branches.len()},\"collapse_on_win\":$collapse$seat_fork_json,\"branches\":[${std.text.join(results, ",")}]}"
     }
 
     let bounds = match json_field_raw(args, "mitosis_bounds") {
@@ -368,8 +432,8 @@ pub fn tool_swarm_fork(
     if collapse {
         emit_event(mut c, "parcel.release", .None, release_payload)
     }
-    emit_event(mut c, "swarm_fork", .None, "{\"branches\":${branches.len()},\"collapse_on_win\":$collapse,\"split_lease\":true,\"mitosis_epoch\":$mitosis_epoch}")
-    "{\"ok\":true,\"branch_count\":${branches.len()},\"collapse_on_win\":$collapse,\"split_lease\":true,\"mitosis_epoch\":$mitosis_epoch,\"merged_seal\":$merged_seal_json,\"branches\":[${std.text.join(results, ",")}]}"
+    emit_event(mut c, "swarm_fork", .None, "{\"branches\":${branches.len()},\"collapse_on_win\":$collapse,\"split_lease\":true,\"mitosis_epoch\":$mitosis_epoch,\"fork_seats\":$fork_seats}")
+    "{\"ok\":true,\"branch_count\":${branches.len()},\"collapse_on_win\":$collapse,\"split_lease\":true,\"mitosis_epoch\":$mitosis_epoch,\"merged_seal\":$merged_seal_json$seat_fork_json,\"branches\":[${std.text.join(results, ",")}]}"
 }
 
 pub fn tool_swarm_relay(
@@ -542,6 +606,22 @@ pub fn tool_coop_set_human_bubble(mut c: Coordinator, args: str) -> str needs { 
     let now_ms = psy_storage.wall_timestamp_ms()
     c.human_bubble = psy_domain.HumanBubble { x, y, radius, active, updated_at_ms: now_ms }
     emit_event(mut c, "coop_human_bubble", .None, std.json.encode(c.human_bubble))
+    let hid_opt = json_str_opt(args, "human_id")
+    let rid_opt = json_str_opt(args, "room_id")
+    let dname_opt = json_str_opt(args, "display_name")
+    if hid_opt.is_some() || rid_opt.is_some() || dname_opt.is_some() {
+        let rid = match rid_opt { .Some(v) => v, .None => "default" }
+        let hid = match hid_opt { .Some(v) => v, .None => "human-1" }
+        let dname = match dname_opt { .Some(v) => v, .None => hid.clone() }
+        let role_raw = json_str(args, "role", "operator")
+        let color = json_str(args, "color", "#1d4ed8")
+        let room_res = platform_set_room_human_bubble(mut c, rid, hid, dname, role_raw, color, x, y, radius, active)
+        let encoded = std.json.encode(c.human_bubble).trim()
+        if encoded.len() >= 2u64 && encoded.ends_with("}") {
+            let prefix = encoded[0u64..(encoded.len() - 1u64)].clone()
+            return "$prefix,\"room_id\":\"${psy_domain.escape_json_str(rid)}\",\"human_id\":\"${psy_domain.escape_json_str(hid)}\",\"display_name\":\"${psy_domain.escape_json_str(dname)}\",\"room_state\":$room_res}"
+        }
+    }
     std.json.encode(c.human_bubble)
 }
 
@@ -660,11 +740,16 @@ pub fn tool_swarm_command(
 ) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { psy_types.PsyError } {
     let utt = json_str(args, "utterance", "")
     let parsed = psy_domain.parse_voice_command(utt)
+    let cascade_part = if json_str_opt(args, "cascade_mode").is_some() {
+        ",${platform_eval_cascade(mut c, args)}"
+    } else {
+        ""
+    }
     if parsed.intent == "native" && parsed.action == "bench" {
         let b = tool_course_benchmark(mut c, "{}")?
-        return "{\"ok\":true,\"parsed\":${std.json.encode(parsed)},\"result\":$b}"
+        return "{\"ok\":true,\"parsed\":${std.json.encode(parsed)},\"result\":$b$cascade_part}"
     }
-    "{\"ok\":true,\"parsed\":${std.json.encode(parsed)}}"
+    "{\"ok\":true,\"parsed\":${std.json.encode(parsed)}$cascade_part}"
 }
 
 pub fn tool_portal_teleport(
@@ -785,6 +870,9 @@ pub fn tool_fleet_manage(
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "status"))
+    if handle_fleet_platform_action(mut c, act, args) is .Some(res) {
+        return res?
+    }
     if act == "register_node" || act == "remove_node" || act == "health" {
         let mapped = if act == "register_node" { "register" } else if act == "remove_node" { "remove" } else { "health" }
         let parts: Vec<str> = [

@@ -240,6 +240,9 @@ pub fn tool_cdp_snapshot(
     let all_tabs = json_bool(args, "all_tabs", false)
     let save_base = json_str_opt(args, "save_baseline")
     let diff_base = json_str_opt(args, "diff_baseline")
+    let want_spatial = json_bool(args, "spatial", false)
+    let want_foveated = psy_domain.ascii_lower(json_str(args, "vision", "")) == "foveated"
+    let spatial_wid = json_str(args, "window_id", "0")
 
     let mode = "offline"
     let elements_json = c.last_dom_elements_json.clone()
@@ -335,9 +338,13 @@ pub fn tool_cdp_snapshot(
         return "{\"ok\":true,\"format\":\"webmcp\",\"mode\":\"$mode\",\"all_tabs\":$all_tabs,\"tools\":$webmcp_json}"
     }
     if fmt == "ax_compact" {
-        return "{\"ok\":true,\"format\":\"ax_compact\",\"mode\":\"$mode\",\"all_tabs\":$all_tabs,\"element_count\":${dom_els.len()},\"ax_text\":\"${psy_domain.escape_json_str(ax_text)}\",\"webmcp_tools\":$webmcp_json,\"diff\":$diff_json}"
+        let extra_sp = if want_spatial { ",\"spatial_nodes\":${platform_spatial_nodes_json(elements_json, spatial_wid)}" } else { "" }
+        let extra_fv = if want_foveated { ",\"foveated\":${platform_foveated_plan_json(mut c, args, elements_json)}" } else { "" }
+        return "{\"ok\":true,\"format\":\"ax_compact\",\"mode\":\"$mode\",\"all_tabs\":$all_tabs,\"element_count\":${dom_els.len()},\"ax_text\":\"${psy_domain.escape_json_str(ax_text)}\",\"webmcp_tools\":$webmcp_json,\"diff\":$diff_json$extra_sp$extra_fv}"
     }
-    "{\"ok\":true,\"format\":\"json\",\"mode\":\"$mode\",\"all_tabs\":$all_tabs,\"url\":\"${psy_domain.escape_json_str(page_url)}\",\"element_count\":${dom_els.len()},\"elements\":$elements_json,\"webmcp_tools\":$webmcp_json,\"diff\":$diff_json}"
+    let extra_sp = if want_spatial { ",\"spatial_nodes\":${platform_spatial_nodes_json(elements_json, spatial_wid)}" } else { "" }
+    let extra_fv = if want_foveated { ",\"foveated\":${platform_foveated_plan_json(mut c, args, elements_json)}" } else { "" }
+    "{\"ok\":true,\"format\":\"json\",\"mode\":\"$mode\",\"all_tabs\":$all_tabs,\"url\":\"${psy_domain.escape_json_str(page_url)}\",\"element_count\":${dom_els.len()},\"elements\":$elements_json,\"webmcp_tools\":$webmcp_json,\"diff\":$diff_json$extra_sp$extra_fv}"
 }
 
 pub fn tool_cdp_press_key(

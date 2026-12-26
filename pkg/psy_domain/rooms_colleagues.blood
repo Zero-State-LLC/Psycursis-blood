@@ -1,0 +1,622 @@
+namespace psy_domain
+
+/// Role governing takeover and multi-sig approval permissions inside a Room.
+@derive(Copy, Eq)
+pub enum HumanRole {
+    Operator,
+    Reviewer,
+    Observer,
+}
+
+/// Parse a role string into `HumanRole`, failing closed to `.Observer`.
+pub fn parse_human_role(raw: str) -> HumanRole {
+    let low = ascii_lower(raw.trim())
+    if low == "operator" {
+        .Operator
+    } else if low == "reviewer" {
+        .Reviewer
+    } else {
+        .Observer
+    }
+}
+
+/// Stable wire tag for a `HumanRole`.
+pub fn human_role_tag(role: HumanRole) -> str {
+    match role {
+        .Operator => "operator",
+        .Reviewer => "reviewer",
+        .Observer => "observer",
+    }
+}
+
+/// Per-human Yield Field inside a multiplayer Swarmsight Room.
+/// Named `RoomHumanBubble` to avoid colliding with single-operator `HumanBubble` in `swarm.blood`.
+pub struct RoomHumanBubble {
+    pub human_id: str,
+    pub display_name: str,
+    pub color: str,
+    pub x: f64,
+    pub y: f64,
+    pub radius: f64,
+    pub active: bool,
+    pub role: HumanRole,
+}
+
+priv fn is_outside_all_active_bubbles(x: f64, y: f64, bubbles: [RoomHumanBubble]) -> bool {
+    for i in 0..bubbles.len() {
+        let b = bubbles[i]
+        if !b.active {
+            continue
+        }
+        let r = finite_or_zero(b.radius)
+        if r <= 0.0 {
+            continue
+        }
+        if std.f64.hypot(x - finite_or_zero(b.x), y - finite_or_zero(b.y)) < r - 0.0001 {
+            return false
+        }
+    }
+    true
+}
+
+/// Push `(px, py)` radially outside every active `RoomHumanBubble` (up to 4 relaxation passes),
+/// with a deterministic orthogonal escape when overlapping collinear bubbles trap radial pushes.
+pub fn deflect_point_multi_bubble(
+    px: f64,
+    py: f64,
+    bubbles: [RoomHumanBubble],
+) -> (f64, f64) {
+    let x = finite_or_zero(px)
+    let y = finite_or_zero(py)
+    let max_r = 0.0
+    for _ in 0..4 {
+        let moved = false
+        for i in 0..bubbles.len() {
+            let b = bubbles[i]
+            if !b.active {
+                continue
+            }
+            let r = finite_or_zero(b.radius)
+            if r <= 0.0 {
+                continue
+            }
+            if r > max_r {
+                max_r = r
+            }
+            let bx = finite_or_zero(b.x)
+            let by = finite_or_zero(b.y)
+            let dx = x - bx
+            let dy = y - by
+            let dist = std.f64.hypot(dx, dy)
+            if dist < r {
+                if dist < 0.001 {
+                    x = bx + r
+                    y = by
+                } else {
+                    let scale = r / dist
+                    x = bx + dx * scale
+                    y = by + dy * scale
+                }
+                moved = true
+            }
+        }
+        if !moved {
+            break
+        }
+    }
+    if is_outside_all_active_bubbles(x, y, bubbles) {
+        return (x, y)
+    }
+    // Deterministic orthogonal escape if collinear overlapping bubbles caused radial oscillation.
+    let trap_idx: Option<u64> = .None
+    for i in 0..bubbles.len() {
+        let b = bubbles[i]
+        if !b.active {
+            continue
+        }
+        let r = finite_or_zero(b.radius)
+        if r > 0.0 && std.f64.hypot(x - finite_or_zero(b.x), y - finite_or_zero(b.y)) < r - 0.0001 {
+            trap_idx = .Some(i)
+            break
+        }
+    }
+    let ax = 1.0
+    let ay = 0.0
+    if trap_idx is .Some(ti) {
+        let tb = bubbles[ti]
+        let tbx = finite_or_zero(tb.x)
+        let tby = finite_or_zero(tb.y)
+        let best_d: f64 = -1.0
+        for j in 0..bubbles.len() {
+            if j == ti {
+                continue
+            }
+            let ob = bubbles[j]
+            if !ob.active || finite_or_zero(ob.radius) <= 0.0 {
+                continue
+            }
+            let odx = finite_or_zero(ob.x) - tbx
+            let ody = finite_or_zero(ob.y) - tby
+            let od = std.f64.hypot(odx, ody)
+            if od > 0.001 && (best_d < 0.0 || od < best_d) {
+                best_d = od
+                ax = odx / od
+                ay = ody / od
+            }
+        }
+    }
+    let nx = 0.0 - ay
+    let ny = ax
+    let base_step = if max_r > 0.0 { max_r } else { 1.0 }
+    for mult in 1..17 {
+        let step = base_step * mult.to_f64() * 0.5
+        let c1x = x + nx * step
+        let c1y = y + ny * step
+        if is_outside_all_active_bubbles(c1x, c1y, bubbles) {
+            return (c1x, c1y)
+        }
+        let c2x = x - nx * step
+        let c2y = y - ny * step
+        if is_outside_all_active_bubbles(c2x, c2y, bubbles) {
+            return (c2x, c2y)
+        }
+        let c3x = x + ax * step
+        let c3y = y + ay * step
+        if is_outside_all_active_bubbles(c3x, c3y, bubbles) {
+            return (c3x, c3y)
+        }
+        let c4x = x - ax * step
+        let c4y = y - ay * step
+        if is_outside_all_active_bubbles(c4x, c4y, bubbles) {
+            return (c4x, c4y)
+        }
+    }
+    (x, y)
+}
+
+/// Bounded cursor takeover lease state for collaborative Rooms.
+@derive(std.Json)
+pub struct TakeoverState {
+    pub cursor_id: str,
+    pub holder_id: str = "",
+    pub expires_at_ms: i64 = 0,
+    pub active: bool = false,
+}
+
+/// Request or renew a cursor takeover lease.
+/// Rejects `.Observer`, empty `human_id`, non-positive `ttl_ms`, and attempts to steal
+/// an active unexpired lease held by another human. Allows takeover after expiry.
+pub fn request_takeover(
+    state: TakeoverState,
+    human_id: str,
+    role: HumanRole,
+    now_ms: i64,
+    ttl_ms: i64,
+) -> TakeoverState fails { psy_types.PsyError } {
+    if role == .Observer {
+        fail psy_types.PsyError.permission("observer role cannot take over cursor '${state.cursor_id}'")
+    }
+    let hid = human_id.trim()
+    if hid.is_empty() {
+        fail psy_types.PsyError.invalid("human_id must be non-empty for takeover")
+    }
+    if ttl_ms <= 0 {
+        fail psy_types.PsyError.invalid("takeover ttl_ms must be positive")
+    }
+    if state.active && now_ms < state.expires_at_ms && state.holder_id != hid {
+        fail psy_types.PsyError.lease("cursor '${state.cursor_id}' takeover lease is held by '${state.holder_id}' until ${state.expires_at_ms}")
+    }
+    TakeoverState {
+        cursor_id: state.cursor_id.clone(),
+        holder_id: hid,
+        expires_at_ms: now_ms + ttl_ms,
+        active: true,
+    }
+}
+
+/// Hand back an active cursor takeover lease.
+/// Rejects non-holders before lease expiry; clears expired or matching leases.
+pub fn hand_back_takeover(
+    state: TakeoverState,
+    human_id: str,
+    now_ms: i64,
+) -> TakeoverState fails { psy_types.PsyError } {
+    if !state.active {
+        return TakeoverState {
+            cursor_id: state.cursor_id.clone(),
+            holder_id: state.holder_id.clone(),
+            expires_at_ms: state.expires_at_ms,
+            active: state.active,
+        }
+    }
+    if now_ms >= state.expires_at_ms {
+        return TakeoverState {
+            cursor_id: state.cursor_id.clone(),
+            holder_id: "",
+            expires_at_ms: 0,
+            active: false,
+        }
+    }
+    if state.holder_id != human_id.trim() {
+        fail psy_types.PsyError.lease("only lease holder '${state.holder_id}' can hand back cursor '${state.cursor_id}' before expiry")
+    }
+    TakeoverState {
+        cursor_id: state.cursor_id.clone(),
+        holder_id: "",
+        expires_at_ms: 0,
+        active: false,
+    }
+}
+
+/// K-of-N distinct-signer escalation state inside a collaborative Room.
+@derive(std.Json)
+pub struct MultiSigEscalation {
+    pub esc_id: str,
+    pub summary: str,
+    pub required_k: u64 = 2,
+    pub approvals: Vec<str> = [],
+    pub status: str = "pending",
+}
+
+priv fn vec_has_str(xs: [str], needle: str) -> bool {
+    for i in 0..xs.len() {
+        if xs[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+/// Record an approval on a `MultiSigEscalation`.
+/// Rejects `.Observer`, deduplicates `human_id`, and flips `status` to `"approved"`
+/// once distinct signer count reaches `required_k`.
+pub fn approve_multisig(
+    esc: MultiSigEscalation,
+    human_id: str,
+    role: HumanRole,
+) -> MultiSigEscalation fails { psy_types.PsyError } {
+    if role == .Observer {
+        fail psy_types.PsyError.permission("observer role cannot approve escalation '${esc.esc_id}'")
+    }
+    let hid = human_id.trim()
+    if hid.is_empty() {
+        fail psy_types.PsyError.invalid("human_id must be non-empty for multi-sig approval")
+    }
+    let approvals: Vec<str> = []
+    for i in 0..esc.approvals.len() {
+        let existing = esc.approvals[i].trim()
+        if !existing.is_empty() && !vec_has_str(approvals.view_of(), existing) {
+            approvals.push(existing)
+        }
+    }
+    if !vec_has_str(approvals.view_of(), hid) {
+        approvals.push(hid)
+    }
+    let req_k = if esc.required_k == 0u64 { 1u64 } else { esc.required_k }
+    let status = if approvals.len() >= req_k { "approved" } else { "pending" }
+    MultiSigEscalation {
+        esc_id: esc.esc_id.clone(),
+        summary: redact_sensitive_text(esc.summary),
+        required_k: req_k,
+        approvals,
+        status,
+    }
+}
+
+/// Screen-pinned spatial thread message inside a Swarmsight Room.
+@derive(std.Json)
+pub struct SpatialMessage {
+    pub msg_id: str,
+    pub author_id: str,
+    pub author_kind: str,
+    pub text: str,
+    pub x: Option<f64> = .None,
+    pub y: Option<f64> = .None,
+    pub ref_id: str = "",
+    pub cursor_id: str = "",
+    pub ts_ms: i64 = 0,
+}
+
+/// Construct a `SpatialMessage` with secrets redacted via `policy.blood`.
+pub fn make_spatial_message(
+    msg_id: str,
+    author_id: str,
+    author_kind: str,
+    text: str,
+    x: Option<f64>,
+    y: Option<f64>,
+    ref_id: str,
+    cursor_id: str,
+    ts_ms: i64,
+) -> SpatialMessage {
+    SpatialMessage {
+        msg_id: msg_id.trim(),
+        author_id: author_id.trim(),
+        author_kind: ascii_lower(author_kind.trim()),
+        text: redact_sensitive_text(text),
+        x,
+        y,
+        ref_id: ref_id.trim(),
+        cursor_id: cursor_id.trim(),
+        ts_ms,
+    }
+}
+
+/// Durable Colleague operational state.
+@derive(Copy, Eq)
+pub enum ColleagueStatus {
+    Idle,
+    Working,
+    WaitingHuman,
+    InCall,
+    Caged,
+}
+
+/// Stable wire tag for a `ColleagueStatus`.
+pub fn colleague_status_tag(status: ColleagueStatus) -> str {
+    match status {
+        .Idle => "idle",
+        .Working => "working",
+        .WaitingHuman => "waiting_human",
+        .InCall => "in_call",
+        .Caged => "caged",
+    }
+}
+
+/// Async inbox entry belonging to a durable Colleague.
+@derive(std.Json)
+pub struct ColleagueInboxItem {
+    pub item_id: str,
+    pub kind: str,
+    pub summary: str,
+    pub created_at_ms: i64 = 0,
+    pub resolved: bool = false,
+}
+
+/// Durable Colleague identity owning a dedicated Seat, credential profile, and inbox.
+pub struct ColleagueSeat {
+    pub colleague_id: str,
+    pub name: str,
+    pub role: str,
+    pub seat_id: str,
+    pub auth_profile_name: str,
+    pub memory_namespace: str,
+    pub status: ColleagueStatus,
+    pub current_task: str = "",
+    pub inbox: Vec<ColleagueInboxItem> = [],
+    pub active_call_id: Option<str> = .None,
+    pub updated_at_ms: i64 = 0,
+}
+
+/// Construct a new idle `ColleagueSeat`.
+pub fn new_colleague(
+    colleague_id: str,
+    name: str,
+    role: str,
+    seat_id: str,
+    auth_profile_name: str,
+    memory_namespace: str,
+    now_ms: i64,
+) -> ColleagueSeat {
+    ColleagueSeat {
+        colleague_id: colleague_id.trim(),
+        name: name.trim(),
+        role: role.trim(),
+        seat_id: seat_id.trim(),
+        auth_profile_name: auth_profile_name.trim(),
+        memory_namespace: memory_namespace.trim(),
+        status: .Idle,
+        current_task: "",
+        inbox: [],
+        active_call_id: .None,
+        updated_at_ms: now_ms,
+    }
+}
+
+priv fn clone_inbox(items: [ColleagueInboxItem]) -> Vec<ColleagueInboxItem> {
+    let out: Vec<ColleagueInboxItem> = Vec.with_capacity<ColleagueInboxItem>(items.len())
+    for i in 0..items.len() {
+        let item = items[i]
+        out.push(ColleagueInboxItem {
+            item_id: item.item_id.clone(),
+            kind: item.kind.clone(),
+            summary: item.summary.clone(),
+            created_at_ms: item.created_at_ms,
+            resolved: item.resolved,
+        })
+    }
+    out
+}
+
+priv fn clone_opt_str(opt: Option<str>) -> Option<str> {
+    match opt {
+        .Some(s) => .Some(s.clone()),
+        .None => .None,
+    }
+}
+
+/// Assign a task to a Colleague, redacting secrets in the task text.
+/// Rejects assignment while the Colleague is `.Caged`.
+pub fn assign_colleague_task(
+    seat: ColleagueSeat,
+    task: str,
+    now_ms: i64,
+) -> ColleagueSeat fails { psy_types.PsyError } {
+    if seat.status == .Caged {
+        fail psy_types.PsyError.policy("cannot assign task to caged colleague '${seat.colleague_id}'")
+    }
+    let clean_task = redact_sensitive_text(task.trim())
+    let next_status = if seat.status == .InCall { ColleagueStatus.InCall } else { ColleagueStatus.Working }
+    ColleagueSeat {
+        colleague_id: seat.colleague_id.clone(),
+        name: seat.name.clone(),
+        role: seat.role.clone(),
+        seat_id: seat.seat_id.clone(),
+        auth_profile_name: seat.auth_profile_name.clone(),
+        memory_namespace: seat.memory_namespace.clone(),
+        status: next_status,
+        current_task: clean_task,
+        inbox: clone_inbox(seat.inbox.view_of()),
+        active_call_id: clone_opt_str(seat.active_call_id),
+        updated_at_ms: now_ms,
+    }
+}
+
+/// Append a secret-redacted item to a Colleague's async inbox.
+/// Escalation or question items transition `.Idle` / `.Working` to `.WaitingHuman`.
+pub fn post_colleague_inbox(
+    seat: ColleagueSeat,
+    item_id: str,
+    kind: str,
+    summary: str,
+    now_ms: i64,
+) -> ColleagueSeat {
+    let norm_kind = ascii_lower(kind.trim())
+    let next_inbox = clone_inbox(seat.inbox.view_of())
+    next_inbox.push(ColleagueInboxItem {
+        item_id: item_id.trim(),
+        kind: norm_kind.clone(),
+        summary: redact_sensitive_text(summary),
+        created_at_ms: now_ms,
+        resolved: false,
+    })
+    let needs_human = norm_kind == "escalation" || norm_kind == "question"
+    let next_status = if needs_human && seat.status != .Caged && seat.status != .InCall {
+        ColleagueStatus.WaitingHuman
+    } else {
+        seat.status
+    }
+    ColleagueSeat {
+        colleague_id: seat.colleague_id.clone(),
+        name: seat.name.clone(),
+        role: seat.role.clone(),
+        seat_id: seat.seat_id.clone(),
+        auth_profile_name: seat.auth_profile_name.clone(),
+        memory_namespace: seat.memory_namespace.clone(),
+        status: next_status,
+        current_task: seat.current_task.clone(),
+        inbox: next_inbox,
+        active_call_id: clone_opt_str(seat.active_call_id),
+        updated_at_ms: now_ms,
+    }
+}
+
+/// Mark a Colleague inbox item resolved. When no unresolved items remain and
+/// status was `.WaitingHuman`, transition back to `.Working` (if tasked) or `.Idle`.
+pub fn resolve_colleague_inbox(
+    seat: ColleagueSeat,
+    item_id: str,
+    now_ms: i64,
+) -> ColleagueSeat {
+    let target = item_id.trim()
+    let updated_inbox: Vec<ColleagueInboxItem> = Vec.with_capacity<ColleagueInboxItem>(seat.inbox.len())
+    let unresolved_count: u64 = 0u64
+    for i in 0..seat.inbox.len() {
+        let item = seat.inbox[i]
+        let is_resolved = item.resolved || item.item_id == target
+        if !is_resolved {
+            unresolved_count += 1u64
+        }
+        updated_inbox.push(ColleagueInboxItem {
+            item_id: item.item_id.clone(),
+            kind: item.kind.clone(),
+            summary: item.summary.clone(),
+            created_at_ms: item.created_at_ms,
+            resolved: is_resolved,
+        })
+    }
+    let next_status = if seat.status == .WaitingHuman && unresolved_count == 0u64 {
+        if seat.current_task.is_empty() { ColleagueStatus.Idle } else { ColleagueStatus.Working }
+    } else {
+        seat.status
+    }
+    ColleagueSeat {
+        colleague_id: seat.colleague_id.clone(),
+        name: seat.name.clone(),
+        role: seat.role.clone(),
+        seat_id: seat.seat_id.clone(),
+        auth_profile_name: seat.auth_profile_name.clone(),
+        memory_namespace: seat.memory_namespace.clone(),
+        status: next_status,
+        current_task: seat.current_task.clone(),
+        inbox: updated_inbox,
+        active_call_id: clone_opt_str(seat.active_call_id),
+        updated_at_ms: now_ms,
+    }
+}
+
+/// Join a virtual A/V call with a Colleague. Rejects empty `call_id` or `.Caged` state.
+pub fn colleague_join_call(
+    seat: ColleagueSeat,
+    call_id: str,
+    now_ms: i64,
+) -> ColleagueSeat fails { psy_types.PsyError } {
+    if seat.status == .Caged {
+        fail psy_types.PsyError.policy("caged colleague '${seat.colleague_id}' cannot join call")
+    }
+    let cid = call_id.trim()
+    if cid.is_empty() {
+        fail psy_types.PsyError.invalid("call_id must be non-empty")
+    }
+    ColleagueSeat {
+        colleague_id: seat.colleague_id.clone(),
+        name: seat.name.clone(),
+        role: seat.role.clone(),
+        seat_id: seat.seat_id.clone(),
+        auth_profile_name: seat.auth_profile_name.clone(),
+        memory_namespace: seat.memory_namespace.clone(),
+        status: .InCall,
+        current_task: seat.current_task.clone(),
+        inbox: clone_inbox(seat.inbox.view_of()),
+        active_call_id: .Some(cid),
+        updated_at_ms: now_ms,
+    }
+}
+
+/// Leave any active virtual A/V call, restoring `.Working` (if tasked) or `.Idle`.
+pub fn colleague_leave_call(seat: ColleagueSeat, now_ms: i64) -> ColleagueSeat {
+    let next_status = if seat.status == .InCall {
+        if seat.current_task.is_empty() { ColleagueStatus.Idle } else { ColleagueStatus.Working }
+    } else {
+        seat.status
+    }
+    ColleagueSeat {
+        colleague_id: seat.colleague_id.clone(),
+        name: seat.name.clone(),
+        role: seat.role.clone(),
+        seat_id: seat.seat_id.clone(),
+        auth_profile_name: seat.auth_profile_name.clone(),
+        memory_namespace: seat.memory_namespace.clone(),
+        status: next_status,
+        current_task: seat.current_task.clone(),
+        inbox: clone_inbox(seat.inbox.view_of()),
+        active_call_id: .None,
+        updated_at_ms: now_ms,
+    }
+}
+
+/// Honest virtual A/V loopback hardware probe descriptor.
+@derive(std.Json)
+pub struct AvPipeProbe {
+    pub available: bool = false,
+    pub platform: str = "",
+    pub video_device: str = "",
+    pub audio_device: str = "",
+    pub status: str = "av_pipe_unavailable",
+    pub reason: str = "",
+}
+
+/// Return an honest unavailable probe report when no host virtual camera/audio pipe exists.
+/// Never fabricates hardware availability.
+pub fn unavailable_host_av_pipe(platform: str) -> AvPipeProbe {
+    let p = platform.trim()
+    let norm = if p.is_empty() { "unknown" } else { p }
+    AvPipeProbe {
+        available: false,
+        platform: norm.clone(),
+        video_device: "",
+        audio_device: "",
+        status: "av_pipe_unavailable",
+        reason: "no virtual camera or audio loopback device detected on $norm",
+    }
+}
