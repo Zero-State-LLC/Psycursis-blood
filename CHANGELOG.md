@@ -2,6 +2,14 @@
 
 All notable changes to `Psycursis-blood` are documented in this file.
 
+## [Unreleased] — 2027 CUA Platform, `--guest-agent` & Matt Pocock Setup (`#15`, `#16`)
+
+### Added
+- **5 pure `caps: []` 2027 domain modules (`pkg/psy_domain/`):** `spatial_graph.blood` (`@w:e` refs, Foveated Tile planner, settle oracle, tx batch validator), `seat_fabric.blood` (CoW snapshot/fork/collapse + `/guest/delta` builder), `taint_firewall.blood` (provenance taint + `CapabilityManifest` + pure SHA-256 `ReceiptChain`, empty-origin allowlist closed), `shadow_cascade.blood` (pre-disk exclusion/redaction, reflex distillation, DAgger SFT/DPO with `chosen != rejected`, 3-tier Cognitive Cascade), and `rooms_colleagues.blood` (`RoomHumanBubble` multi-bubble radial+orthogonal deflection, 5s takeover RBAC, `K-of-N` multi-sig, Colleague inbox/call lifecycle, honest `av_pipe_unavailable` probe).
+- **Coordinator, HTTP & `--guest-agent` integration (`pkg/psy_coord/coord_platform.blood`, `pkg/psy_mcp/http_server.blood`, `app/psycursis/main.blood`):** Wired additive `fleet_manage` (`seat_*`/`colleague_*`), `trace_control` (`receipts`/`verify_receipts`/`export_proof`/`shadow_*`/`dagger_record`/`export_dagger`), `policy_set`, `swarm_fork(fork_seats=true, seat_id=...)`, `swarm_step`/`swarm_command(cascade_mode=...)`, `cursor_batch(mode="tx")`, `window_state`/`cdp_snapshot(spatial/vision)`, 60s sliding rate/fanout tracking, `shadow_recording` gate (`0.985` default SSIM), atomic `export_proof` via `psy_storage`, Bearer-only `/rooms/*` (`404` on unknown rooms, registered-role anti-spoofing), `/control/{receipts,colleagues,seats}`, `/guest/{delta,act}`, and `--guest-agent`.
+- **Swarmsight `/watch` multiplayer chrome (`pkg/psy_domain/overlay_watch.blood`):** Added `#rooms-bar`, `#receipt-badge`, spatial thread panel, and 5s takeover/hand-back controls gated on successful connect (`0` unsafe DOM sinks, `0` forbidden UI labels).
+- **Matt Pocock setup & verification:** Added `GLOSSARY.md`, `CODING_STANDARDS.md`, `docs/adr/0001..0004-*.md`, `docs/specs/01..06-*.md`, `.claude/hooks/block-dangerous-git.sh` + `.claude/settings.json`, and `.githooks/pre-commit`. Verified **`157/157`** release tests and green `blood-gates`, `windows-gates`, and `pawl-blood-ratchet` CI.
+
 ## v9.2.3 — Anomaly Blood 0.0.23 Toolchain Upgrade
 
 ### Toolchain & CI

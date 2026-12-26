@@ -75,4 +75,14 @@ All four `v9.2.0` math kernels are wired opt-in through existing tool parameters
 - **`vision_predict_intercept`:** Parses nested `roi: {x, y, w, h}`, clamps safely inside image dimensions, and emits `intercept: {x, y}` alongside flat `pred_x`/`pred_y`.
 - **`cdp_locate_healed`:** Refreshes live DOM when `elements` is omitted on a live CDP session and accepts `selector`/`text` anchor aliases alongside `css_path`/`label`.
 
+## 2027 CUA Platform & `--guest-agent` Additions (`#15`, `#16`, Same 75 Tools)
+
+All new capabilities attach additively without modifying `pkg/psy_mcp/catalog.blood` (`mcp_tool_count == 75`):
+
+- **`fleet_manage`:** `seat_provision`, `seat_snapshot`, `seat_fork`, `seat_collapse`, `seat_retire`, `seat_list`, `colleague_create`, `colleague_list`, `colleague_assign`, `colleague_inbox`, `colleague_call`.
+- **`trace_control`:** `receipts`, `verify_receipts`, `export_proof` (atomic file write when `path` provided), `shadow_start`, `shadow_event` (gated on `shadow_recording`, default `0.985` SSIM), `shadow_stop`, `shadow_distill`, `dagger_record`, `export_dagger`.
+- **`policy_set`:** Additive `capability_manifest`, `taint_enforcement` (scopes taint checks only — denied origins, allowlists, and rate/fanout limits stay enforced).
+- **`cursor_batch` / `window_state` / `cdp_snapshot` / `swarm_fork` / `swarm_step` / `swarm_command` / `coop_set_human_bubble`:** Additive `mode="tx"`, `on_fail`, `spatial=true`, `vision="foveated"`, `seat_id` + `fork_seats=true`, `cascade_mode`, and `human_id` / `room_id` / `display_name`.
+- **Bearer-only HTTP routes (`pkg/psy_mcp/http_server.blood`, `?token=` → `401`):** `GET/POST /rooms`, `POST /rooms/<id>/{presence,thread,takeover,approve}` (`404` on unknown rooms, registered-role anti-spoofing, 5s default takeover TTL), `GET /control/receipts`, `GET/POST /control/colleagues`, `GET/POST /control/seats`, and `--guest-agent` (`GET /guest/delta`, `POST /guest/act`).
+
 Exact parameter schemas for all 75 tools live in `pkg/psy_mcp/catalog.blood` and are emitted directly by `tools/list`.
