@@ -1,5 +1,5 @@
 # Cross-OS release workflow for Psycursis-blood.
-# Builds SHA256-pinned anomalyco/blood v0.0.22 native release binaries across
+# Builds SHA256-pinned anomalyco/blood v0.0.23 native release binaries across
 # linux-x86_64, linux-arm64, macos-arm64, and windows-x86_64, smoke-checks
 # --version on every binary, generates SHA256SUMS.txt, and publishes the
 # GitHub Release on v* tags.
@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 env:
-  ANOMALY_BLOOD_VERSION: "0.0.22"
+  ANOMALY_BLOOD_VERSION: "0.0.23"
 
 jobs:
   build-blood:
@@ -29,22 +29,22 @@ jobs:
           - os: ubuntu-latest
             target: linux-x86_64
             archive_ext: tar.gz
-            sha256: "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b"
+            sha256: "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
             output_name: psycursis-blood-linux-x86_64
           - os: ubuntu-24.04-arm
             target: linux-arm64
             archive_ext: tar.gz
-            sha256: "2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468"
+            sha256: "d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e"
             output_name: psycursis-blood-linux-arm64
           - os: macos-latest
             target: macos-arm64
             archive_ext: tar.gz
-            sha256: "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4"
+            sha256: "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355"
             output_name: psycursis-blood-macos-arm64
           - os: windows-latest
             target: windows-x86_64
             archive_ext: zip
-            sha256: "52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff"
+            sha256: "5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc"
             output_name: psycursis-blood-windows-x86_64.exe
 
     steps:

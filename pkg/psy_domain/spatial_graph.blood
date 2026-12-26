@@ -1,0 +1,305 @@
+namespace psy_domain
+
+/// Unified addressable node across browser tabs, Electron apps, and native windows.
+@derive(std.Json)
+pub struct SpatialNode {
+    pub ref_id: str,
+    pub window_id: str,
+    pub node_id: str,
+    pub app: str,
+    pub title: str,
+    pub role: str,
+    pub label: str,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub z_order: i32,
+    pub enabled: bool,
+    pub focused: bool,
+}
+
+/// Rectangular visual region used for Foveated Tile planning.
+@derive(Copy, std.Json)
+pub struct FoveatedRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// Supported step kinds inside a transactional conditional batch.
+@derive(Copy, Eq)
+pub enum TxStepKind {
+    Act,
+    IfPresent,
+    Settle,
+    Expect,
+    Extract,
+}
+
+/// Validation status for a transactional conditional batch plan.
+@derive(Copy, Eq)
+pub enum TxPlanStatus {
+    Ready,
+    Invalid,
+}
+
+priv fn sg_is_finite(v: f64) -> bool {
+    v == v && v != 1.0 / 0.0 && v != -1.0 / 0.0
+}
+
+priv fn sg_finite_or_zero(v: f64) -> f64 {
+    if sg_is_finite(v) { v } else { 0.0 }
+}
+
+priv fn sg_rect_area(r: FoveatedRect) -> f64 {
+    if r.w > 0.0 && r.h > 0.0 { r.w * r.h } else { 0.0 }
+}
+
+priv fn sg_rects_overlap(a: FoveatedRect, b: FoveatedRect) -> bool {
+    a.x <= b.x + b.w
+        && b.x <= a.x + a.w
+        && a.y <= b.y + b.h
+        && b.y <= a.y + a.h
+}
+
+priv fn sg_merge_rects(a: FoveatedRect, b: FoveatedRect) -> FoveatedRect {
+    let min_x = std.f64.min(a.x, b.x)
+    let min_y = std.f64.min(a.y, b.y)
+    let max_x = std.f64.max(a.x + a.w, b.x + b.w)
+    let max_y = std.f64.max(a.y + a.h, b.y + b.h)
+    FoveatedRect {
+        x: min_x,
+        y: min_y,
+        w: std.f64.max(0.0, max_x - min_x),
+        h: std.f64.max(0.0, max_y - min_y),
+    }
+}
+
+priv fn sg_cmp_rect_area_desc(a: FoveatedRect, b: FoveatedRect) -> std.Ordering {
+    let aa = sg_rect_area(a)
+    let ab = sg_rect_area(b)
+    if aa > ab {
+        .Less
+    } else if aa < ab {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+/// Format a unified Spatial Graph reference `@w<window_id>:e<node_id>`.
+pub fn spatial_ref(window_id: str, node_id: str) -> str {
+    "@w${window_id}:e${node_id}"
+}
+
+/// Return the index of the topmost node covering `(px, py)`.
+/// Highest `z_order` wins; ties break in favor of the later index.
+pub fn spatial_hit_test(nodes: [SpatialNode], px: f64, py: f64) -> Option<u64> {
+    if !sg_is_finite(px) || !sg_is_finite(py) {
+        return .None
+    }
+    let best: Option<u64> = .None
+    let best_z: i32 = 0
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        if !sg_is_finite(n.x) || !sg_is_finite(n.y) || !sg_is_finite(n.w) || !sg_is_finite(n.h) {
+            continue
+        }
+        if n.w < 0.0 || n.h < 0.0 {
+            continue
+        }
+        let inside = px >= n.x && px <= n.x + n.w && py >= n.y && py <= n.y + n.h
+        if !inside {
+            continue
+        }
+        if best is .None {
+            best = .Some(i)
+            best_z = n.z_order
+        } else if n.z_order >= best_z {
+            best = .Some(i)
+            best_z = n.z_order
+        }
+    }
+    best
+}
+
+/// Return the index of the node whose bounding rectangle is nearest to `(px, py)`.
+/// Distance is Euclidean from `(px, py)` to the clamped point on each node rect;
+/// ties break in favor of higher `z_order`, then later index.
+pub fn spatial_nearest(nodes: [SpatialNode], px: f64, py: f64) -> Option<u64> {
+    if !sg_is_finite(px) || !sg_is_finite(py) || nodes.len() == 0u64 {
+        return .None
+    }
+    let best: Option<u64> = .None
+    let best_dist: f64 = 0.0
+    let best_z: i32 = 0
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        if !sg_is_finite(n.x) || !sg_is_finite(n.y) || !sg_is_finite(n.w) || !sg_is_finite(n.h) {
+            continue
+        }
+        let w = std.f64.max(0.0, n.w)
+        let h = std.f64.max(0.0, n.h)
+        let cx = std.f64.clamp(px, n.x, n.x + w)
+        let cy = std.f64.clamp(py, n.y, n.y + h)
+        let d = std.f64.hypot(px - cx, py - cy)
+        if best is .None {
+            best = .Some(i)
+            best_dist = d
+            best_z = n.z_order
+        } else if d < best_dist || (d == best_dist && n.z_order >= best_z) {
+            best = .Some(i)
+            best_dist = d
+            best_z = n.z_order
+        }
+    }
+    best
+}
+
+/// Plan disjoint Foveated Tiles from raw changed/targeted rects:
+/// pad each rect, clamp to `[0, img_w] x [0, img_h]`, iteratively merge overlaps,
+/// keep up to `max_tiles` largest tiles, and return `(tiles, union_area_ratio)`.
+pub fn plan_foveated_tiles(
+    rects: [FoveatedRect],
+    img_w: f64,
+    img_h: f64,
+    pad_px: f64,
+    max_tiles: u64,
+) -> (Vec<FoveatedRect>, f64) {
+    let empty: Vec<FoveatedRect> = []
+    if !sg_is_finite(img_w) || !sg_is_finite(img_h) || img_w <= 0.0 || img_h <= 0.0 {
+        return (empty, 0.0)
+    }
+    if rects.len() == 0u64 || max_tiles == 0u64 {
+        return (empty, 0.0)
+    }
+    let pad = std.f64.max(0.0, sg_finite_or_zero(pad_px))
+    let working: Vec<FoveatedRect> = []
+    for i in 0..rects.len() {
+        let r = rects[i]
+        if !sg_is_finite(r.x) || !sg_is_finite(r.y) || !sg_is_finite(r.w) || !sg_is_finite(r.h) {
+            continue
+        }
+        if r.w <= 0.0 || r.h <= 0.0 {
+            continue
+        }
+        let x0 = std.f64.clamp(r.x - pad, 0.0, img_w)
+        let y0 = std.f64.clamp(r.y - pad, 0.0, img_h)
+        let x1 = std.f64.clamp(r.x + r.w + pad, 0.0, img_w)
+        let y1 = std.f64.clamp(r.y + r.h + pad, 0.0, img_h)
+        if x1 > x0 && y1 > y0 {
+            working.push(FoveatedRect {
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+            })
+        }
+    }
+    if working.is_empty() {
+        return (working, 0.0)
+    }
+
+    // Iteratively merge overlapping/touching rectangles until a fixed point.
+    let changed = true
+    while changed {
+        changed = false
+        let next: Vec<FoveatedRect> = []
+        let used: Vec<bool> = []
+        for _ in 0..working.len() {
+            used.push(false)
+        }
+        for i in 0..working.len() {
+            if used[i] {
+                continue
+            }
+            let cur = working[i]
+            used[i] = true
+            let merged_any = true
+            while merged_any {
+                merged_any = false
+                for j in 0..working.len() {
+                    if used[j] {
+                        continue
+                    }
+                    if sg_rects_overlap(cur, working[j]) {
+                        cur = sg_merge_rects(cur, working[j])
+                        used[j] = true
+                        merged_any = true
+                        changed = true
+                    }
+                }
+            }
+            next.push(cur)
+        }
+        working = next
+    }
+
+    working.sort_by { a, b => sg_cmp_rect_area_desc(a, b) }
+    let kept: Vec<FoveatedRect> = []
+    let limit = if working.len() < max_tiles { working.len() } else { max_tiles }
+    let union_area: f64 = 0.0
+    for i in 0..limit {
+        let tile = working[i]
+        union_area = union_area + sg_rect_area(tile)
+        kept.push(tile)
+    }
+    let ratio = std.f64.clamp(union_area / (img_w * img_h), 0.0, 1.0)
+    (kept, ratio)
+}
+
+/// Evaluate one Wait-Settled Oracle frame observation.
+pub fn eval_settle_step(
+    inflight_requests: u32,
+    dom_mutated: bool,
+    ssim: f64,
+    mad: f64,
+    ssim_threshold: f64,
+    mad_threshold: f64,
+) -> bool {
+    if inflight_requests > 0u32 || dom_mutated {
+        return false
+    }
+    if !sg_is_finite(ssim) || !sg_is_finite(mad) {
+        return false
+    }
+    if !sg_is_finite(ssim_threshold) || !sg_is_finite(mad_threshold) {
+        return false
+    }
+    ssim >= ssim_threshold && mad <= mad_threshold
+}
+
+/// Stable wire tag for `TxStepKind`.
+pub fn tx_step_kind_tag(kind: TxStepKind) -> str {
+    match kind {
+        .Act => "act",
+        .IfPresent => "if_present",
+        .Settle => "settle",
+        .Expect => "expect",
+        .Extract => "extract",
+    }
+}
+
+/// Stable wire tag for `TxPlanStatus`.
+pub fn tx_plan_status_tag(status: TxPlanStatus) -> str {
+    match status {
+        .Ready => "ready",
+        .Invalid => "invalid",
+    }
+}
+
+/// Validate transactional batch count and `on_fail` policy.
+/// Valid `on_fail` values: `"rollback"`, `"delta_snap"`, `"abort"`.
+pub fn validate_tx_batch(step_count: u64, on_fail: str) -> Result<str, str> {
+    if step_count == 0u64 {
+        return .Err("empty_tx_batch")
+    }
+    let mode = ascii_lower(on_fail.trim())
+    if mode == "rollback" || mode == "delta_snap" || mode == "abort" {
+        .Ok(mode)
+    } else {
+        .Err("invalid_on_fail:${mode}")
+    }
+}

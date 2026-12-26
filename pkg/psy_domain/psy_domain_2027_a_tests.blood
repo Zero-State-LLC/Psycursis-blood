@@ -1,0 +1,271 @@
+namespace psy_domain
+
+test "spatial ref hit test z-order tie-break and nearest" {
+    assert spatial_ref("tab1", "42") == "@wtab1:e42"
+    let nodes: Vec<SpatialNode> = [
+        SpatialNode {
+            ref_id: spatial_ref("1", "1"),
+            window_id: "1",
+            node_id: "1",
+            app: "browser",
+            title: "Docs",
+            role: "panel",
+            label: "back",
+            x: 10.0, y: 10.0, w: 100.0, h: 100.0,
+            z_order: 1, enabled: true, focused: false,
+        },
+        SpatialNode {
+            ref_id: spatial_ref("1", "2"),
+            window_id: "1",
+            node_id: "2",
+            app: "browser",
+            title: "Docs",
+            role: "button",
+            label: "front",
+            x: 40.0, y: 40.0, w: 50.0, h: 50.0,
+            z_order: 5, enabled: true, focused: true,
+        },
+        SpatialNode {
+            ref_id: spatial_ref("1", "3"),
+            window_id: "1",
+            node_id: "3",
+            app: "browser",
+            title: "Docs",
+            role: "button",
+            label: "tie",
+            x: 40.0, y: 40.0, w: 50.0, h: 50.0,
+            z_order: 5, enabled: true, focused: false,
+        },
+        SpatialNode {
+            ref_id: spatial_ref("2", "1"),
+            window_id: "2",
+            node_id: "1",
+            app: "editor",
+            title: "Notes",
+            role: "textbox",
+            label: "far",
+            x: 300.0, y: 300.0, w: 80.0, h: 40.0,
+            z_order: 2, enabled: true, focused: false,
+        },
+    ]
+    assert spatial_hit_test(nodes.view_of(), 50.0, 50.0) == .Some(2u64)
+    assert spatial_hit_test(nodes.view_of(), 15.0, 15.0) == .Some(0u64)
+    assert spatial_hit_test(nodes.view_of(), 999.0, 999.0) == .None
+    assert spatial_nearest(nodes.view_of(), 295.0, 310.0) == .Some(3u64)
+    assert spatial_nearest(nodes.view_of(), 0.0, 0.0) == .Some(0u64)
+    let empty: Vec<SpatialNode> = []
+    assert spatial_nearest(empty.view_of(), 0.0, 0.0) == .None
+}
+
+test "foveated tile padding clamping merging and cap" {
+    let rects: Vec<FoveatedRect> = [
+        FoveatedRect { x: 10.0, y: 10.0, w: 30.0, h: 30.0 },
+        FoveatedRect { x: 35.0, y: 20.0, w: 30.0, h: 30.0 },
+        FoveatedRect { x: 180.0, y: 180.0, w: 50.0, h: 50.0 },
+        FoveatedRect { x: 0.0, y: 150.0, w: 20.0, h: 20.0 },
+    ]
+    let (tiles, ratio) = plan_foveated_tiles(rects.view_of(), 200.0, 200.0, 5.0, 2u64)
+    assert tiles.len() == 2u64
+    // Merged cluster: [5, 5, 65, 50] -> area 3250; clamped bottom-right: [175, 175, 25, 25] -> area 625
+    // Small rect [0, 145, 25, 30] -> area 750 (beats 625!). So kept = [3250, 750].
+    assert tiles[0].w * tiles[0].h == 3250.0
+    assert tiles[1].w * tiles[1].h == 750.0
+    assert std.f64.abs(ratio - 0.1) < 0.0001
+
+    let (capped, capped_ratio) = plan_foveated_tiles(rects.view_of(), 200.0, 200.0, 5.0, 1u64)
+    assert capped.len() == 1u64
+    assert std.f64.abs(capped_ratio - (3250.0 / 40000.0)) < 0.0001
+}
+
+test "wait settled oracle and tx batch validation" {
+    assert eval_settle_step(0u32, false, 0.998, 0.5, 0.995, 1.5)
+    assert !eval_settle_step(1u32, false, 0.999, 0.1, 0.995, 1.5)
+    assert !eval_settle_step(0u32, true, 0.999, 0.1, 0.995, 1.5)
+    assert !eval_settle_step(0u32, false, 0.90, 0.5, 0.995, 1.5)
+    assert !eval_settle_step(0u32, false, 0.998, 2.0, 0.995, 1.5)
+
+    assert tx_step_kind_tag(.Act) == "act"
+    assert tx_step_kind_tag(.IfPresent) == "if_present"
+    assert tx_step_kind_tag(.Settle) == "settle"
+    assert tx_step_kind_tag(.Expect) == "expect"
+    assert tx_step_kind_tag(.Extract) == "extract"
+    assert tx_plan_status_tag(.Ready) == "ready"
+    assert tx_plan_status_tag(.Invalid) == "invalid"
+
+    assert validate_tx_batch(3u64, "ROLLBACK") == .Ok("rollback")
+    assert validate_tx_batch(1u64, "delta_snap") == .Ok("delta_snap")
+    assert validate_tx_batch(2u64, "abort") == .Ok("abort")
+    assert validate_tx_batch(0u64, "rollback") is .Err(_)
+    assert validate_tx_batch(2u64, "ignore") is .Err(_)
+}
+
+test "seat fabric cow provision snapshot fork collapse retire" {
+    assert seat_provider_tag(.InMemory) == "in_memory"
+    assert seat_provider_tag(.DockerHeaded) == "docker_headed"
+    assert seat_provider_tag(.MicroVm) == "micro_vm"
+    assert seat_provider_tag(.Noca) == "noca"
+    assert seat_provider_tag(.RemoteMesh) == "remote_mesh"
+    assert seat_state_tag(.Ready) == "ready"
+    assert seat_state_tag(.Forked) == "forked"
+    assert seat_state_tag(.Snapshotted) == "snapshotted"
+    assert seat_state_tag(.Retired) == "retired"
+
+    let fabric = new_seat_fabric()
+    let base = match provision_seat(mut fabric, "seat-0", .InMemory, ":99", "http://127.0.0.1:9222", "http://127.0.0.1:8790") {
+        .Ok(s) => s,
+        .Err(e) => {
+            assert false
+            return
+        }
+    }
+    assert base.seat_id == "seat-0" && base.state == .Ready
+    assert provision_seat(mut fabric, "seat-0", .InMemory, ":99", "", "") is .Err(_)
+
+    let snap1 = match snapshot_seat(mut fabric, "seat-0", "snap-1") {
+        .Ok(s) => s,
+        .Err(e) => {
+            assert false
+            return
+        }
+    }
+    assert snap1.snapshot_id == "snap-1" && snap1.parent_snapshot_id == .None
+    let snap2 = match snapshot_seat(mut fabric, "seat-0", "") {
+        .Ok(s) => s,
+        .Err(e) => {
+            assert false
+            return
+        }
+    }
+    assert snap2.parent_snapshot_id == .Some("snap-1")
+
+    let f_a = match fork_seat(mut fabric, "snap-1", "seat-a", ":100", "", "") {
+        .Ok(s) => s,
+        .Err(e) => {
+            assert false
+            return
+        }
+    }
+    let f_b = match fork_seat(mut fabric, "snap-1", "seat-b", ":101", "", "") {
+        .Ok(s) => s,
+        .Err(e) => {
+            assert false
+            return
+        }
+    }
+    assert f_a.state == .Forked && f_a.parent_seat_id == .Some("seat-0")
+    assert f_b.snapshot_id == .Some("snap-1")
+    assert fork_seat(mut fabric, "missing", "seat-c", ":102", "", "") is .Err(_)
+
+    let losers: Vec<str> = ["seat-b"]
+    let winner = match collapse_fork(mut fabric, "seat-a", losers.view_of()) {
+        .Ok(s) => s,
+        .Err(e) => {
+            assert false
+            return
+        }
+    }
+    assert winner.seat_id == "seat-a" && winner.state == .Ready
+    assert winner.parent_seat_id == .Some("seat-0")
+
+    let found_b = find_seat(fabric, "seat-b")
+    assert found_b is .Some(sb) && sb.state == .Retired
+    let retired_a = match retire_seat(mut fabric, "seat-a") {
+        .Ok(s) => s,
+        .Err(e) => {
+            assert false
+            return
+        }
+    }
+    assert retired_a.state == .Retired
+    assert snapshot_seat(mut fabric, "seat-a", "snap-after") is .Err(_)
+
+    let delta = build_guest_delta_json("seat\"0", 3u64, 0.25126, 7u64, true)
+    assert delta.contains("\"seat_id\":\"seat\\\"0\"")
+    assert delta.contains("\"tile_count\":3")
+    assert delta.contains("\"token_ratio\":0.2513")
+    assert delta.contains("\"ax_delta_count\":7")
+    assert delta.contains("\"pawl_caged\":true")
+}
+
+test "taint firewall nist sha256 vectors and receipt chain tamper detection" {
+    // NIST FIPS 180-4 / RFC 6234 SHA-256 vectors (reusing psy_domain.sha256_hex)
+    assert sha256_hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+    // Trust ordering and join
+    assert trust_rank(.TrustedLocal) > trust_rank(.InternalApp)
+    assert trust_rank(.InternalApp) > trust_rank(.UntrustedWeb)
+    assert trust_rank(.UntrustedWeb) > trust_rank(.ExternalMsg)
+    assert join_trust(.TrustedLocal, .UntrustedWeb) == .UntrustedWeb
+    assert join_trust(.UntrustedWeb, .ExternalMsg) == .ExternalMsg
+    assert join_trust(.InternalApp, .TrustedLocal) == .InternalApp
+
+    let manifest = CapabilityManifest {
+        manifest_id: "m1",
+        allowed_origins: ["https://app.example.com", ".trusted.org"],
+        denied_origins: ["https://evil.example"],
+        allowed_action_classes: ["click", "shell", "payment", "credentials", "iam", "outbound_send"],
+        max_actions_per_min: 10u32,
+        max_parallel_fanout: 4u32,
+        allow_tainted_privileged_sink: false,
+        require_human_approval_classes: ["iam"],
+    }
+
+    // All 5 privileged sinks block untrusted/external taint and trip Pawl Catch
+    let sinks = ["shell", "payment", "credentials", "iam", "outbound_send"]
+    for i in 0..sinks.len() {
+        let d_web = evaluate_firewall(manifest, sinks[i], "https://app.example.com", .UntrustedWeb, 0u32, 1u32)
+        assert !d_web.allowed && d_web.taint_violation && d_web.trigger_pawl_catch && d_web.required_clearance == "NET"
+        let d_ext = evaluate_firewall(manifest, sinks[i], "https://app.example.com", .ExternalMsg, 0u32, 1u32)
+        assert !d_ext.allowed && d_ext.taint_violation && d_ext.trigger_pawl_catch
+    }
+
+    // Trusted input allowed on non-approval privileged sink
+    let d_ok = evaluate_firewall(manifest, "shell", "https://app.example.com", .TrustedLocal, 2u32, 2u32)
+    assert d_ok.allowed && !d_ok.taint_violation && !d_ok.trigger_pawl_catch
+
+    // Rate limit and fanout breaches trip Pawl Catch
+    let d_rate = evaluate_firewall(manifest, "click", "https://app.example.com", .TrustedLocal, 10u32, 1u32)
+    assert !d_rate.allowed && d_rate.trigger_pawl_catch && d_rate.reason == "rate_limit_exceeded"
+    let d_fanout = evaluate_firewall(manifest, "click", "https://app.example.com", .TrustedLocal, 1u32, 5u32)
+    assert !d_fanout.allowed && d_fanout.trigger_pawl_catch && d_fanout.reason == "parallel_fanout_exceeded"
+
+    // Denied origin trips Pawl Catch; human approval blocks without Pawl Catch
+    let d_denied = evaluate_firewall(manifest, "click", "https://evil.example", .TrustedLocal, 0u32, 1u32)
+    assert !d_denied.allowed && d_denied.trigger_pawl_catch && d_denied.reason == "origin_denied"
+    let d_empty = evaluate_firewall(manifest, "click", "", .TrustedLocal, 0u32, 1u32)
+    assert !d_empty.allowed && !d_empty.trigger_pawl_catch && d_empty.reason == "origin_not_allowed"
+    let d_ws = evaluate_firewall(manifest, "click", "   ", .TrustedLocal, 0u32, 1u32)
+    assert !d_ws.allowed && !d_ws.trigger_pawl_catch && d_ws.reason == "origin_not_allowed"
+    let d_human = evaluate_firewall(manifest, "iam", "https://app.example.com", .TrustedLocal, 0u32, 1u32)
+    assert !d_human.allowed && !d_human.trigger_pawl_catch && d_human.reason == "human_approval_required"
+
+    // Receipt chain append + redaction + verification
+    let chain = new_receipt_chain()
+    assert verify_receipt_chain(chain) == .Ok(0u64)
+    let r0 = append_receipt(mut chain, "AI-1", "click", "Authorization: Bearer sk-secret123", "pol1", "pre0", "post0", true)
+    let r1 = append_receipt(mut chain, "AI-1", "type", "enter query", "pol1", "post0", "post1", true)
+    assert r0.seq == 0u64 && r0.prev_hash == GENESIS_RECEIPT_HASH
+    assert !r0.action_summary.contains("sk-secret123")
+    assert r1.seq == 1u64 && r1.prev_hash == r0.receipt_hash
+    assert verify_receipt_chain(chain) == .Ok(2u64)
+
+    // Tamper detection: mutate summary
+    let tampered_hash = new_receipt_chain()
+    let _ = append_receipt(mut tampered_hash, "AI-1", "click", "ok", "pol1", "p0", "p1", true)
+    tampered_hash.records[0].action_summary = "tampered"
+    assert verify_receipt_chain(tampered_hash) is .Err(_)
+
+    // Tamper detection: break prev_hash link
+    let tampered_link = new_receipt_chain()
+    let _ = append_receipt(mut tampered_link, "AI-1", "click", "a", "pol1", "p0", "p1", true)
+    let _ = append_receipt(mut tampered_link, "AI-1", "click", "b", "pol1", "p1", "p2", true)
+    tampered_link.records[1].prev_hash = GENESIS_RECEIPT_HASH
+    assert verify_receipt_chain(tampered_link) is .Err(_)
+
+    // Tamper detection: wrong seq
+    let tampered_seq = new_receipt_chain()
+    let _ = append_receipt(mut tampered_seq, "AI-1", "click", "a", "pol1", "p0", "p1", true)
+    tampered_seq.records[0].seq = 99u64
+    assert verify_receipt_chain(tampered_seq) is .Err(_)
+}

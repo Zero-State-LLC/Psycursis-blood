@@ -1,0 +1,1034 @@
+namespace psy_coord
+
+/// Collaborative Swarmsight Room state holding per-human Yield Fields,
+/// bounded takeover leases, multi-sig escalations, and spatial thread messages.
+pub struct RoomState {
+    pub room_id: str,
+    pub title: str,
+    pub bubbles: Vec<psy_domain.RoomHumanBubble>,
+    pub takeovers: Vec<psy_domain.TakeoverState>,
+    pub escalations: Vec<psy_domain.MultiSigEscalation>,
+    pub thread: Vec<psy_domain.SpatialMessage>,
+}
+
+/// 2027 platform state hosted inside `Coordinator`: Seat Fabric, Receipt Chain,
+/// Taint Firewall manifest, Shadow Capture buffer, Cognitive Cascade counters,
+/// multiplayer Rooms, and durable Colleagues.
+pub struct PlatformState {
+    pub seat_fabric: psy_domain.SeatFabricState,
+    pub receipts: psy_domain.ReceiptChain,
+    pub manifest: psy_domain.CapabilityManifest,
+    pub taint_enabled: bool,
+    pub shadow_recording: bool,
+    pub shadow_excluded_apps: Vec<str>,
+    pub shadow_excluded_hosts: Vec<str>,
+    pub shadow_min_change_ssim: f64,
+    pub shadow_events: Vec<psy_domain.ShadowEvent>,
+    pub dagger_entries: Vec<psy_domain.DaggerEntry>,
+    pub cascade_s0_hits: u64,
+    pub cascade_s1_hits: u64,
+    pub cascade_s2_hits: u64,
+    pub rooms: Vec<RoomState>,
+    pub colleagues: Vec<psy_domain.ColleagueSeat>,
+    pub next_msg_seq: u64,
+    pub next_inbox_seq: u64,
+    pub next_esc_seq: u64,
+    pub last_tile_count: u64,
+    pub last_token_ratio: f64,
+    pub last_ax_delta_count: u64,
+    pub pawl_caged: bool,
+    pub recent_action_timestamps_ms: Vec<i64>,
+    pub active_parallel_fanout: u32,
+}
+
+/// Construct the default fail-closed `CapabilityManifest` blocking tainted privileged sinks.
+pub fn default_capability_manifest() -> psy_domain.CapabilityManifest {
+    psy_domain.CapabilityManifest {
+        manifest_id: "default",
+        allowed_origins: [],
+        denied_origins: [],
+        allowed_action_classes: [],
+        max_actions_per_min: 0u32,
+        max_parallel_fanout: 0u32,
+        allow_tainted_privileged_sink: false,
+        require_human_approval_classes: [],
+    }
+}
+
+/// Create an empty initialized `PlatformState`.
+pub fn PlatformState.new() -> PlatformState {
+    PlatformState {
+        seat_fabric: psy_domain.new_seat_fabric(),
+        receipts: psy_domain.new_receipt_chain(),
+        manifest: default_capability_manifest(),
+        taint_enabled: true,
+        shadow_recording: false,
+        shadow_excluded_apps: [],
+        shadow_excluded_hosts: [],
+        shadow_min_change_ssim: 0.985,
+        shadow_events: [],
+        dagger_entries: [],
+        cascade_s0_hits: 0u64,
+        cascade_s1_hits: 0u64,
+        cascade_s2_hits: 0u64,
+        rooms: [],
+        colleagues: [],
+        next_msg_seq: 1u64,
+        next_inbox_seq: 1u64,
+        next_esc_seq: 1u64,
+        last_tile_count: 0u64,
+        last_token_ratio: 0.0,
+        last_ax_delta_count: 0u64,
+        pawl_caged: false,
+        recent_action_timestamps_ms: [],
+        active_parallel_fanout: 0u32,
+    }
+}
+
+pub fn parse_seat_provider(raw: str) -> psy_domain.SeatProviderKind {
+    let p = psy_domain.ascii_lower(raw.trim())
+    if p == "docker_headed" || p == "docker" {
+        .DockerHeaded
+    } else if p == "micro_vm" || p == "microvm" || p == "vm" {
+        .MicroVm
+    } else if p == "noca" {
+        .Noca
+    } else if p == "remote_mesh" || p == "remote" || p == "mesh" {
+        .RemoteMesh
+    } else {
+        .InMemory
+    }
+}
+
+pub fn parse_trust_level(raw: str) -> psy_domain.TrustLevel {
+    let t = psy_domain.ascii_lower(raw.trim())
+    if t == "trusted_local" || t == "trusted" || t == "local" {
+        .TrustedLocal
+    } else if t == "internal_app" || t == "internal" {
+        .InternalApp
+    } else if t == "external_msg" || t == "external" || t == "msg" {
+        .ExternalMsg
+    } else {
+        .UntrustedWeb
+    }
+}
+
+priv fn opt_str_json(opt: Option<str>) -> str {
+    match opt {
+        .Some(v) => "\"${psy_domain.escape_json_str(v)}\"",
+        .None => "null",
+    }
+}
+
+pub fn encode_seat_json(s: psy_domain.VirtualSeat) -> str {
+    "{\"seat_id\":\"${psy_domain.escape_json_str(s.seat_id)}\",\"provider\":\"${psy_domain.seat_provider_tag(s.provider)}\",\"state\":\"${psy_domain.seat_state_tag(s.state)}\",\"display\":\"${psy_domain.escape_json_str(s.display)}\",\"cdp_url\":\"${psy_domain.escape_json_str(s.cdp_url)}\",\"guest_agent_url\":\"${psy_domain.escape_json_str(s.guest_agent_url)}\",\"snapshot_id\":${opt_str_json(s.snapshot_id)},\"parent_seat_id\":${opt_str_json(s.parent_seat_id)}}"
+}
+
+pub fn encode_snapshot_json(s: psy_domain.SeatSnapshot) -> str {
+    "{\"snapshot_id\":\"${psy_domain.escape_json_str(s.snapshot_id)}\",\"seat_id\":\"${psy_domain.escape_json_str(s.seat_id)}\",\"provider\":\"${psy_domain.seat_provider_tag(s.provider)}\",\"parent_snapshot_id\":${opt_str_json(s.parent_snapshot_id)}}"
+}
+
+pub fn encode_colleague_json(col: psy_domain.ColleagueSeat) -> str {
+    let inbox_parts: Vec<str> = []
+    for i in 0..col.inbox.len() {
+        inbox_parts.push(std.json.encode(col.inbox[i]))
+    }
+    "{\"colleague_id\":\"${psy_domain.escape_json_str(col.colleague_id)}\",\"name\":\"${psy_domain.escape_json_str(col.name)}\",\"role\":\"${psy_domain.escape_json_str(col.role)}\",\"seat_id\":\"${psy_domain.escape_json_str(col.seat_id)}\",\"auth_profile_name\":\"${psy_domain.escape_json_str(col.auth_profile_name)}\",\"memory_namespace\":\"${psy_domain.escape_json_str(col.memory_namespace)}\",\"status\":\"${psy_domain.colleague_status_tag(col.status)}\",\"current_task\":\"${psy_domain.escape_json_str(col.current_task)}\",\"inbox_count\":${col.inbox.len()},\"inbox\":[${std.text.join(inbox_parts, ",")}],\"active_call_id\":${opt_str_json(col.active_call_id)},\"updated_at_ms\":${col.updated_at_ms}}"
+}
+
+priv fn encode_bubble_json(b: psy_domain.RoomHumanBubble) -> str {
+    "{\"human_id\":\"${psy_domain.escape_json_str(b.human_id)}\",\"display_name\":\"${psy_domain.escape_json_str(b.display_name)}\",\"color\":\"${psy_domain.escape_json_str(b.color)}\",\"x\":${b.x},\"y\":${b.y},\"radius\":${b.radius},\"active\":${b.active},\"role\":\"${psy_domain.human_role_tag(b.role)}\"}"
+}
+
+pub fn encode_room_json(r: RoomState) -> str {
+    let b_parts: Vec<str> = []
+    for i in 0..r.bubbles.len() { b_parts.push(encode_bubble_json(r.bubbles[i])) }
+    let t_parts: Vec<str> = []
+    for i in 0..r.takeovers.len() { t_parts.push(std.json.encode(r.takeovers[i])) }
+    let e_parts: Vec<str> = []
+    for i in 0..r.escalations.len() { e_parts.push(std.json.encode(r.escalations[i])) }
+    let m_parts: Vec<str> = []
+    for i in 0..r.thread.len() { m_parts.push(std.json.encode(r.thread[i])) }
+    "{\"room_id\":\"${psy_domain.escape_json_str(r.room_id)}\",\"title\":\"${psy_domain.escape_json_str(r.title)}\",\"presence\":[${std.text.join(b_parts, ",")}],\"takeovers\":[${std.text.join(t_parts, ",")}],\"escalations\":[${std.text.join(e_parts, ",")}],\"thread\":[${std.text.join(m_parts, ",")}]}"
+}
+
+pub fn encode_seats_list_json(c: Coordinator) -> str {
+    let s_parts: Vec<str> = []
+    for i in 0..c.platform.seat_fabric.seats.len() {
+        s_parts.push(encode_seat_json(c.platform.seat_fabric.seats[i]))
+    }
+    let sn_parts: Vec<str> = []
+    for i in 0..c.platform.seat_fabric.snapshots.len() {
+        sn_parts.push(encode_snapshot_json(c.platform.seat_fabric.snapshots[i]))
+    }
+    "{\"ok\":true,\"seat_count\":${c.platform.seat_fabric.seats.len()},\"snapshot_count\":${c.platform.seat_fabric.snapshots.len()},\"seats\":[${std.text.join(s_parts, ",")}],\"snapshots\":[${std.text.join(sn_parts, ",")}]}"
+}
+
+pub fn encode_colleagues_list_json(c: Coordinator) -> str {
+    let parts: Vec<str> = []
+    for i in 0..c.platform.colleagues.len() {
+        parts.push(encode_colleague_json(c.platform.colleagues[i]))
+    }
+    "{\"ok\":true,\"count\":${c.platform.colleagues.len()},\"colleagues\":[${std.text.join(parts, ",")}]}"
+}
+
+pub fn encode_rooms_list_json(c: Coordinator) -> str {
+    let parts: Vec<str> = []
+    for i in 0..c.platform.rooms.len() {
+        parts.push(encode_room_json(c.platform.rooms[i]))
+    }
+    "{\"ok\":true,\"count\":${c.platform.rooms.len()},\"rooms\":[${std.text.join(parts, ",")}]}"
+}
+
+pub fn encode_receipts_json(c: Coordinator) -> str {
+    let vres = psy_domain.verify_receipt_chain(c.platform.receipts)
+    let verified = match vres { .Ok(_) => true, .Err(_) => false }
+    let v_err = match vres { .Ok(_) => "null", .Err(e) => "\"${psy_domain.escape_json_str(e)}\"" }
+    let r_parts: Vec<str> = []
+    for i in 0..c.platform.receipts.records.len() {
+        r_parts.push(std.json.encode(c.platform.receipts.records[i]))
+    }
+    let head_hash = if c.platform.receipts.records.len() > 0u64 {
+        c.platform.receipts.records[c.platform.receipts.records.len() - 1u64].receipt_hash.clone()
+    } else {
+        psy_domain.GENESIS_RECEIPT_HASH
+    }
+    "{\"ok\":true,\"count\":${c.platform.receipts.records.len()},\"verified\":$verified,\"verify_error\":$v_err,\"head_hash\":\"$head_hash\",\"receipts\":[${std.text.join(r_parts, ",")}]}"
+}
+
+pub fn platform_manifest_digest(c: Coordinator) -> str {
+    let m = c.platform.manifest
+    let raw = "${m.manifest_id}|${c.platform.taint_enabled}|${m.allow_tainted_privileged_sink}|${m.max_actions_per_min}|${m.max_parallel_fanout}|${std.text.join(m.allowed_origins, ",")}|${std.text.join(m.denied_origins, ",")}|${std.text.join(m.allowed_action_classes, ",")}"
+    psy_domain.sha256_hex(raw)
+}
+
+pub fn platform_record_receipt(
+    mut c: Coordinator,
+    actor_id: str,
+    action_kind: str,
+    action_summary: str,
+    pre_state: str,
+    post_state: str,
+    expect_ok: bool,
+) -> psy_domain.ActionReceiptRecord {
+    let p_digest = platform_manifest_digest(c)
+    let pre_h = psy_domain.sha256_hex(pre_state)
+    let post_h = psy_domain.sha256_hex(post_state)
+    psy_domain.append_receipt(
+        mut c.platform.receipts,
+        actor_id,
+        action_kind,
+        action_summary,
+        p_digest,
+        pre_h,
+        post_h,
+        expect_ok,
+    )
+}
+
+pub fn platform_eval_firewall(
+    mut c: Coordinator,
+    action_class: str,
+    target_origin: str,
+    input_trust: psy_domain.TrustLevel,
+    recent_count: u32,
+    parallel_fanout: u32,
+) -> psy_domain.FirewallDecision {
+    // When taint enforcement is disabled, only bypass taint-input checks while
+    // still enforcing denied origins, allowlists, action classes, rate limits, and fanout.
+    let effective_trust: psy_domain.TrustLevel = if c.platform.taint_enabled {
+        input_trust
+    } else {
+        psy_domain.TrustLevel.TrustedLocal
+    }
+    let dec = psy_domain.evaluate_firewall(
+        c.platform.manifest,
+        action_class,
+        target_origin,
+        effective_trust,
+        recent_count,
+        parallel_fanout,
+    )
+    if !dec.allowed && dec.trigger_pawl_catch {
+        c.platform.pawl_caged = true
+        c.paused = true
+    }
+    dec
+}
+
+priv fn platform_prune_recent_actions(mut c: Coordinator, now_ms: i64) -> u32 {
+    let cutoff = now_ms - 60_000i64
+    let kept: Vec<i64> = []
+    for i in 0..c.platform.recent_action_timestamps_ms.len() {
+        let ts = c.platform.recent_action_timestamps_ms[i]
+        if ts >= cutoff {
+            kept.push(ts)
+        }
+    }
+    c.platform.recent_action_timestamps_ms = kept
+    c.platform.recent_action_timestamps_ms.len().to_u32()
+}
+
+pub fn platform_current_fanout(c: Coordinator) -> u32 {
+    if c.platform.active_parallel_fanout > 0u32 {
+        c.platform.active_parallel_fanout
+    } else if c.cursors.len() > 0u64 {
+        c.cursors.len().to_u32()
+    } else {
+        1u32
+    }
+}
+
+pub fn platform_eval_firewall_tracked(
+    mut c: Coordinator,
+    action_class: str,
+    target_origin: str,
+    input_trust: psy_domain.TrustLevel,
+    fanout_override: Option<u32>,
+) -> psy_domain.FirewallDecision needs { std.sys.Clock } {
+    let now_ms = psy_storage.wall_timestamp_ms()
+    let recent_count = platform_prune_recent_actions(mut c, now_ms)
+    let parallel_fanout = match fanout_override {
+        .Some(f) => if f == 0u32 { 1u32 } else { f },
+        .None => platform_current_fanout(c),
+    }
+    let dec = platform_eval_firewall(mut c, action_class, target_origin, input_trust, recent_count, parallel_fanout)
+    if dec.allowed {
+        c.platform.recent_action_timestamps_ms.push(now_ms)
+    }
+    dec
+}
+
+priv fn find_colleague_idx(c: Coordinator, colleague_id: str) -> Option<u64> {
+    let want = colleague_id.trim()
+    for i in 0..c.platform.colleagues.len() {
+        if c.platform.colleagues[i].colleague_id == want {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_room_idx(c: Coordinator, room_id: str) -> Option<u64> {
+    let want = room_id.trim()
+    for i in 0..c.platform.rooms.len() {
+        if c.platform.rooms[i].room_id == want {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Return true if a room with `room_id` has been explicitly created.
+pub fn room_exists(c: Coordinator, room_id: str) -> bool {
+    find_room_idx(c, room_id).is_some()
+}
+
+/// Resolve the effective `HumanRole` for `human_id` in `room`: if the participant
+/// is already registered in `room.bubbles`, always return their registered role so
+/// an `.Observer` cannot spoof `role="operator"` via request payload.
+priv fn resolve_room_role(room: RoomState, human_id: str, fallback_role_raw: str) -> psy_domain.HumanRole {
+    let hid = human_id.trim()
+    for i in 0..room.bubbles.len() {
+        if room.bubbles[i].human_id == hid {
+            return room.bubbles[i].role
+        }
+    }
+    psy_domain.parse_human_role(fallback_role_raw)
+}
+
+priv fn ensure_room_idx(mut c: Coordinator, room_id: str, title: str) -> u64 {
+    let id = if room_id.trim().is_empty() { "default" } else { room_id.trim() }
+    if find_room_idx(c, id) is .Some(idx) {
+        return idx
+    }
+    let label = if title.trim().is_empty() { id.clone() } else { title.trim() }
+    let idx = c.platform.rooms.len()
+    c.platform.rooms.push(RoomState {
+        room_id: id,
+        title: label,
+        bubbles: [],
+        takeovers: [],
+        escalations: [],
+        thread: [],
+    })
+    idx
+}
+
+pub fn platform_apply_policy(mut c: Coordinator, args: str) {
+    if json_bool_opt(args, "taint_enforcement") is .Some(te) {
+        c.platform.taint_enabled = te
+    }
+    if json_field_raw(args, "capability_manifest") is .Some(mraw) {
+        let cur = c.platform.manifest
+        let manifest_id = json_str(mraw, "manifest_id", cur.manifest_id)
+        let allowed_origins = if json_field_raw(mraw, "allowed_origins").is_some() {
+            json_str_array(mraw, "allowed_origins")
+        } else {
+            cur.allowed_origins
+        }
+        let denied_origins = if json_field_raw(mraw, "denied_origins").is_some() {
+            json_str_array(mraw, "denied_origins")
+        } else {
+            cur.denied_origins
+        }
+        let allowed_action_classes = if json_field_raw(mraw, "allowed_action_classes").is_some() {
+            json_str_array(mraw, "allowed_action_classes")
+        } else {
+            cur.allowed_action_classes
+        }
+        let max_actions_per_min = if json_field_raw(mraw, "max_actions_per_min").is_some() {
+            json_u64(mraw, "max_actions_per_min", cur.max_actions_per_min.to_u64()).to_u32()
+        } else {
+            cur.max_actions_per_min
+        }
+        let max_parallel_fanout = if json_field_raw(mraw, "max_parallel_fanout").is_some() {
+            json_u64(mraw, "max_parallel_fanout", cur.max_parallel_fanout.to_u64()).to_u32()
+        } else {
+            cur.max_parallel_fanout
+        }
+        let allow_tainted = if json_bool_opt(mraw, "allow_tainted_privileged_sink") is .Some(at) {
+            at
+        } else {
+            cur.allow_tainted_privileged_sink
+        }
+        let req_human = if json_field_raw(mraw, "require_human_approval_classes").is_some() {
+            json_str_array(mraw, "require_human_approval_classes")
+        } else {
+            cur.require_human_approval_classes
+        }
+        c.platform.manifest = psy_domain.CapabilityManifest {
+            manifest_id,
+            allowed_origins,
+            denied_origins,
+            allowed_action_classes,
+            max_actions_per_min,
+            max_parallel_fanout,
+            allow_tainted_privileged_sink: allow_tainted,
+            require_human_approval_classes: req_human,
+        }
+    }
+}
+
+pub fn platform_eval_cascade(mut c: Coordinator, args: str) -> str {
+    let cm = psy_domain.ascii_lower(json_str(args, "cascade_mode", "auto"))
+    let threshold = json_f64(args, "confidence_threshold", c.tuning.confidence_threshold)
+    let s0_hit = json_bool(args, "s0_hit", cm == "s0" || cm == "system0" || cm == "reflex")
+    let s0_action = json_str(args, "s0_action", if s0_hit { "reflex_step" } else { "" })
+    let s0_conf = json_f64(args, "s0_conf", if s0_hit { 0.95 } else { 0.0 })
+    let s1_avail = json_bool(args, "s1_available", cm == "s1" || cm == "system1" || cm == "local")
+    let s1_action = json_str(args, "s1_action", if s1_avail { "local_model_step" } else { "" })
+    let s1_conf = json_f64(args, "s1_conf", if s1_avail { 0.90 } else { 0.0 })
+    let out = psy_domain.route_cascade(s0_hit, s0_action, s0_conf, s1_avail, s1_action, s1_conf, threshold)
+    match out.tier {
+        .System0 => { c.platform.cascade_s0_hits = c.platform.cascade_s0_hits + 1u64 },
+        .System1 => { c.platform.cascade_s1_hits = c.platform.cascade_s1_hits + 1u64 },
+        .System2 => { c.platform.cascade_s2_hits = c.platform.cascade_s2_hits + 1u64 },
+    }
+    let ratio = psy_domain.local_sovereignty_ratio(
+        c.platform.cascade_s0_hits,
+        c.platform.cascade_s1_hits,
+        c.platform.cascade_s2_hits,
+    )
+    let tier_s = psy_domain.cascade_tier_tag(out.tier)
+    "\"tier\":\"$tier_s\",\"local_sovereignty_ratio\":$ratio,\"cascade\":{\"tier\":\"$tier_s\",\"action\":\"${psy_domain.escape_json_str(out.action)}\",\"confidence\":${out.confidence},\"reason\":\"${psy_domain.escape_json_str(out.reason)}\",\"s0_hits\":${c.platform.cascade_s0_hits},\"s1_hits\":${c.platform.cascade_s1_hits},\"s2_hits\":${c.platform.cascade_s2_hits},\"local_sovereignty_ratio\":$ratio}"
+}
+
+pub fn handle_fleet_platform_action(
+    mut c: Coordinator,
+    act: str,
+    args: str,
+) -> Option<Result<str, psy_types.PsyError>> needs { std.sys.Clock } {
+    if act == "seat_provision" {
+        let sid = json_str(args, "seat_id", "seat-${c.platform.seat_fabric.next_seat_seq}")
+        let prov = parse_seat_provider(json_str(args, "provider", "in_memory"))
+        let disp = json_str(args, "display", ":0")
+        let cdp_u = json_str(args, "cdp_url", "")
+        let guest_u = json_str(args, "guest_agent_url", "")
+        let res = psy_domain.provision_seat(mut c.platform.seat_fabric, sid, prov, disp, cdp_u, guest_u)
+        return .Some(match res {
+            .Ok(seat) => {
+                let rec = platform_record_receipt(mut c, "operator", "seat_provision", "provision ${seat.seat_id}", "none", "ready:${seat.seat_id}", true)
+                emit_event(mut c, "seat_provision", .None, encode_seat_json(seat))
+                .Ok("{\"ok\":true,\"action\":\"seat_provision\",\"seat\":${encode_seat_json(seat)},\"receipt_hash\":\"${rec.receipt_hash}\"}")
+            },
+            .Err(e) => .Err(psy_types.PsyError.invalid(e)),
+        })
+    }
+    if act == "seat_snapshot" {
+        let sid = json_str(args, "seat_id", "")
+        let snap_id = json_str(args, "snapshot_id", "")
+        let res = psy_domain.snapshot_seat(mut c.platform.seat_fabric, sid, snap_id)
+        return .Some(match res {
+            .Ok(snap) => {
+                let rec = platform_record_receipt(mut c, "operator", "seat_snapshot", "snapshot ${snap.seat_id}->${snap.snapshot_id}", sid, snap.snapshot_id, true)
+                emit_event(mut c, "seat_snapshot", .None, encode_snapshot_json(snap))
+                .Ok("{\"ok\":true,\"action\":\"seat_snapshot\",\"snapshot\":${encode_snapshot_json(snap)},\"receipt_hash\":\"${rec.receipt_hash}\"}")
+            },
+            .Err(e) => .Err(psy_types.PsyError.invalid(e)),
+        })
+    }
+    if act == "seat_fork" {
+        let snap_id = json_str(args, "snapshot_id", "")
+        let new_sid = json_str(args, "new_seat_id", json_str(args, "seat_id", "seat-${c.platform.seat_fabric.next_seat_seq}"))
+        let disp = json_str(args, "display", ":0")
+        let cdp_u = json_str(args, "cdp_url", "")
+        let guest_u = json_str(args, "guest_agent_url", "")
+        let res = psy_domain.fork_seat(mut c.platform.seat_fabric, snap_id, new_sid, disp, cdp_u, guest_u)
+        return .Some(match res {
+            .Ok(seat) => {
+                let rec = platform_record_receipt(mut c, "operator", "seat_fork", "fork $snap_id->${seat.seat_id}", snap_id, seat.seat_id, true)
+                emit_event(mut c, "seat_fork", .None, encode_seat_json(seat))
+                .Ok("{\"ok\":true,\"action\":\"seat_fork\",\"seat\":${encode_seat_json(seat)},\"receipt_hash\":\"${rec.receipt_hash}\"}")
+            },
+            .Err(e) => .Err(psy_types.PsyError.invalid(e)),
+        })
+    }
+    if act == "seat_collapse" {
+        let winner = json_str(args, "winner_seat_id", json_str(args, "seat_id", ""))
+        let siblings = if json_field_raw(args, "sibling_seat_ids").is_some() {
+            json_str_array(args, "sibling_seat_ids")
+        } else {
+            json_str_array(args, "siblings")
+        }
+        let res = psy_domain.collapse_fork(mut c.platform.seat_fabric, winner, siblings.view_of())
+        return .Some(match res {
+            .Ok(seat) => {
+                let rec = platform_record_receipt(mut c, "operator", "seat_collapse", "collapse winner=${seat.seat_id}", std.text.join(siblings, ","), seat.seat_id, true)
+                emit_event(mut c, "seat_collapse", .None, encode_seat_json(seat))
+                .Ok("{\"ok\":true,\"action\":\"seat_collapse\",\"winner\":${encode_seat_json(seat)},\"receipt_hash\":\"${rec.receipt_hash}\"}")
+            },
+            .Err(e) => .Err(psy_types.PsyError.invalid(e)),
+        })
+    }
+    if act == "seat_retire" {
+        let sid = json_str(args, "seat_id", "")
+        let res = psy_domain.retire_seat(mut c.platform.seat_fabric, sid)
+        return .Some(match res {
+            .Ok(seat) => {
+                let rec = platform_record_receipt(mut c, "operator", "seat_retire", "retire ${seat.seat_id}", sid, "retired", true)
+                emit_event(mut c, "seat_retire", .None, encode_seat_json(seat))
+                .Ok("{\"ok\":true,\"action\":\"seat_retire\",\"seat\":${encode_seat_json(seat)},\"receipt_hash\":\"${rec.receipt_hash}\"}")
+            },
+            .Err(e) => .Err(psy_types.PsyError.invalid(e)),
+        })
+    }
+    if act == "seat_list" {
+        return .Some(.Ok(encode_seats_list_json(c)))
+    }
+    if act == "colleague_create" {
+        let cid = json_str(args, "colleague_id", "").trim()
+        if cid.is_empty() {
+            return .Some(.Err(psy_types.PsyError.invalid("colleague_create requires 'colleague_id'")))
+        }
+        if find_colleague_idx(c, cid).is_some() {
+            return .Some(.Err(psy_types.PsyError.invalid("duplicate colleague_id: '$cid'")))
+        }
+        let name = json_str(args, "name", cid)
+        let role = json_str(args, "role", "operator")
+        let seat_id = json_str(args, "seat_id", "")
+        let auth_prof = json_str(args, "auth_profile_name", "")
+        let mem_ns = json_str(args, "memory_namespace", "colleague:$cid")
+        let now_ms = psy_storage.wall_timestamp_ms()
+        let col = psy_domain.new_colleague(cid, name, role, seat_id, auth_prof, mem_ns, now_ms)
+        let col_json = encode_colleague_json(col)
+        c.platform.colleagues.push(col)
+        let rec = platform_record_receipt(mut c, cid, "colleague_create", "create colleague $cid", "none", cid, true)
+        emit_event(mut c, "colleague_create", .None, col_json)
+        return .Some(.Ok("{\"ok\":true,\"action\":\"colleague_create\",\"colleague\":$col_json,\"receipt_hash\":\"${rec.receipt_hash}\"}"))
+    }
+    if act == "colleague_list" {
+        return .Some(.Ok(encode_colleagues_list_json(c)))
+    }
+    if act == "colleague_assign" {
+        let cid = json_str(args, "colleague_id", "").trim()
+        let task = json_str(args, "task", "")
+        let idx = match find_colleague_idx(c, cid) {
+            .Some(i) => i,
+            .None => return .Some(.Err(psy_types.PsyError.not_found("unknown colleague: '$cid'"))),
+        }
+        if json_str_opt(args, "action_class") is .Some(ac) {
+            let orig = json_str(args, "origin", "")
+            let trust = parse_trust_level(json_str(args, "input_trust", "trusted_local"))
+            let fo_opt: Option<u32> = if json_field_raw(args, "parallel_fanout").is_some() {
+                .Some(json_u64(args, "parallel_fanout", 1u64).to_u32())
+            } else {
+                .None
+            }
+            let dec = platform_eval_firewall_tracked(mut c, ac, orig, trust, fo_opt)
+            if !dec.allowed {
+                let rec = platform_record_receipt(mut c, cid, "colleague_assign", "blocked:${dec.reason}", ac, "blocked", false)
+                return .Some(.Ok("{\"ok\":false,\"action\":\"colleague_assign\",\"blocked\":true,\"taint_violation\":${dec.taint_violation},\"trigger_pawl_catch\":${dec.trigger_pawl_catch},\"reason\":\"${psy_domain.escape_json_str(dec.reason)}\",\"receipt_hash\":\"${rec.receipt_hash}\"}"))
+            }
+        }
+        let now_ms = psy_storage.wall_timestamp_ms()
+        let updated = psy_domain.assign_colleague_task(c.platform.colleagues[idx], task, now_ms) catch {
+            e => return .Some(.Err(e)),
+        }
+        let u_json = encode_colleague_json(updated)
+        c.platform.colleagues[idx] = updated
+        let rec = platform_record_receipt(mut c, cid, "colleague_assign", task, "idle", "working", true)
+        emit_event(mut c, "colleague_assign", .None, u_json)
+        return .Some(.Ok("{\"ok\":true,\"action\":\"colleague_assign\",\"colleague\":$u_json,\"receipt_hash\":\"${rec.receipt_hash}\"}"))
+    }
+    if act == "colleague_inbox" {
+        let cid = json_str(args, "colleague_id", "").trim()
+        let idx = match find_colleague_idx(c, cid) {
+            .Some(i) => i,
+            .None => return .Some(.Err(psy_types.PsyError.not_found("unknown colleague: '$cid'"))),
+        }
+        let op = psy_domain.ascii_lower(json_str(args, "op", if json_str_opt(args, "summary").is_some() { "post" } else { "list" }))
+        let now_ms = psy_storage.wall_timestamp_ms()
+        if op == "post" {
+            let item_id = json_str(args, "item_id", "inbox-${c.platform.next_inbox_seq}")
+            c.platform.next_inbox_seq = c.platform.next_inbox_seq + 1u64
+            let kind = json_str(args, "kind", "note")
+            let summary = json_str(args, "summary", "")
+            let updated = psy_domain.post_colleague_inbox(c.platform.colleagues[idx], item_id, kind, summary, now_ms)
+            let u_json = encode_colleague_json(updated)
+            c.platform.colleagues[idx] = updated
+            let rec = platform_record_receipt(mut c, cid, "colleague_inbox", "post:$kind:$item_id", "inbox", item_id, true)
+            return .Some(.Ok("{\"ok\":true,\"action\":\"colleague_inbox\",\"op\":\"post\",\"colleague\":$u_json,\"receipt_hash\":\"${rec.receipt_hash}\"}"))
+        }
+        if op == "resolve" {
+            let item_id = json_str(args, "item_id", "")
+            let updated = psy_domain.resolve_colleague_inbox(c.platform.colleagues[idx], item_id, now_ms)
+            let u_json = encode_colleague_json(updated)
+            c.platform.colleagues[idx] = updated
+            let rec = platform_record_receipt(mut c, cid, "colleague_inbox", "resolve:$item_id", item_id, "resolved", true)
+            return .Some(.Ok("{\"ok\":true,\"action\":\"colleague_inbox\",\"op\":\"resolve\",\"colleague\":$u_json,\"receipt_hash\":\"${rec.receipt_hash}\"}"))
+        }
+        let c_json = encode_colleague_json(c.platform.colleagues[idx])
+        return .Some(.Ok("{\"ok\":true,\"action\":\"colleague_inbox\",\"op\":\"list\",\"colleague\":$c_json}"))
+    }
+    if act == "colleague_call" {
+        let cid = json_str(args, "colleague_id", "").trim()
+        let idx = match find_colleague_idx(c, cid) {
+            .Some(i) => i,
+            .None => return .Some(.Err(psy_types.PsyError.not_found("unknown colleague: '$cid'"))),
+        }
+        let op = psy_domain.ascii_lower(json_str(args, "op", "join"))
+        let platform_name = json_str(args, "platform", "linux")
+        let probe = psy_domain.unavailable_host_av_pipe(platform_name)
+        let now_ms = psy_storage.wall_timestamp_ms()
+        if op == "leave" {
+            let updated = psy_domain.colleague_leave_call(c.platform.colleagues[idx], now_ms)
+            let u_json = encode_colleague_json(updated)
+            c.platform.colleagues[idx] = updated
+            let rec = platform_record_receipt(mut c, cid, "colleague_call", "leave", "in_call", "left", true)
+            return .Some(.Ok("{\"ok\":true,\"action\":\"colleague_call\",\"op\":\"leave\",\"colleague\":$u_json,\"av_pipe\":${std.json.encode(probe)},\"receipt_hash\":\"${rec.receipt_hash}\"}"))
+        }
+        let call_id = json_str(args, "call_id", "call-${now_ms}")
+        let updated = psy_domain.colleague_join_call(c.platform.colleagues[idx], call_id, now_ms) catch {
+            e => return .Some(.Err(e)),
+        }
+        let u_json = encode_colleague_json(updated)
+        c.platform.colleagues[idx] = updated
+        let rec = platform_record_receipt(mut c, cid, "colleague_call", "join:$call_id", "idle", "in_call", true)
+        return .Some(.Ok("{\"ok\":true,\"action\":\"colleague_call\",\"op\":\"join\",\"colleague\":$u_json,\"av_pipe\":${std.json.encode(probe)},\"receipt_hash\":\"${rec.receipt_hash}\"}"))
+    }
+    .None
+}
+
+pub fn handle_trace_platform_action(
+    mut c: Coordinator,
+    act: str,
+    args: str,
+) -> Option<Result<str, psy_types.PsyError>> needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if act == "receipts" {
+        if json_str_opt(args, "action_class") is .Some(ac) {
+            let orig = json_str(args, "origin", "")
+            let trust = parse_trust_level(json_str(args, "input_trust", "untrusted_web"))
+            let fo_opt: Option<u32> = if json_field_raw(args, "parallel_fanout").is_some() {
+                .Some(json_u64(args, "parallel_fanout", 1u64).to_u32())
+            } else {
+                .None
+            }
+            let dec = platform_eval_firewall_tracked(mut c, ac, orig, trust, fo_opt)
+            if !dec.allowed {
+                let rec = platform_record_receipt(mut c, "firewall", "taint_check", "blocked:${dec.reason}", ac, "blocked", false)
+                return .Some(.Ok("{\"ok\":false,\"action\":\"receipts\",\"blocked\":true,\"taint_violation\":${dec.taint_violation},\"trigger_pawl_catch\":${dec.trigger_pawl_catch},\"reason\":\"${psy_domain.escape_json_str(dec.reason)}\",\"receipt_hash\":\"${rec.receipt_hash}\"}"))
+            }
+        }
+        return .Some(.Ok(encode_receipts_json(c)))
+    }
+    if act == "verify_receipts" {
+        let vres = psy_domain.verify_receipt_chain(c.platform.receipts)
+        return .Some(match vres {
+            .Ok(n) => .Ok("{\"ok\":true,\"action\":\"verify_receipts\",\"verified\":true,\"count\":$n}"),
+            .Err(e) => .Ok("{\"ok\":false,\"action\":\"verify_receipts\",\"verified\":false,\"count\":${c.platform.receipts.records.len()},\"error\":\"${psy_domain.escape_json_str(e)}\"}"),
+        })
+    }
+    if act == "export_proof" {
+        let payload = encode_receipts_json(c)
+        let bundle = "{\"ok\":true,\"action\":\"export_proof\",\"proof\":$payload}"
+        if json_str_opt(args, "path") is .Some(raw_path) {
+            let p = raw_path.trim()
+            if !p.is_empty() {
+                if (try psy_storage.atomic_write_text(p, bundle)) is .Err(e) {
+                    return .Some(.Err(e))
+                }
+                return .Some(.Ok("{\"ok\":true,\"action\":\"export_proof\",\"exported\":true,\"path\":\"${psy_domain.escape_json_str(p)}\",\"proof\":$payload}"))
+            }
+        }
+        return .Some(.Ok(bundle))
+    }
+    if act == "shadow_start" {
+        c.platform.shadow_recording = true
+        if json_field_raw(args, "excluded_apps").is_some() {
+            c.platform.shadow_excluded_apps = json_str_array(args, "excluded_apps")
+        }
+        if json_field_raw(args, "excluded_hosts").is_some() {
+            c.platform.shadow_excluded_hosts = json_str_array(args, "excluded_hosts")
+        }
+        if json_f64_opt(args, "min_change_ssim") is .Some(ms) {
+            c.platform.shadow_min_change_ssim = ms
+        }
+        return .Some(.Ok("{\"ok\":true,\"action\":\"shadow_start\",\"recording\":true,\"event_count\":${c.platform.shadow_events.len()}}"))
+    }
+    if act == "shadow_event" {
+        if !c.platform.shadow_recording {
+            return .Some(.Ok("{\"ok\":true,\"action\":\"shadow_event\",\"accepted\":false,\"status\":\"shadow_not_recording\",\"reason\":\"shadow_not_recording\",\"event_count\":${c.platform.shadow_events.len()}}"))
+        }
+        let ev = psy_domain.ShadowEvent {
+            app: json_str(args, "app", ""),
+            origin: json_str(args, "origin", ""),
+            action_kind: json_str(args, "action_kind", "click"),
+            target_fp: json_str(args, "target_fp", ""),
+            value: json_str(args, "value", ""),
+            expect_hint: json_str(args, "expect_hint", ""),
+            ssim: json_f64(args, "ssim", 0.0),
+            ts_ms: json_f64(args, "ts_ms", psy_storage.wall_timestamp_ms().to_f64()),
+        }
+        let filtered = psy_domain.filter_shadow_event(
+            ev,
+            c.platform.shadow_excluded_apps.view_of(),
+            c.platform.shadow_excluded_hosts.view_of(),
+            c.platform.shadow_min_change_ssim,
+        )
+        return .Some(match filtered {
+            .Some(kept) => {
+                let enc = std.json.encode(kept)
+                c.platform.shadow_events.push(kept)
+                .Ok("{\"ok\":true,\"action\":\"shadow_event\",\"accepted\":true,\"event_count\":${c.platform.shadow_events.len()},\"event\":$enc}")
+            },
+            .None => .Ok("{\"ok\":true,\"action\":\"shadow_event\",\"accepted\":false,\"event_count\":${c.platform.shadow_events.len()}}"),
+        })
+    }
+    if act == "shadow_stop" {
+        c.platform.shadow_recording = false
+        return .Some(.Ok("{\"ok\":true,\"action\":\"shadow_stop\",\"recording\":false,\"event_count\":${c.platform.shadow_events.len()}}"))
+    }
+    if act == "shadow_distill" {
+        let name = json_str(args, "name", "shadow_reflex")
+        let (rname, steps, params) = psy_domain.distill_shadow_reflex(name, c.platform.shadow_events.view_of())
+        let step_parts: Vec<str> = []
+        for i in 0..steps.len() {
+            step_parts.push(std.json.encode(steps[i]))
+        }
+        return .Some(.Ok("{\"ok\":true,\"action\":\"shadow_distill\",\"name\":\"${psy_domain.escape_json_str(rname)}\",\"step_count\":${steps.len()},\"params\":${encode_str_array(params)},\"steps\":[${std.text.join(step_parts, ",")}]}" ))
+    }
+    if act == "dagger_record" {
+        let state_sig = json_str(args, "state_sig", "")
+        let human_action = json_str(args, "human_action", "")
+        if human_action.trim().is_empty() {
+            return .Some(.Err(psy_types.PsyError.invalid("dagger_record requires 'human_action'")))
+        }
+        let cands = if json_field_raw(args, "agent_candidates").is_some() {
+            json_str_array(args, "agent_candidates")
+        } else {
+            []
+        }
+        let entry = psy_domain.DaggerEntry {
+            state_sig,
+            agent_candidates: cands,
+            human_action,
+            post_state_verified: json_bool(args, "post_state_verified", false),
+            note: json_str(args, "note", ""),
+        }
+        let fmt = json_str(args, "format", "sft")
+        let entry_json = psy_domain.format_dagger_jsonl(entry, fmt)
+        c.platform.dagger_entries.push(entry)
+        return .Some(.Ok("{\"ok\":true,\"action\":\"dagger_record\",\"count\":${c.platform.dagger_entries.len()},\"entry\":$entry_json}"))
+    }
+    if act == "export_dagger" {
+        let fmt = json_str(args, "format", "sft")
+        let lines: Vec<str> = []
+        if json_field_raw(args, "entry") is .Some(eraw) {
+            let entry = psy_domain.DaggerEntry {
+                state_sig: json_str(eraw, "state_sig", ""),
+                agent_candidates: json_str_array(eraw, "agent_candidates"),
+                human_action: json_str(eraw, "human_action", ""),
+                post_state_verified: json_bool(eraw, "post_state_verified", false),
+                note: json_str(eraw, "note", ""),
+            }
+            lines.push(psy_domain.format_dagger_jsonl(entry, fmt))
+        } else if !c.platform.dagger_entries.is_empty() {
+            for i in 0..c.platform.dagger_entries.len() {
+                lines.push(psy_domain.format_dagger_jsonl(c.platform.dagger_entries[i], fmt))
+            }
+        } else {
+            for i in 0..c.platform.shadow_events.len() {
+                let se = c.platform.shadow_events[i]
+                let synth = psy_domain.DaggerEntry {
+                    state_sig: "${se.app}:${se.target_fp}",
+                    agent_candidates: ["wait"],
+                    human_action: "${se.action_kind}:${se.value}",
+                    post_state_verified: !se.expect_hint.is_empty(),
+                    note: se.expect_hint,
+                }
+                lines.push(psy_domain.format_dagger_jsonl(synth, fmt))
+            }
+        }
+        let jsonl = std.text.join(lines, "\n")
+        return .Some(.Ok("{\"ok\":true,\"action\":\"export_dagger\",\"format\":\"${psy_domain.escape_json_str(fmt)}\",\"count\":${lines.len()},\"jsonl\":\"${psy_domain.escape_json_str(jsonl)}\"}"))
+    }
+    .None
+}
+
+pub fn platform_create_room(mut c: Coordinator, room_id: str, title: str) -> str {
+    let idx = ensure_room_idx(mut c, room_id, title)
+    encode_room_json(c.platform.rooms[idx])
+}
+
+pub fn platform_set_room_human_bubble(
+    mut c: Coordinator,
+    room_id: str,
+    human_id: str,
+    display_name: str,
+    role_raw: str,
+    color: str,
+    x: f64,
+    y: f64,
+    radius: f64,
+    active: bool,
+) -> str {
+    let ridx = ensure_room_idx(mut c, room_id, room_id)
+    let hid = if human_id.trim().is_empty() { "human-1" } else { human_id.trim() }
+    let dname = if display_name.trim().is_empty() { hid.clone() } else { display_name.trim() }
+    let col = if color.trim().is_empty() { "#1d4ed8" } else { color.trim() }
+    let role = psy_domain.parse_human_role(role_raw)
+    let bubble = psy_domain.RoomHumanBubble {
+        human_id: hid.clone(),
+        display_name: dname,
+        color: col,
+        x,
+        y,
+        radius,
+        active,
+        role,
+    }
+    let found = false
+    for i in 0..c.platform.rooms[ridx].bubbles.len() {
+        if c.platform.rooms[ridx].bubbles[i].human_id == hid {
+            c.platform.rooms[ridx].bubbles[i] = bubble.clone()
+            found = true
+            break
+        }
+    }
+    if !found {
+        c.platform.rooms[ridx].bubbles.push(bubble)
+    }
+    let (dx, dy) = psy_domain.deflect_point_multi_bubble(x, y, c.platform.rooms[ridx].bubbles.view_of())
+    "{\"ok\":true,\"room\":${encode_room_json(c.platform.rooms[ridx])},\"deflected_origin\":{\"x\":$dx,\"y\":$dy}}"
+}
+
+pub fn platform_room_thread_post(
+    mut c: Coordinator,
+    room_id: str,
+    author_id: str,
+    author_kind: str,
+    text: str,
+    x: Option<f64>,
+    y: Option<f64>,
+    ref_id: str,
+    cursor_id: str,
+) -> str needs { std.sys.Clock } {
+    let ridx = ensure_room_idx(mut c, room_id, room_id)
+    let msg_id = "msg-${c.platform.next_msg_seq}"
+    c.platform.next_msg_seq = c.platform.next_msg_seq + 1u64
+    let msg = psy_domain.make_spatial_message(
+        msg_id,
+        author_id,
+        author_kind,
+        text,
+        x,
+        y,
+        ref_id,
+        cursor_id,
+        psy_storage.wall_timestamp_ms(),
+    )
+    let msg_json = std.json.encode(msg)
+    c.platform.rooms[ridx].thread.push(msg)
+    "{\"ok\":true,\"room_id\":\"${psy_domain.escape_json_str(c.platform.rooms[ridx].room_id)}\",\"message\":$msg_json,\"thread_count\":${c.platform.rooms[ridx].thread.len()}}"
+}
+
+pub fn platform_room_takeover(
+    mut c: Coordinator,
+    room_id: str,
+    cursor_id: str,
+    human_id: str,
+    role_raw: str,
+    op: str,
+    ttl_ms: i64,
+) -> Result<str, psy_types.PsyError> needs { std.sys.Clock } {
+    let ridx = match find_room_idx(c, room_id) {
+        .Some(i) => i,
+        .None => return .Err(psy_types.PsyError.not_found("unknown room: '${room_id.trim()}'")),
+    }
+    let cid = if cursor_id.trim().is_empty() { "c1" } else { cursor_id.trim() }
+    let tidx: Option<u64> = .None
+    for i in 0..c.platform.rooms[ridx].takeovers.len() {
+        if c.platform.rooms[ridx].takeovers[i].cursor_id == cid {
+            tidx = .Some(i)
+            break
+        }
+    }
+    let cur = match tidx {
+        .Some(i) => c.platform.rooms[ridx].takeovers[i].clone(),
+        .None => psy_domain.TakeoverState { cursor_id: cid.clone() },
+    }
+    let now_ms = psy_storage.wall_timestamp_ms()
+    let mode = psy_domain.ascii_lower(op.trim())
+    let next = if mode == "hand_back" || mode == "release" {
+        psy_domain.hand_back_takeover(cur, human_id, now_ms) catch {
+            e => return .Err(e),
+        }
+    } else {
+        let role = resolve_room_role(c.platform.rooms[ridx], human_id, role_raw)
+        psy_domain.request_takeover(cur, human_id, role, now_ms, ttl_ms) catch {
+            e => return .Err(e),
+        }
+    }
+    let next_json = std.json.encode(next)
+    match tidx {
+        .Some(i) => { c.platform.rooms[ridx].takeovers[i] = next },
+        .None => { c.platform.rooms[ridx].takeovers.push(next) },
+    }
+    let rec = platform_record_receipt(mut c, human_id, "room_takeover", "$mode:$cid", cid, next_json, true)
+    .Ok("{\"ok\":true,\"room_id\":\"${psy_domain.escape_json_str(c.platform.rooms[ridx].room_id)}\",\"takeover\":$next_json,\"receipt_hash\":\"${rec.receipt_hash}\"}")
+}
+
+pub fn platform_room_approve(
+    mut c: Coordinator,
+    room_id: str,
+    esc_id: str,
+    human_id: str,
+    role_raw: str,
+    summary: str,
+    required_k: u64,
+) -> Result<str, psy_types.PsyError> {
+    let ridx = match find_room_idx(c, room_id) {
+        .Some(i) => i,
+        .None => return .Err(psy_types.PsyError.not_found("unknown room: '${room_id.trim()}'")),
+    }
+    let eid = if esc_id.trim().is_empty() {
+        let gen = "esc-${c.platform.next_esc_seq}"
+        c.platform.next_esc_seq = c.platform.next_esc_seq + 1u64
+        gen
+    } else {
+        esc_id.trim()
+    }
+    let eidx: Option<u64> = .None
+    for i in 0..c.platform.rooms[ridx].escalations.len() {
+        if c.platform.rooms[ridx].escalations[i].esc_id == eid {
+            eidx = .Some(i)
+            break
+        }
+    }
+    let cur = match eidx {
+        .Some(i) => c.platform.rooms[ridx].escalations[i].clone(),
+        .None => psy_domain.MultiSigEscalation {
+            esc_id: eid.clone(),
+            summary: summary.clone(),
+            required_k: if required_k == 0u64 { 2u64 } else { required_k },
+            approvals: [],
+            status: "pending",
+        },
+    }
+    let role = resolve_room_role(c.platform.rooms[ridx], human_id, role_raw)
+    let next = psy_domain.approve_multisig(cur, human_id, role) catch {
+        e => return .Err(e),
+    }
+    let next_json = std.json.encode(next)
+    match eidx {
+        .Some(i) => { c.platform.rooms[ridx].escalations[i] = next },
+        .None => { c.platform.rooms[ridx].escalations.push(next) },
+    }
+    let rec = platform_record_receipt(mut c, human_id, "room_approve", "$eid:$summary", "pending", next_json, true)
+    .Ok("{\"ok\":true,\"room_id\":\"${psy_domain.escape_json_str(c.platform.rooms[ridx].room_id)}\",\"escalation\":$next_json,\"receipt_hash\":\"${rec.receipt_hash}\"}")
+}
+
+pub fn platform_spatial_nodes_json(elements_json: str, window_id: str) -> str {
+    let wid = if window_id.trim().is_empty() { "0" } else { window_id.trim() }
+    let els = parse_dom_elements_from_json(elements_json)
+    let parts: Vec<str> = []
+    for i in 0..els.len() {
+        let de = els[i]
+        let snode = psy_domain.SpatialNode {
+            ref_id: psy_domain.spatial_ref(wid, de.ref_id),
+            window_id: wid.clone(),
+            node_id: de.ref_id.clone(),
+            app: "browser",
+            title: "",
+            role: de.role.clone(),
+            label: de.label.clone(),
+            x: de.x,
+            y: de.y,
+            w: de.width,
+            h: de.height,
+            z_order: i.to_i32(),
+            enabled: true,
+            focused: false,
+        }
+        parts.push(std.json.encode(snode))
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+pub fn platform_foveated_plan_json(mut c: Coordinator, args: str, elements_json: str) -> str {
+    let img_w = if c.viewport_width > 0u64 { c.viewport_width.to_f64() } else { 1280.0 }
+    let img_h = if c.viewport_height > 0u64 { c.viewport_height.to_f64() } else { 720.0 }
+    let rects: Vec<psy_domain.FoveatedRect> = []
+    let raw_regions = json_raw_array(args, "regions")
+    if !raw_regions.is_empty() {
+        for i in 0..raw_regions.len() {
+            let rj = raw_regions[i]
+            rects.push(psy_domain.FoveatedRect {
+                x: json_f64(rj, "x", 0.0),
+                y: json_f64(rj, "y", 0.0),
+                w: json_f64(rj, "w", json_f64(rj, "width", 0.0)),
+                h: json_f64(rj, "h", json_f64(rj, "height", 0.0)),
+            })
+        }
+    } else {
+        let els = parse_dom_elements_from_json(elements_json)
+        for i in 0..els.len() {
+            let de = els[i]
+            if de.width > 0.0 && de.height > 0.0 {
+                rects.push(psy_domain.FoveatedRect { x: de.x, y: de.y, w: de.width, h: de.height })
+            }
+        }
+    }
+    let pad = json_f64(args, "pad_px", 12.0)
+    let max_tiles = json_u64(args, "max_tiles", 6u64)
+    let (tiles, ratio) = psy_domain.plan_foveated_tiles(rects.view_of(), img_w, img_h, pad, max_tiles)
+    c.platform.last_tile_count = tiles.len()
+    c.platform.last_token_ratio = ratio
+    let t_parts: Vec<str> = []
+    for i in 0..tiles.len() {
+        t_parts.push(std.json.encode(tiles[i]))
+    }
+    "{\"tile_count\":${tiles.len()},\"union_area_ratio\":$ratio,\"tiles\":[${std.text.join(t_parts, ",")}]}"
+}
+
+pub fn platform_guest_delta_json(c: Coordinator, seat_id: str) -> str {
+    let sid = if seat_id.trim().is_empty() { "seat-local" } else { seat_id.trim() }
+    psy_domain.build_guest_delta_json(
+        sid,
+        c.platform.last_tile_count,
+        c.platform.last_token_ratio,
+        c.platform.last_ax_delta_count,
+        c.platform.pawl_caged,
+    )
+}
