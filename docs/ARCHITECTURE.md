@@ -1,4 +1,4 @@
-# Architecture — Psycursis Blood Edition (v9.2.1)
+# Architecture — Psycursis Blood Edition (v9.2.3)
 
 Psycursis-blood is a complete rewrite of Psycursis v8.6.0 (previously ~34.3K LOC Python + ~4.6K LOC Rust) into a single **9-member capability-isolated Blood workspace** compiling to one **2.63 MiB (2.76 MB)** native executable with zero external runtime dependencies.
 
@@ -77,10 +77,18 @@ Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `p
 - **`PAWL_DEBT.md`:** Append-only baseline change log reviewed whenever a ratchet entry is loosened.
 - **`scripts/gates/g10_pawl_blood.sh`:** Runs `pawl-blood check --json` (writing `.pawl/last-report.json`) and, off `main`, `pawl-blood guard --base main --replay --json` (writing `.pawl/last-guard.json`). Falls back cleanly to `tomllib` validation with `SKIP` when `pawl-blood` is unavailable locally.
 - **`.github/workflows/ci.yml`:** Three blocking jobs triggered on `push` to `main` and `pull_request` (`types: [opened, synchronize, reopened, labeled, unlabeled]` so `pawl-approved` emits a fresh guard event):
-  - `blood-gates` — runs `g1_workspace.sh` through `g6_mcp_parity.sh`, `g8_cli_daemon.sh`, and `g9_quality.sh` (`129/129` release tests).
+  - `blood-gates` — runs `g1_workspace.sh` through `g6_mcp_parity.sh`, `g8_cli_daemon.sh`, and `g9_quality.sh` (`157/157` release tests).
   - `windows-gates` — blocking `windows-latest` build, smoke checks, and `scripts/verify_windows_uia_smoke.ps1`.
   - `pawl-blood-ratchet` — mirrors upstream `Zero-State-LLC/pawl-blood` CI (`llvm-18` / `clang-18` / `lld-18` + pinned `jkindrix/blood` commit `3ceccbd2d0a57d43bf6d45a197fdc90d553eddf2` with SHA-256 verification), builds and unit-tests `pawl-blood`, runs `g10_pawl_blood.sh`, and uploads `.pawl/last-report.json` / `.pawl/last-guard.json` as an artifact.
 - **`.github/workflows/release.yml`:** Tag-driven 4-OS release pipeline building SHA256-pinned binaries for `linux-x86_64`, `linux-arm64`, `macos-arm64`, and `windows-x86_64.exe` plus `SHA256SUMS.txt`.
+
+## 2027 CUA Platform & `--guest-agent` Additions (`#15`, `#16`)
+
+- **Pure `caps: []` Domain Modules (`pkg/psy_domain/`):** `spatial_graph.blood` (`@w:e` refs, Foveated Tile planner, settle step, tx batch validator), `seat_fabric.blood` (CoW snapshot/fork/collapse + `/guest/delta` builder), `taint_firewall.blood` (provenance taint, empty-origin allowlist fail-closed, `CapabilityManifest`, pure SHA-256 `ReceiptChain`), `shadow_cascade.blood` (exclusions/redaction, reflex distillation, DAgger SFT/DPO with `chosen != rejected`, 3-tier Cognitive Cascade), and `rooms_colleagues.blood` (`RoomHumanBubble`, multi-bubble deflection, 5s takeover RBAC, `K-of-N` multi-sig, Colleagues, honest `av_pipe_unavailable`).
+- **Coordinator & HTTP Wiring (`pkg/psy_coord/coord_platform.blood`, `pkg/psy_mcp/http_server.blood`, `app/psycursis/main.blood`):** `PlatformState` tracks 60s sliding-window rate/fanout counters, `shadow_recording` (`0.985` default SSIM), atomic `export_proof` via `psy_storage`, `dagger_record`, and `swarm_fork(fork_seats=true, seat_id=...)`. Bearer-only routes serve `/rooms/*` (`404` on unknown rooms, registered-role anti-spoofing), `/control/{receipts,colleagues,seats}`, and `--guest-agent` (`/guest/{delta,act}`).
+- **Swarmsight Chrome (`pkg/psy_domain/overlay_watch.blood`):** Adds `#rooms-bar`, `#receipt-badge`, spatial thread panel, and 5s takeover/hand-back controls gated on successful connect (`0` unsafe DOM sinks, `0` forbidden UI labels).
+
+See [`GLOSSARY.md`](../GLOSSARY.md), [`CODING_STANDARDS.md`](../CODING_STANDARDS.md), [`docs/adr/`](./adr/), and [`docs/specs/`](./specs/).
 
 ## `v9.2.1` Runtime Performance Additions
 
