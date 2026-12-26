@@ -242,7 +242,147 @@ priv fn handle_control_post(
             .Err(e) => psy_net.HttpResponse.error_json(400, e.message),
         }
     }
+    if path == "/control/colleagues" {
+        let act = psy_coord.json_str(body, "action", "colleague_create")
+        let mapped = if act.starts_with("colleague_") { act } else { "colleague_$act" }
+        return match psy_coord.handle_fleet_platform_action(mut coord, mapped, body) {
+            .Some(.Ok(j)) => psy_net.HttpResponse.ok_json(j),
+            .Some(.Err(e)) => psy_net.HttpResponse.error_json(400, e.message),
+            .None => psy_net.HttpResponse.bad_request("unsupported colleague action: $act"),
+        }
+    }
+    if path == "/control/seats" {
+        let act = psy_coord.json_str(body, "action", "seat_provision")
+        let mapped = if act.starts_with("seat_") { act } else { "seat_$act" }
+        return match psy_coord.handle_fleet_platform_action(mut coord, mapped, body) {
+            .Some(.Ok(j)) => psy_net.HttpResponse.ok_json(j),
+            .Some(.Err(e)) => psy_net.HttpResponse.error_json(400, e.message),
+            .None => psy_net.HttpResponse.bad_request("unsupported seat action: $act"),
+        }
+    }
     psy_net.HttpResponse.not_found("unknown control endpoint: $path")
+}
+
+priv fn handle_platform_http_route(
+    mut coord: psy_coord.Coordinator,
+    req: psy_net.HttpRequest,
+) -> Option<psy_net.HttpResponse> needs { std.sys.Clock } {
+    if req.method == "GET" && req.path == "/rooms" {
+        return .Some(psy_net.HttpResponse.ok_json(psy_coord.encode_rooms_list_json(coord)))
+    }
+    if req.method == "POST" && req.path == "/rooms" {
+        let body = psy_coord.normalize_json_obj(psy_net.bytes_to_str_lossy(req.body.view_of()))
+        let room_id = psy_coord.json_str(body, "room_id", "default")
+        let title = psy_coord.json_str(body, "title", room_id)
+        let r_json = psy_coord.platform_create_room(mut coord, room_id, title)
+        return .Some(psy_net.HttpResponse.ok_json("{\"ok\":true,\"room\":$r_json}"))
+    }
+    if req.method == "POST" && req.path.starts_with("/rooms/") {
+        let rest = req.path[7..req.path.len()].clone()
+        let slash = rest.find("/") catch { NotFound => return .None }
+        let room_id = psy_net.url_decode(rest[0..slash].clone())
+        let sub = rest[(slash + 1)..rest.len()].clone()
+        let body = psy_coord.normalize_json_obj(psy_net.bytes_to_str_lossy(req.body.view_of()))
+        if sub == "presence" || sub == "thread" || sub == "takeover" || sub == "approve" {
+            if !psy_coord.room_exists(coord, room_id) {
+                return .Some(psy_net.HttpResponse.not_found("unknown room: $room_id"))
+            }
+        }
+        if sub == "presence" {
+            let human_id = psy_coord.json_str(body, "human_id", "human-1")
+            let display_name = psy_coord.json_str(body, "display_name", human_id)
+            let role = psy_coord.json_str(body, "role", "operator")
+            let color = psy_coord.json_str(body, "color", "#1d4ed8")
+            let x = psy_coord.json_f64(body, "x", 0.0)
+            let y = psy_coord.json_f64(body, "y", 0.0)
+            let radius = psy_coord.json_f64(body, "radius", 60.0)
+            let active = psy_coord.json_bool(body, "active", true)
+            let out = psy_coord.platform_set_room_human_bubble(mut coord, room_id, human_id, display_name, role, color, x, y, radius, active)
+            return .Some(psy_net.HttpResponse.ok_json(out))
+        }
+        if sub == "thread" {
+            let author_id = psy_coord.json_str(body, "author_id", "human-1")
+            let author_kind = psy_coord.json_str(body, "author_kind", "human")
+            let text = psy_coord.json_str(body, "text", "")
+            let x = psy_coord.json_f64_opt(body, "x")
+            let y = psy_coord.json_f64_opt(body, "y")
+            let ref_id = psy_coord.json_str(body, "ref_id", "")
+            let cursor_id = psy_coord.json_str(body, "cursor_id", "")
+            let out = psy_coord.platform_room_thread_post(mut coord, room_id, author_id, author_kind, text, x, y, ref_id, cursor_id)
+            return .Some(psy_net.HttpResponse.ok_json(out))
+        }
+        if sub == "takeover" {
+            let cursor_id = psy_coord.json_str(body, "cursor_id", "c1")
+            let human_id = psy_coord.json_str(body, "human_id", "")
+            let role = psy_coord.json_str(body, "role", "observer")
+            let op = psy_coord.json_str(body, "op", psy_coord.json_str(body, "action", "request"))
+            let ttl_ms = psy_coord.json_i64(body, "ttl_ms", 5000)
+            return .Some(match psy_coord.platform_room_takeover(mut coord, room_id, cursor_id, human_id, role, op, ttl_ms) {
+                .Ok(j) => psy_net.HttpResponse.ok_json(j),
+                .Err(e) => {
+                    let code: u16 = if e.kind == .PermissionDenied { 403 } else if e.kind == .LeaseConflict { 409 } else if e.kind == .NotFound { 404 } else { 400 }
+                    psy_net.HttpResponse.error_json(code, e.message)
+                },
+            })
+        }
+        if sub == "approve" {
+            let esc_id = psy_coord.json_str(body, "esc_id", "")
+            let human_id = psy_coord.json_str(body, "human_id", "")
+            let role = psy_coord.json_str(body, "role", "observer")
+            let summary = psy_coord.json_str(body, "summary", "")
+            let req_k = psy_coord.json_u64(body, "required_k", 2u64)
+            return .Some(match psy_coord.platform_room_approve(mut coord, room_id, esc_id, human_id, role, summary, req_k) {
+                .Ok(j) => psy_net.HttpResponse.ok_json(j),
+                .Err(e) => {
+                    let code: u16 = if e.kind == .PermissionDenied { 403 } else if e.kind == .NotFound { 404 } else { 400 }
+                    psy_net.HttpResponse.error_json(code, e.message)
+                },
+            })
+        }
+        return .None
+    }
+    if req.method == "GET" && req.path == "/control/receipts" {
+        return .Some(psy_net.HttpResponse.ok_json(psy_coord.encode_receipts_json(coord)))
+    }
+    if req.method == "GET" && req.path == "/control/colleagues" {
+        return .Some(psy_net.HttpResponse.ok_json(psy_coord.encode_colleagues_list_json(coord)))
+    }
+    if req.method == "GET" && req.path == "/control/seats" {
+        return .Some(psy_net.HttpResponse.ok_json(psy_coord.encode_seats_list_json(coord)))
+    }
+    if req.method == "GET" && req.path == "/guest/delta" {
+        let seat_id = match req.query_param("seat_id") {
+            .Some(s) => s,
+            .None => "seat-local",
+        }
+        return .Some(psy_net.HttpResponse.ok_json(psy_coord.platform_guest_delta_json(coord, seat_id)))
+    }
+    if req.method == "POST" && req.path == "/guest/act" {
+        let body = psy_coord.normalize_json_obj(psy_net.bytes_to_str_lossy(req.body.view_of()))
+        let action_class = psy_coord.json_str(body, "action_class", psy_coord.json_str(body, "action", ""))
+        if action_class.trim().is_empty() {
+            return .Some(psy_net.HttpResponse.bad_request("missing action_class or action"))
+        }
+        let target_origin = psy_coord.json_str(body, "origin", "")
+        let trust = psy_coord.parse_trust_level(psy_coord.json_str(body, "input_trust", "untrusted_web"))
+        let seat_id = psy_coord.json_str(body, "seat_id", "seat-local")
+        let fo_opt: Option<u32> = if psy_coord.json_field_raw(body, "parallel_fanout").is_some() {
+            .Some(psy_coord.json_u64(body, "parallel_fanout", 1u64).to_u32())
+        } else {
+            .None
+        }
+        let dec = psy_coord.platform_eval_firewall_tracked(mut coord, action_class, target_origin, trust, fo_opt)
+        if !dec.allowed {
+            let rec = psy_coord.platform_record_receipt(mut coord, seat_id, "guest_act", "blocked:${dec.reason}", action_class, "blocked", false)
+            return .Some(psy_net.HttpResponse.status_json(
+                403,
+                "{\"ok\":false,\"blocked\":true,\"taint_violation\":${dec.taint_violation},\"trigger_pawl_catch\":${dec.trigger_pawl_catch},\"reason\":\"${psy_domain.escape_json_str(dec.reason)}\",\"receipt_hash\":\"${rec.receipt_hash}\"}",
+            ))
+        }
+        let rec = psy_coord.platform_record_receipt(mut coord, seat_id, "guest_act", "allow:$action_class", action_class, "accepted", true)
+        return .Some(psy_net.HttpResponse.ok_json("{\"ok\":true,\"seat_id\":\"${psy_domain.escape_json_str(seat_id)}\",\"action_class\":\"${psy_domain.escape_json_str(action_class)}\",\"allowed\":true,\"receipt_hash\":\"${rec.receipt_hash}\"}"))
+    }
+    .None
 }
 
 priv const MAX_KEEPALIVE_REQS: u64 = 128
@@ -673,6 +813,10 @@ priv fn handle_single_http_request(
         }
         let resp = psy_net.HttpResponse.ok_json(body)
         return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
+    }
+
+    if handle_platform_http_route(mut coord, req) is .Some(presp) {
+        return write_resp_conn(fd, mut presp, keep_alive) && keep_alive
     }
 
     if req.method == "POST" && (req.path.starts_with("/control/") || req.path == "/api/smart_act") {

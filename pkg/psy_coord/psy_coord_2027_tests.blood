@@ -1,0 +1,251 @@
+namespace psy_coord
+
+test "2027 fleet_manage seat fabric lifecycle: provision, snapshot, fork, collapse, retire" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_2027_seats_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let p = dispatch_tool(mut c, "fleet_manage", r#"{"action":"seat_provision","seat_id":"s-base","provider":"docker_headed","display":":99"}"#)?
+                assert p.contains("\"ok\":true") && p.contains("\"seat_id\":\"s-base\"") && p.contains("\"state\":\"ready\"")
+
+                let sn = dispatch_tool(mut c, "fleet_manage", r#"{"action":"seat_snapshot","seat_id":"s-base","snapshot_id":"snap-1"}"#)?
+                assert sn.contains("\"ok\":true") && sn.contains("\"snapshot_id\":\"snap-1\"")
+
+                let f1 = dispatch_tool(mut c, "fleet_manage", r#"{"action":"seat_fork","snapshot_id":"snap-1","new_seat_id":"s-a"}"#)?
+                assert f1.contains("\"ok\":true") && f1.contains("\"state\":\"forked\"") && f1.contains("\"parent_seat_id\":\"s-base\"")
+
+                let f2 = dispatch_tool(mut c, "fleet_manage", r#"{"action":"seat_fork","snapshot_id":"snap-1","new_seat_id":"s-b"}"#)?
+                assert f2.contains("\"ok\":true") && f2.contains("\"seat_id\":\"s-b\"")
+
+                let col = dispatch_tool(mut c, "fleet_manage", r#"{"action":"seat_collapse","winner_seat_id":"s-a","sibling_seat_ids":["s-a","s-b"]}"#)?
+                assert col.contains("\"ok\":true") && col.contains("\"seat_id\":\"s-a\"") && col.contains("\"state\":\"ready\"")
+
+                let ret = dispatch_tool(mut c, "fleet_manage", r#"{"action":"seat_retire","seat_id":"s-base"}"#)?
+                assert ret.contains("\"ok\":true") && ret.contains("\"state\":\"retired\"")
+
+                let lst = dispatch_tool(mut c, "fleet_manage", r#"{"action":"seat_list"}"#)?
+                assert lst.contains("\"seat_count\":3") && lst.contains("\"snapshot_count\":1")
+            }
+            c.close()
+            r?
+        }?
+    }
+}
+
+test "2027 fleet_manage colleague lifecycle: create, assign, inbox, call" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_2027_col_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let cr = dispatch_tool(mut c, "fleet_manage", r#"{"action":"colleague_create","colleague_id":"col-1","name":"Ada","role":"qa","seat_id":"s-1"}"#)?
+                assert cr.contains("\"ok\":true") && cr.contains("\"status\":\"idle\"")
+
+                let asg = dispatch_tool(mut c, "fleet_manage", r#"{"action":"colleague_assign","colleague_id":"col-1","task":"run smoke check"}"#)?
+                assert asg.contains("\"ok\":true") && asg.contains("\"status\":\"working\"")
+
+                let ip = dispatch_tool(mut c, "fleet_manage", r#"{"action":"colleague_inbox","colleague_id":"col-1","op":"post","item_id":"i-1","kind":"escalation","summary":"need approval"}"#)?
+                assert ip.contains("\"ok\":true") && ip.contains("\"status\":\"waiting_human\"")
+
+                let ir = dispatch_tool(mut c, "fleet_manage", r#"{"action":"colleague_inbox","colleague_id":"col-1","op":"resolve","item_id":"i-1"}"#)?
+                assert ir.contains("\"ok\":true") && ir.contains("\"status\":\"working\"")
+
+                let jc = dispatch_tool(mut c, "fleet_manage", r#"{"action":"colleague_call","colleague_id":"col-1","op":"join","call_id":"room-call-1","platform":"linux"}"#)?
+                assert jc.contains("\"ok\":true") && jc.contains("\"status\":\"in_call\"") && jc.contains("\"status\":\"av_pipe_unavailable\"")
+
+                let lc = dispatch_tool(mut c, "fleet_manage", r#"{"action":"colleague_call","colleague_id":"col-1","op":"leave"}"#)?
+                assert lc.contains("\"ok\":true") && lc.contains("\"status\":\"working\"")
+
+                let lst = dispatch_tool(mut c, "fleet_manage", r#"{"action":"colleague_list"}"#)?
+                assert lst.contains("\"count\":1")
+            }
+            c.close()
+            r?
+        }?
+    }
+}
+
+test "2027 taint firewall blocks untrusted privileged sink and receipt chain detects tampering" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_2027_taint_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let pol = dispatch_tool(mut c, "policy_set", r#"{"taint_enforcement":true,"capability_manifest":{"manifest_id":"strict-1","denied_origins":["evil.example"],"allow_tainted_privileged_sink":false}}"#)?
+                assert pol.contains("\"taint_enforcement\":true") && pol.contains("\"manifest_id\":\"strict-1\"")
+
+                // Untrusted taint into privileged shell sink must be blocked and trigger Pawl Catch
+                let blk = dispatch_tool(mut c, "trace_control", r#"{"action":"receipts","action_class":"shell","origin":"example.com","input_trust":"untrusted_web"}"#)?
+                assert blk.contains("\"ok\":false") && blk.contains("\"taint_violation\":true") && blk.contains("\"trigger_pawl_catch\":true")
+                assert c.platform.pawl_caged
+
+                // Verify intact receipt chain
+                let vr = dispatch_tool(mut c, "trace_control", r#"{"action":"verify_receipts"}"#)?
+                assert vr.contains("\"ok\":true") && vr.contains("\"verified\":true") && vr.contains("\"count\":1")
+
+                // Export proof includes head_hash and verified flag
+                let ep = dispatch_tool(mut c, "trace_control", r#"{"action":"export_proof"}"#)?
+                assert ep.contains("\"verified\":true") && ep.contains("\"head_hash\"")
+
+                // Tamper with stored receipt summary and verify tamper detection triggers
+                c.platform.receipts.records[0].action_summary = "tampered!"
+                let vt = dispatch_tool(mut c, "trace_control", r#"{"action":"verify_receipts"}"#)?
+                assert vt.contains("\"ok\":false") && vt.contains("\"verified\":false") && vt.contains("receipt_hash_mismatch_at_0")
+            }
+            c.close()
+            r?
+        }?
+    }
+}
+
+test "2027 shadow capture filters, distills reflex, and exports DAgger JSONL" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_2027_shadow_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let st = dispatch_tool(mut c, "trace_control", r#"{"action":"shadow_start","excluded_apps":["keepass"],"excluded_hosts":["bank.local"],"min_change_ssim":0.99}"#)?
+                assert st.contains("\"recording\":true")
+
+                let dropped_app = dispatch_tool(mut c, "trace_control", r#"{"action":"shadow_event","app":"KeePass","origin":"https://app.local","action_kind":"type","target_fp":"password","value":"hunter2","ssim":0.5}"#)?
+                assert dropped_app.contains("\"accepted\":false")
+
+                let dropped_host = dispatch_tool(mut c, "trace_control", r#"{"action":"shadow_event","app":"browser","origin":"https://bank.local/login","action_kind":"click","target_fp":"btn","ssim":0.5}"#)?
+                assert dropped_host.contains("\"accepted\":false")
+
+                let accepted = dispatch_tool(mut c, "trace_control", r#"{"action":"shadow_event","app":"browser","origin":"https://demo.local/form","action_kind":"type","target_fp":"email","value":"ada@example.com","expect_hint":"submitted","ssim":0.4}"#)?
+                assert accepted.contains("\"accepted\":true") && accepted.contains("\"event_count\":1")
+
+                let stop = dispatch_tool(mut c, "trace_control", r#"{"action":"shadow_stop"}"#)?
+                assert stop.contains("\"recording\":false")
+
+                let dist = dispatch_tool(mut c, "trace_control", r#"{"action":"shadow_distill","name":"login_flow"}"#)?
+                assert dist.contains("\"name\":\"login_flow\"") && dist.contains("param_1") && dist.contains("{{param_1}}")
+
+                let sft = dispatch_tool(mut c, "trace_control", r#"{"action":"export_dagger","format":"sft"}"#)?
+                assert sft.contains("\"format\":\"sft\"") && sft.contains("\"count\":1")
+
+                let dpo = dispatch_tool(mut c, "trace_control", r#"{"action":"export_dagger","format":"dpo","entry":{"state_sig":"s1","agent_candidates":["wrong_btn","right_btn"],"human_action":"right_btn","post_state_verified":true}}"#)?
+                assert dpo.contains("\"format\":\"dpo\"") && dpo.contains("chosen") && dpo.contains("rejected")
+            }
+            c.close()
+            r?
+        }?
+    }
+}
+
+test "2027 cascade, tx batch, room human bubble, and spatial/foveated metadata" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_2027_misc_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                // Cognitive Cascade on swarm_step & swarm_command
+                let cs0 = dispatch_tool(mut c, "swarm_step", r#"{"goals":[],"cascade_mode":"s0","s0_hit":true,"s0_action":"click_ok","s0_conf":0.97}"#)?
+                assert cs0.contains("\"tier\":\"system0\"") && cs0.contains("\"local_sovereignty_ratio\":1")
+
+                let cs2 = dispatch_tool(mut c, "swarm_command", r#"{"utterance":"status","cascade_mode":"auto","s0_hit":false,"s1_available":false}"#)?
+                assert cs2.contains("\"tier\":\"system2\"") && cs2.contains("\"local_sovereignty_ratio\":0.5")
+
+                // Transactional batch validation
+                let tx_bad = dispatch_tool(mut c, "cursor_batch", r#"{"mode":"tx","on_fail":"bogus","actions":[{"action":"move","x":1,"y":2}]}"#)?
+                assert tx_bad.contains("\"ok\":false") && tx_bad.contains("\"tx_status\":\"invalid\"")
+
+                let tx_ok = dispatch_tool(mut c, "cursor_batch", r#"{"mode":"tx","on_fail":"rollback","actions":[{"action":"move","cursor_id":"c1","x":10,"y":20}]}"#)?
+                assert tx_ok.contains("\"ok\":true") && tx_ok.contains("\"tx_status\":\"ready\"") && tx_ok.contains("\"on_fail\":\"rollback\"")
+
+                // Multiplayer human bubble
+                let hb = dispatch_tool(mut c, "coop_set_human_bubble", r#"{"room_id":"war-room","human_id":"h1","display_name":"Grace","role":"operator","x":100,"y":120,"radius":50,"active":true}"#)?
+                assert hb.contains("\"room_id\":\"war-room\"") && hb.contains("\"human_id\":\"h1\"") && hb.contains("\"display_name\":\"Grace\"")
+
+                // Spatial + foveated extensions on window_state and cdp_snapshot
+                c.last_dom_elements_json = r#"[{"ref":"1","role":"button","tag":"button","name":"Save","x":10,"y":20,"width":80,"height":30}]"#
+                let ws = dispatch_tool(mut c, "window_state", r#"{"spatial":true,"vision":"foveated","window_id":"7"}"#)?
+                assert ws.contains("@w7:e1") && ws.contains("\"foveated\"") && ws.contains("\"tile_count\":1")
+
+                let sn = dispatch_tool(mut c, "cdp_snapshot", r#"{"spatial":true,"vision":"foveated","window_id":"3"}"#)?
+                assert sn.contains("@w3:e1") && sn.contains("\"foveated\"") && sn.contains("\"tile_count\":1")
+            }
+            c.close()
+            r?
+        }?
+    }
+}
+
+test "2027 review polish: shadow gate, default ssim, atomic export_proof, dagger_record, fork_seats" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_2027_polish_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                // Default shadow_min_change_ssim must be 0.985
+                assert std.f64.abs(c.platform.shadow_min_change_ssim - 0.985) < 0.0001
+
+                // shadow_event rejected with shadow_not_recording when not recording
+                let not_rec = dispatch_tool(mut c, "trace_control", r#"{"action":"shadow_event","app":"browser","origin":"https://demo.local","action_kind":"click","target_fp":"btn","ssim":0.4}"#)?
+                assert not_rec.contains("\"accepted\":false") && not_rec.contains("shadow_not_recording")
+                assert c.platform.shadow_events.len() == 0u64
+
+                // dagger_record + export_dagger uses explicitly recorded entries
+                let dr = dispatch_tool(mut c, "trace_control", r#"{"action":"dagger_record","state_sig":"login_page","agent_candidates":["click_cancel","click_submit"],"human_action":"click_cancel","post_state_verified":true,"note":"corrected"}"#)?
+                assert dr.contains("\"ok\":true") && dr.contains("\"count\":1")
+                let ed = dispatch_tool(mut c, "trace_control", r#"{"action":"export_dagger","format":"dpo"}"#)?
+                assert ed.contains("\"count\":1") && ed.contains("click_cancel") && ed.contains("click_submit") && !ed.contains("wait")
+
+                // Atomic proof-bundle export writes valid JSON file
+                let proof_path = psy_storage.join_path(root, "proof_bundle.json")
+                let _ = platform_record_receipt(mut c, "op", "click", "ok", "p0", "p1", true)
+                let ep = dispatch_tool(mut c, "trace_control", "{\"action\":\"export_proof\",\"path\":\"${psy_domain.escape_json_str(proof_path)}\"}")?
+                assert ep.contains("\"exported\":true") && ep.contains("\"verified\":true")
+                let saved = psy_storage.read_text_safe(proof_path)
+                assert saved is .Some(txt) && txt.contains("\"action\":\"export_proof\"") && txt.contains("\"verified\":true")
+
+                // tool_swarm_fork with fork_seats=true snapshots, forks, and collapses losers
+                let _ = dispatch_tool(mut c, "fleet_manage", r#"{"action":"seat_provision","seat_id":"base-seat","provider":"in_memory"}"#)?
+                let fk = dispatch_tool(mut c, "swarm_fork", r#"{"seat_id":"base-seat","fork_seats":true,"collapse_on_win":true,"branches":[{"label":"a"},{"label":"b"}]}"#)?
+                assert fk.contains("\"ok\":true") && fk.contains("\"fork_seats\":true") && fk.contains("\"base_seat_id\":\"base-seat\"") && fk.contains("\"winner_seat_id\":\"base-seat-fork-2\"")
+                let lst = dispatch_tool(mut c, "fleet_manage", r#"{"action":"seat_list"}"#)?
+                assert lst.contains("\"snapshot_count\":1") && lst.contains("\"seat_count\":3") && lst.contains("\"state\":\"retired\"")
+            }
+            c.close()
+            r?
+        }?
+    }
+}
+
+test "2027 review polish: taint_enforcement=false scoping, sliding rate limit, room role enforcement" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_2027_fw_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let _ = dispatch_tool(mut c, "policy_set", r#"{"taint_enforcement":false,"capability_manifest":{"manifest_id":"scoped","allowed_origins":["https://ok.example"],"denied_origins":["https://bad.example"],"max_actions_per_min":2,"max_parallel_fanout":2}}"#)?
+
+                // Taint input check bypassed when taint_enforcement=false
+                let t_ok = dispatch_tool(mut c, "trace_control", r#"{"action":"receipts","action_class":"shell","origin":"https://ok.example","input_trust":"untrusted_web"}"#)?
+                assert t_ok.contains("\"ok\":true")
+
+                // Denied origin still blocked even when taint_enforcement=false
+                let bad_orig = dispatch_tool(mut c, "trace_control", r#"{"action":"receipts","action_class":"click","origin":"https://bad.example","input_trust":"trusted_local"}"#)?
+                assert bad_orig.contains("\"ok\":false") && bad_orig.contains("origin_denied")
+
+                // Empty origin still blocked when allowed_origins non-empty
+                let empty_orig = dispatch_tool(mut c, "trace_control", r#"{"action":"receipts","action_class":"click","origin":"","input_trust":"trusted_local"}"#)?
+                assert empty_orig.contains("\"ok\":false") && empty_orig.contains("origin_not_allowed")
+
+                // Second allowed action hits count=2; third trips rate_limit_exceeded
+                let second_ok = dispatch_tool(mut c, "trace_control", r#"{"action":"receipts","action_class":"click","origin":"https://ok.example","input_trust":"trusted_local"}"#)?
+                assert second_ok.contains("\"ok\":true")
+                let rate_hit = dispatch_tool(mut c, "trace_control", r#"{"action":"receipts","action_class":"click","origin":"https://ok.example","input_trust":"trusted_local"}"#)?
+                assert rate_hit.contains("\"ok\":false") && rate_hit.contains("rate_limit_exceeded")
+
+                // Room strict lookup and observer role anti-spoofing
+                assert !room_exists(c, "missing")
+                assert platform_room_takeover(mut c, "missing", "c1", "h1", "operator", "request", 5000) is .Err(_)
+                assert platform_room_approve(mut c, "missing", "e1", "h1", "operator", "sum", 2u64) is .Err(_)
+                let _ = platform_create_room(mut c, "r1", "Room 1")
+                let _ = platform_set_room_human_bubble(mut c, "r1", "obs-1", "Eve", "observer", "#888888", 10.0, 10.0, 20.0, true)
+                let spoof_to = platform_room_takeover(mut c, "r1", "c1", "obs-1", "operator", "request", 5000)
+                assert spoof_to is .Err(e) && e.kind == .PermissionDenied
+                let spoof_ap = platform_room_approve(mut c, "r1", "e1", "obs-1", "operator", "sum", 2u64)
+                assert spoof_ap is .Err(e) && e.kind == .PermissionDenied
+            }
+            c.close()
+            r?
+        }?
+    }
+}

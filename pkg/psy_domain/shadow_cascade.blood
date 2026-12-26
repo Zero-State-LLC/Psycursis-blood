@@ -1,0 +1,301 @@
+namespace psy_domain
+
+/// Pure privacy-scrubbed passive observation record from Shadow Capture.
+@derive(std.Json)
+pub struct ShadowEvent {
+    pub app: str,
+    pub origin: str,
+    pub action_kind: str,
+    pub target_fp: str,
+    pub value: str = "",
+    pub expect_hint: str = "",
+    pub ssim: f64 = 0.0,
+    pub ts_ms: f64 = 0.0,
+}
+
+/// Pure step emitted when distilling Shadow Capture events into a local reflex.
+@derive(std.Json)
+pub struct DistilledStep {
+    pub action_kind: str,
+    pub target_fp: str,
+    pub value: str = "",
+    pub param_name: str = "",
+    pub expect_hint: str = "",
+    pub app: str = "",
+    pub origin: str = "",
+}
+
+/// Pure DAgger human-correction log entry for SFT/DPO export.
+@derive(std.Json)
+pub struct DaggerEntry {
+    pub state_sig: str,
+    pub agent_candidates: Vec<str> = [],
+    pub human_action: str,
+    pub post_state_verified: bool = false,
+    pub note: str = "",
+}
+
+/// Exhaustive 3-tier Cognitive Cascade ladder.
+@derive(Copy, Eq)
+pub enum CascadeTier {
+    System0,
+    System1,
+    System2,
+}
+
+/// Stable wire tag for a `CascadeTier`.
+pub fn cascade_tier_tag(tier: CascadeTier) -> str {
+    match tier {
+        .System0 => "system0",
+        .System1 => "system1",
+        .System2 => "system2",
+    }
+}
+
+/// Result of routing a decision through the 3-tier Cognitive Cascade.
+pub struct CascadeOutcome {
+    pub tier: CascadeTier,
+    pub action: str,
+    pub confidence: f64,
+    pub reason: str,
+}
+
+priv fn origin_to_host(origin: str) -> str {
+    let trimmed = origin.trim()
+    if trimmed.is_empty() {
+        return ""
+    }
+    if trimmed.contains("://") {
+        return extract_url_host(trimmed)
+    }
+    let low = ascii_lower(trimmed)
+    let end = low.len()
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        if b == 47 || b == 63 || b == 35 {
+            end = i
+            break
+        }
+    }
+    let hostport = low[0..end].clone()
+    if hostport.is_empty() {
+        return ""
+    }
+    if hostport.byte(0) == 91 {
+        let close = hostport.find("]") catch { NotFound => return hostport }
+        return hostport[1..close].clone()
+    }
+    let colon = hostport.find(":") catch { NotFound => return hostport }
+    hostport[0..colon].clone()
+}
+
+priv fn is_excluded_app(app: str, excluded_apps: [str]) -> bool {
+    let needle = ascii_lower(app.trim())
+    if needle.is_empty() {
+        return false
+    }
+    for i in 0..excluded_apps.len() {
+        let entry = ascii_lower(excluded_apps[i].trim())
+        if !entry.is_empty() && needle == entry {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_excluded_host(origin: str, excluded_hosts: [str]) -> bool {
+    let host = origin_to_host(origin)
+    if host.is_empty() {
+        return false
+    }
+    for i in 0..excluded_hosts.len() {
+        let raw = ascii_lower(excluded_hosts[i].trim())
+        let norm = if raw.starts_with(".") {
+            raw[1..raw.len()].clone()
+        } else {
+            raw
+        }
+        if !norm.is_empty() && (host == norm || host.ends_with(".$norm")) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_parameterizable_action(action_kind: str) -> bool {
+    let k = ascii_lower(action_kind.trim())
+    k == "type" || k == "fill" || k == "input" || k == "write" || k == "set_value"
+}
+
+/// Filter and scrub a raw `ShadowEvent` before storage.
+/// Drops events from `excluded_apps` or `excluded_hosts`, drops redundant idle frames
+/// where `ssim >= min_change_ssim` (when `min_change_ssim > 0.0`), and redacts
+/// secrets using `policy.blood` pure redaction helpers.
+pub fn filter_shadow_event(
+    ev: ShadowEvent,
+    excluded_apps: [str],
+    excluded_hosts: [str],
+    min_change_ssim: f64,
+) -> Option<ShadowEvent> {
+    if is_excluded_app(ev.app, excluded_apps) {
+        return .None
+    }
+    if is_excluded_host(ev.origin, excluded_hosts) {
+        return .None
+    }
+    let clean_ssim = finite_or_zero(ev.ssim)
+    let gate = finite_or_zero(min_change_ssim)
+    if gate > 0.0 && clean_ssim >= gate {
+        return .None
+    }
+    let redacted_value = redact_kv_value(ev.target_fp, ev.value)
+    .Some(ShadowEvent {
+        app: ev.app.trim(),
+        origin: redact_sensitive_text(ev.origin.trim()),
+        action_kind: ascii_lower(ev.action_kind.trim()),
+        target_fp: redact_sensitive_text(ev.target_fp),
+        value: redacted_value,
+        expect_hint: redact_sensitive_text(ev.expect_hint),
+        ssim: clean_ssim,
+        ts_ms: finite_or_zero(ev.ts_ms),
+    })
+}
+
+/// Distill a sequence of `ShadowEvent` records into a parameterized reflex spec.
+/// Typed values become `{{param_1}}`, `{{param_2}}`, ... and each step carries
+/// its redacted `expect_hint`. Returns `(reflex_name, steps, param_names)`.
+pub fn distill_shadow_reflex(
+    name: str,
+    events: [ShadowEvent],
+) -> (str, Vec<DistilledStep>, Vec<str>) {
+    let trimmed_name = name.trim()
+    let reflex_name = if trimmed_name.is_empty() {
+        "shadow_reflex"
+    } else {
+        trimmed_name
+    }
+    let steps: Vec<DistilledStep> = Vec.with_capacity<DistilledStep>(events.len())
+    let params: Vec<str> = []
+    let next_idx: u64 = 1u64
+    for i in 0..events.len() {
+        let ev = events[i]
+        let safe_origin = redact_sensitive_text(ev.origin.trim())
+        let safe_target = redact_sensitive_text(ev.target_fp)
+        let safe_expect = redact_sensitive_text(ev.expect_hint)
+        let action_norm = ascii_lower(ev.action_kind.trim())
+        let param_name = ""
+        let step_value = redact_kv_value(ev.target_fp, ev.value)
+        if is_parameterizable_action(action_norm) && !ev.value.is_empty() {
+            param_name = "param_${next_idx}"
+            step_value = "{{${param_name}}}"
+            params.push(param_name.clone())
+            next_idx += 1u64
+        }
+        steps.push(DistilledStep {
+            action_kind: action_norm,
+            target_fp: safe_target,
+            value: step_value,
+            param_name,
+            expect_hint: safe_expect,
+            app: ev.app.trim(),
+            origin: safe_origin,
+        })
+    }
+    (reflex_name, steps, params)
+}
+
+/// Format a `DaggerEntry` as a single redacted JSONL line in `"sft"` or `"dpo"` format.
+pub fn format_dagger_jsonl(entry: DaggerEntry, fmt: str) -> str {
+    let mode = ascii_lower(fmt.trim())
+    let safe_sig = escape_json_str(redact_sensitive_text(entry.state_sig))
+    let safe_human = redact_sensitive_text(entry.human_action)
+    let safe_human_json = escape_json_str(safe_human)
+    let safe_note = escape_json_str(redact_sensitive_text(entry.note))
+    let verified_lit = if entry.post_state_verified { "true" } else { "false" }
+
+    if mode == "dpo" {
+        let rejected = ""
+        for i in 0..entry.agent_candidates.len() {
+            let cand = redact_sensitive_text(entry.agent_candidates[i])
+            if cand != safe_human {
+                rejected = cand
+                break
+            }
+        }
+        let rejected_json = escape_json_str(rejected)
+        return "{\"format\":\"dpo\",\"prompt\":\"$safe_sig\",\"chosen\":\"$safe_human_json\",\"rejected\":\"$rejected_json\",\"verified\":$verified_lit,\"note\":\"$safe_note\"}"
+    }
+
+    let cands_buf = std.bytes.Bytes.new()
+    cands_buf.push_byte(91)
+    for i in 0..entry.agent_candidates.len() {
+        if i > 0u64 {
+            cands_buf.push_byte(44)
+        }
+        cands_buf.push_byte(34)
+        cands_buf.push_str(escape_json_str(redact_sensitive_text(entry.agent_candidates[i])))
+        cands_buf.push_byte(34)
+    }
+    cands_buf.push_byte(93)
+    let cands_json = std.text.from_utf8_lossy(cands_buf.view_of())
+    "{\"format\":\"sft\",\"state_sig\":\"$safe_sig\",\"candidates\":$cands_json,\"completion\":\"$safe_human_json\",\"verified\":$verified_lit,\"note\":\"$safe_note\"}"
+}
+
+/// Route a decision through the 3-tier Cognitive Cascade:
+/// System-0 (zero-token local) -> System-1 (local open-weight) -> System-2 (frontier/human).
+pub fn route_cascade(
+    s0_hit: bool,
+    s0_action: str,
+    s0_conf: f64,
+    s1_available: bool,
+    s1_action: str,
+    s1_conf: f64,
+    threshold: f64,
+) -> CascadeOutcome {
+    let thresh = finite_or_zero(threshold).clamp(0.0, 1.0)
+    let c0 = finite_or_zero(s0_conf).clamp(0.0, 1.0)
+    let c1 = finite_or_zero(s1_conf).clamp(0.0, 1.0)
+    let a0 = s0_action.trim()
+    let a1 = s1_action.trim()
+
+    if s0_hit && c0 >= thresh && !a0.is_empty() {
+        return CascadeOutcome {
+            tier: .System0,
+            action: a0,
+            confidence: c0,
+            reason: "system0_confident_hit",
+        }
+    }
+    if s1_available && c1 >= thresh && !a1.is_empty() {
+        return CascadeOutcome {
+            tier: .System1,
+            action: a1,
+            confidence: c1,
+            reason: "system1_confident_hit",
+        }
+    }
+    let reason = if !s1_available && s0_hit {
+        "s0_low_confidence_s1_unavailable"
+    } else if !s1_available {
+        "s0_miss_s1_unavailable"
+    } else if a1.is_empty() {
+        "s1_empty_action_escalate"
+    } else {
+        "s1_low_confidence_escalate"
+    }
+    CascadeOutcome {
+        tier: .System2,
+        action: "",
+        confidence: 0.0,
+        reason,
+    }
+}
+
+/// Compute local sovereignty ratio `(s0_hits + s1_hits) / total` (returns `0.0` if empty).
+pub fn local_sovereignty_ratio(s0_hits: u64, s1_hits: u64, s2_hits: u64) -> f64 {
+    let total = s0_hits + s1_hits + s2_hits
+    if total == 0u64 {
+        return 0.0
+    }
+    (s0_hits + s1_hits).to_f64() / total.to_f64()
+}

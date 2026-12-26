@@ -1,0 +1,380 @@
+namespace psy_domain
+
+test "shadow filter drops excluded apps hosts idle frames and redacts secrets" {
+    let excluded_apps = ["1Password", "Bitwarden"]
+    let excluded_hosts = ["bank.example", ".vault.internal"]
+
+    // Excluded app (case-insensitive)
+    let app_ev = ShadowEvent {
+        app: "1password",
+        origin: "https://app.example/unlock",
+        action_kind: "type",
+        target_fp: "master_password",
+        value: "hunter2",
+        ssim: 0.4,
+        ts_ms: 100.0,
+    }
+    assert filter_shadow_event(app_ev, excluded_apps, excluded_hosts, 0.985) is .None
+
+    // Excluded host (exact + subdomain + bare host)
+    let host_ev = ShadowEvent {
+        app: "Browser",
+        origin: "https://login.bank.example/auth",
+        action_kind: "click",
+        target_fp: "btn_submit",
+        ssim: 0.5,
+        ts_ms: 101.0,
+    }
+    assert filter_shadow_event(host_ev, excluded_apps, excluded_hosts, 0.985) is .None
+
+    let sub_ev = ShadowEvent {
+        app: "Browser",
+        origin: "api.vault.internal:8443/keys",
+        action_kind: "click",
+        target_fp: "btn_reveal",
+        ssim: 0.5,
+        ts_ms: 102.0,
+    }
+    assert filter_shadow_event(sub_ev, excluded_apps, excluded_hosts, 0.985) is .None
+
+    // Redundant idle frame gated by SSIM
+    let idle_ev = ShadowEvent {
+        app: "Browser",
+        origin: "https://docs.example/page",
+        action_kind: "click",
+        target_fp: "btn_next",
+        ssim: 0.99,
+        ts_ms: 103.0,
+    }
+    assert filter_shadow_event(idle_ev, excluded_apps, excluded_hosts, 0.985) is .None
+
+    // Allowed event gets secrets scrubbed
+    let secret_ev = ShadowEvent {
+        app: "Browser",
+        origin: "https://user:topsecret@docs.example/settings",
+        action_kind: "TYPE",
+        target_fp: "api_key_input",
+        value: "sk-1234567890abcdef",
+        expect_hint: "Authorization: Bearer abcdef1234567890",
+        ssim: 0.80,
+        ts_ms: 104.0,
+    }
+    let kept = filter_shadow_event(secret_ev, excluded_apps, excluded_hosts, 0.985)
+    match kept {
+        .Some(ev) => {
+            assert ev.action_kind == "type"
+            assert ev.value == "[REDACTED]"
+            assert !ev.origin.contains("topsecret")
+            assert !ev.expect_hint.contains("abcdef1234567890")
+            assert ev.ssim == 0.80
+        }
+        .None => assert false,
+    }
+}
+
+test "shadow reflex distillation parameterizes typed values and preserves expect_hint" {
+    let events: Vec<ShadowEvent> = [
+        ShadowEvent {
+            app: "Browser",
+            origin: "https://crm.example/search",
+            action_kind: "fill",
+            target_fp: "input_query",
+            value: "Acme Corp",
+            expect_hint: "results_visible",
+            ts_ms: 1.0,
+        },
+        ShadowEvent {
+            app: "Browser",
+            origin: "https://crm.example/search",
+            action_kind: "click",
+            target_fp: "btn_search",
+            value: "",
+            expect_hint: "table_rows>0",
+            ts_ms: 2.0,
+        },
+        ShadowEvent {
+            app: "Browser",
+            origin: "https://crm.example/note",
+            action_kind: "type",
+            target_fp: "textarea_note",
+            value: "Call scheduled",
+            expect_hint: "toast_saved",
+            ts_ms: 3.0,
+        },
+    ]
+    let distilled = distill_shadow_reflex("  crm_lookup  ", events.view_of())
+    assert distilled.0 == "crm_lookup"
+    assert distilled.1.len() == 3u64
+    assert distilled.2.len() == 2u64
+    assert distilled.2[0u64] == "param_1"
+    assert distilled.2[1u64] == "param_2"
+    assert distilled.1[0u64].value == "{{param_1}}"
+    assert distilled.1[0u64].expect_hint == "results_visible"
+    assert distilled.1[1u64].value == ""
+    assert distilled.1[1u64].param_name == ""
+    assert distilled.1[1u64].expect_hint == "table_rows>0"
+    assert distilled.1[2u64].value == "{{param_2}}"
+    assert distilled.1[2u64].expect_hint == "toast_saved"
+}
+
+test "dagger jsonl formats sft and dpo with secret redaction" {
+    let entry = DaggerEntry {
+        state_sig: "url=https://u:pw@app.example/tok",
+        agent_candidates: ["type password=wrongpass", "click submit"],
+        human_action: "type token=supersecrettoken123",
+        post_state_verified: true,
+        note: "used sk-1234567890abcdef",
+    }
+    let sft = format_dagger_jsonl(entry, "sft")
+    assert sft.contains("\"format\":\"sft\"")
+    assert sft.contains("\"verified\":true")
+    assert !sft.contains("pw@")
+    assert !sft.contains("wrongpass")
+    assert !sft.contains("supersecrettoken123")
+    assert !sft.contains("sk-1234567890abcdef")
+    assert sft.contains("[REDACTED]")
+
+    let dpo = format_dagger_jsonl(entry, "DPO")
+    assert dpo.contains("\"format\":\"dpo\"")
+    assert dpo.contains("\"chosen\":\"")
+    assert dpo.contains("\"rejected\":\"")
+    assert !dpo.contains("wrongpass")
+    assert !dpo.contains("supersecrettoken123")
+    assert !dpo.contains("sk-1234567890abcdef")
+
+    // When all candidates match chosen, rejected must be empty (never echo chosen).
+    let same_entry = DaggerEntry {
+        state_sig: "s1",
+        agent_candidates: ["click submit", "click submit"],
+        human_action: "click submit",
+        post_state_verified: true,
+        note: "",
+    }
+    let same_dpo = format_dagger_jsonl(same_entry, "dpo")
+    assert same_dpo.contains("\"chosen\":\"click submit\"")
+    assert same_dpo.contains("\"rejected\":\"\"")
+
+    // When first candidate matches chosen, pick the first differing candidate.
+    let second_entry = DaggerEntry {
+        state_sig: "s2",
+        agent_candidates: ["click submit", "click cancel"],
+        human_action: "click submit",
+        post_state_verified: false,
+        note: "",
+    }
+    let second_dpo = format_dagger_jsonl(second_entry, "dpo")
+    assert second_dpo.contains("\"chosen\":\"click submit\"")
+    assert second_dpo.contains("\"rejected\":\"click cancel\"")
+}
+
+test "cognitive cascade routing order threshold and sovereignty ratio" {
+    // S0 confident hit stays on System-0 even when S1 is available
+    let r0 = route_cascade(true, "click:#buy", 0.85, true, "click:#other", 0.99, 0.65)
+    assert r0.tier == .System0
+    assert cascade_tier_tag(r0.tier) == "system0"
+    assert r0.action == "click:#buy"
+
+    // S0 low confidence falls through to S1
+    let r1 = route_cascade(true, "click:#maybe", 0.40, true, "click:#confirm", 0.75, 0.65)
+    assert r1.tier == .System1
+    assert cascade_tier_tag(r1.tier) == "system1"
+    assert r1.action == "click:#confirm"
+
+    // S1 low confidence escalates to S2
+    let r2 = route_cascade(false, "", 0.0, true, "click:#guess", 0.50, 0.65)
+    assert r2.tier == .System2
+    assert cascade_tier_tag(r2.tier) == "system2"
+    assert r2.reason == "s1_low_confidence_escalate"
+
+    // S0 hit below threshold with S1 unavailable escalates with explicit reason
+    let r3 = route_cascade(true, "click:#weak", 0.30, false, "", 0.0, 0.65)
+    assert r3.tier == .System2
+    assert r3.reason == "s0_low_confidence_s1_unavailable"
+
+    // Sovereignty ratio accounting
+    assert local_sovereignty_ratio(0u64, 0u64, 0u64) == 0.0
+    assert local_sovereignty_ratio(6u64, 2u64, 2u64) == 0.8
+    assert local_sovereignty_ratio(0u64, 0u64, 4u64) == 0.0
+}
+
+test "human role parsing and multi-bubble radial deflection" {
+    assert parse_human_role("Operator") == .Operator
+    assert parse_human_role("reviewer") == .Reviewer
+    assert parse_human_role("observer") == .Observer
+    assert parse_human_role("unknown") == .Observer
+    assert human_role_tag(.Reviewer) == "reviewer"
+
+    let bubbles: Vec<RoomHumanBubble> = [
+        RoomHumanBubble {
+            human_id: "h1",
+            display_name: "Alice",
+            color: "#33aaee",
+            x: 100.0,
+            y: 100.0,
+            radius: 50.0,
+            active: true,
+            role: .Operator,
+        },
+        RoomHumanBubble {
+            human_id: "h2",
+            display_name: "Bob",
+            color: "#ee6633",
+            x: 160.0,
+            y: 100.0,
+            radius: 50.0,
+            active: true,
+            role: .Reviewer,
+        },
+        RoomHumanBubble {
+            human_id: "h3",
+            display_name: "Carol",
+            color: "#888888",
+            x: 100.0,
+            y: 100.0,
+            radius: 500.0,
+            active: false,
+            role: .Observer,
+        },
+    ]
+
+    let pt = deflect_point_multi_bubble(100.0, 100.0, bubbles.view_of())
+    let d1 = std.f64.hypot(pt.0 - 100.0, pt.1 - 100.0)
+    let d2 = std.f64.hypot(pt.0 - 160.0, pt.1 - 100.0)
+    assert d1 >= 49.999
+    assert d2 >= 49.999
+
+    // Point already outside all active bubbles is untouched
+    let outside = deflect_point_multi_bubble(400.0, 400.0, bubbles.view_of())
+    assert outside.0 == 400.0 && outside.1 == 400.0
+}
+
+test "takeover lease rbac exclusivity and expiry" {
+    let base = TakeoverState { cursor_id: "c1" }
+
+    // Observer rejected
+    let obs_err = try {
+        let _ = request_takeover(base, "obs1", .Observer, 1000, 5000)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .PermissionDenied,
+    }
+    assert obs_err
+
+    // Operator acquires lease
+    let held = request_takeover(base, "alice", .Operator, 1000, 5000)?
+    assert held.active && held.holder_id == "alice" && held.expires_at_ms == 6000
+
+    // Reviewer cannot steal unexpired lease
+    let steal_err = try {
+        let _ = request_takeover(held, "bob", .Reviewer, 3000, 5000)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .LeaseConflict,
+    }
+    assert steal_err
+
+    // Non-holder cannot hand back before expiry
+    let hb_err = try {
+        let _ = hand_back_takeover(held, "bob", 3000)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .LeaseConflict,
+    }
+    assert hb_err
+
+    // After expiry, another eligible human can take over
+    let taken = request_takeover(held, "bob", .Reviewer, 6000, 5000)?
+    assert taken.active && taken.holder_id == "bob" && taken.expires_at_ms == 11000
+
+    // Holder can hand back cleanly
+    let released = hand_back_takeover(taken, "bob", 7000)?
+    assert !released.active && released.holder_id == ""
+}
+
+test "multisig escalation deduplicates signers and rejects observers" {
+    let esc = MultiSigEscalation {
+        esc_id: "esc-1",
+        summary: "deploy token=secretvalue12345",
+        required_k: 2u64,
+    }
+
+    let obs_err = try {
+        let _ = approve_multisig(esc, "obs", .Observer)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .PermissionDenied,
+    }
+    assert obs_err
+
+    let a1 = approve_multisig(esc, "alice", .Operator)?
+    assert a1.approvals.len() == 1u64
+    assert a1.status == "pending"
+    assert !a1.summary.contains("secretvalue12345")
+
+    // Duplicate approval counts once
+    let a1_dup = approve_multisig(a1, "alice", .Operator)?
+    assert a1_dup.approvals.len() == 1u64
+    assert a1_dup.status == "pending"
+
+    // Second distinct signer flips to approved
+    let a2 = approve_multisig(a1_dup, "bob", .Reviewer)?
+    assert a2.approvals.len() == 2u64
+    assert a2.status == "approved"
+}
+
+test "spatial message redacts secrets" {
+    let msg = make_spatial_message(
+        "m1",
+        "alice",
+        "Human",
+        "Check api_key=sk-1234567890abcdef please",
+        .Some(120.0),
+        .Some(240.0),
+        "ref_4",
+        "c1",
+        5000,
+    )
+    assert msg.author_kind == "human"
+    assert !msg.text.contains("sk-1234567890abcdef")
+    assert msg.text.contains("[REDACTED]")
+}
+
+test "colleague seat inbox call lifecycle and honest av pipe probe" {
+    let col = new_colleague("col-1", "Ada", "ops", "seat-1", "vault-ops", "mem/ada", 100)
+    assert col.status == .Idle
+    assert colleague_status_tag(col.status) == "idle"
+
+    let working = assign_colleague_task(col, "rotate password=mysecretpw", 200)?
+    assert working.status == .Working
+    assert !working.current_task.contains("mysecretpw")
+
+    let waiting = post_colleague_inbox(
+        working,
+        "item-1",
+        "Escalation",
+        "Need approval for Bearer abcdef1234567890",
+        300,
+    )
+    assert waiting.status == .WaitingHuman
+    assert waiting.inbox.len() == 1u64
+    assert !waiting.inbox[0u64].summary.contains("abcdef1234567890")
+
+    let resumed = resolve_colleague_inbox(waiting, "item-1", 400)
+    assert resumed.status == .Working
+    assert resumed.inbox[0u64].resolved
+
+    let in_call = colleague_join_call(resumed, "call-42", 500)?
+    assert in_call.status == .InCall
+    assert in_call.active_call_id is .Some(cid) && cid == "call-42"
+
+    let after_call = colleague_leave_call(in_call, 600)
+    assert after_call.status == .Working
+    assert after_call.active_call_id is .None
+
+    let probe = unavailable_host_av_pipe("linux")
+    assert !probe.available
+    assert probe.status == "av_pipe_unavailable"
+    assert probe.video_device == ""
+    assert probe.audio_device == ""
+    assert probe.platform == "linux"
+}

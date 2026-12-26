@@ -1,0 +1,348 @@
+namespace psy_domain
+
+/// Origin provenance trust classification for the Taint Firewall.
+/// Lower rank means less trusted; merging tainted inputs keeps the lowest trust.
+@derive(Copy, Eq)
+pub enum TrustLevel {
+    TrustedLocal,
+    InternalApp,
+    UntrustedWeb,
+    ExternalMsg,
+}
+
+/// Declarative capability policy governing origins, action classes, rate/fanout,
+/// and taint propagation into privileged sinks.
+pub struct CapabilityManifest {
+    pub manifest_id: str,
+    pub allowed_origins: Vec<str>,
+    pub denied_origins: Vec<str>,
+    pub allowed_action_classes: Vec<str>,
+    pub max_actions_per_min: u32,
+    pub max_parallel_fanout: u32,
+    pub allow_tainted_privileged_sink: bool,
+    pub require_human_approval_classes: Vec<str>,
+}
+
+/// Decision emitted by `evaluate_firewall` before executing an action.
+@derive(std.Json)
+pub struct FirewallDecision {
+    pub allowed: bool,
+    pub reason: str,
+    pub taint_violation: bool,
+    pub trigger_pawl_catch: bool,
+    pub required_clearance: str,
+}
+
+/// Hash-linked ledger entry proving an action's actor, redacted summary,
+/// policy digest, pre/post state hashes, and verification outcome.
+/// NOTE: Reuses `psy_domain.sha256_hex` (`std.crypto.sha256`), which is
+/// pre-alpha/unaudited per upstream Blood docs (see AGENTS.md).
+@derive(std.Json)
+pub struct ActionReceiptRecord {
+    pub seq: u64,
+    pub actor_id: str,
+    pub action_kind: str,
+    pub action_summary: str,
+    pub policy_digest: str,
+    pub pre_state_hash: str,
+    pub post_state_hash: str,
+    pub expect_ok: bool,
+    pub prev_hash: str,
+    pub receipt_hash: str,
+}
+
+/// Append-only tamper-evident chain of `ActionReceiptRecord` entries.
+pub struct ReceiptChain {
+    pub records: Vec<ActionReceiptRecord>,
+}
+
+pub const GENESIS_RECEIPT_HASH: str = "0000000000000000000000000000000000000000000000000000000000000000"
+
+/// Stable wire tag for `TrustLevel`.
+pub fn trust_level_tag(level: TrustLevel) -> str {
+    match level {
+        .TrustedLocal => "trusted_local",
+        .InternalApp => "internal_app",
+        .UntrustedWeb => "untrusted_web",
+        .ExternalMsg => "external_msg",
+    }
+}
+
+/// Monotonic numeric trust rank: `TrustedLocal (3) > InternalApp (2) > UntrustedWeb (1) > ExternalMsg (0)`.
+pub fn trust_rank(level: TrustLevel) -> u8 {
+    match level {
+        .TrustedLocal => 3u8,
+        .InternalApp => 2u8,
+        .UntrustedWeb => 1u8,
+        .ExternalMsg => 0u8,
+    }
+}
+
+/// Combine two provenance labels; the lowest trust always wins.
+pub fn join_trust(a: TrustLevel, b: TrustLevel) -> TrustLevel {
+    if trust_rank(a) <= trust_rank(b) { a } else { b }
+}
+
+/// Return true if `action_class` is a privileged sink protected against untrusted taint.
+pub fn is_privileged_sink(action_class: str) -> bool {
+    let ac = ascii_lower(action_class.trim())
+    ac == "shell"
+        || ac == "payment"
+        || ac == "credentials"
+        || ac == "iam"
+        || ac == "outbound_send"
+}
+
+priv fn tf_origin_matches(origin_lower: str, pattern: str) -> bool {
+    let p = ascii_lower(pattern.trim())
+    if p.is_empty() || origin_lower.is_empty() {
+        return false
+    }
+    if p.starts_with(".") {
+        origin_lower.ends_with(p)
+    } else {
+        origin_lower == p
+    }
+}
+
+priv fn tf_list_contains_lower(items: [str], needle_lower: str) -> bool {
+    for i in 0..items.len() {
+        if ascii_lower(items[i].trim()) == needle_lower {
+            return true
+        }
+    }
+    false
+}
+
+/// Evaluate the Taint Firewall for a candidate action against a `CapabilityManifest`.
+/// Blocks untrusted/external taint into privileged sinks (`shell`, `payment`,
+/// `credentials`, `iam`, `outbound_send`) and trips Pawl Catch on taint, denied origin,
+/// rate-limit, or parallel-fanout breaches.
+pub fn evaluate_firewall(
+    manifest: CapabilityManifest,
+    action_class: str,
+    target_origin: str,
+    input_trust: TrustLevel,
+    recent_count: u32,
+    parallel_fanout: u32,
+) -> FirewallDecision {
+    let ac = ascii_lower(action_class.trim())
+    let orig = ascii_lower(target_origin.trim())
+    let privileged = is_privileged_sink(ac)
+    let clearance = if privileged || ac == "network" { "NET" } else { "PAGE" }
+
+    // 1. Explicit denied origins trip Pawl Catch.
+    for i in 0..manifest.denied_origins.len() {
+        if tf_origin_matches(orig, manifest.denied_origins[i]) {
+            return FirewallDecision {
+                allowed: false,
+                reason: "origin_denied",
+                taint_violation: false,
+                trigger_pawl_catch: true,
+                required_clearance: clearance,
+            }
+        }
+    }
+
+    // 2. Non-empty allowed origin list enforces allowlisting (reject empty/omitted origins).
+    if !manifest.allowed_origins.is_empty() {
+        let ok = false
+        if !orig.is_empty() {
+            for i in 0..manifest.allowed_origins.len() {
+                if tf_origin_matches(orig, manifest.allowed_origins[i]) {
+                    ok = true
+                    break
+                }
+            }
+        }
+        if !ok {
+            return FirewallDecision {
+                allowed: false,
+                reason: "origin_not_allowed",
+                taint_violation: false,
+                trigger_pawl_catch: false,
+                required_clearance: clearance,
+            }
+        }
+    }
+
+    // 3. Non-empty action class list enforces capability scoping.
+    if !manifest.allowed_action_classes.is_empty() && !tf_list_contains_lower(manifest.allowed_action_classes.view_of(), ac) {
+        return FirewallDecision {
+            allowed: false,
+            reason: "action_class_denied",
+            taint_violation: false,
+            trigger_pawl_catch: false,
+            required_clearance: clearance,
+        }
+    }
+
+    // 4. Taint propagation check: untrusted/external data cannot drive privileged sinks.
+    let tainted = trust_rank(input_trust) <= trust_rank(.UntrustedWeb)
+    if privileged && tainted && !manifest.allow_tainted_privileged_sink {
+        return FirewallDecision {
+            allowed: false,
+            reason: "tainted_privileged_sink:${ac}",
+            taint_violation: true,
+            trigger_pawl_catch: true,
+            required_clearance: "NET",
+        }
+    }
+
+    // 5. Sliding-window rate limit breach trips Pawl Catch.
+    if manifest.max_actions_per_min > 0u32 && recent_count >= manifest.max_actions_per_min {
+        return FirewallDecision {
+            allowed: false,
+            reason: "rate_limit_exceeded",
+            taint_violation: false,
+            trigger_pawl_catch: true,
+            required_clearance: clearance,
+        }
+    }
+
+    // 6. Parallel fanout breach trips Pawl Catch.
+    if manifest.max_parallel_fanout > 0u32 && parallel_fanout > manifest.max_parallel_fanout {
+        return FirewallDecision {
+            allowed: false,
+            reason: "parallel_fanout_exceeded",
+            taint_violation: false,
+            trigger_pawl_catch: true,
+            required_clearance: clearance,
+        }
+    }
+
+    // 7. Human-approval gate for sensitive action classes.
+    if tf_list_contains_lower(manifest.require_human_approval_classes.view_of(), ac) {
+        return FirewallDecision {
+            allowed: false,
+            reason: "human_approval_required",
+            taint_violation: false,
+            trigger_pawl_catch: false,
+            required_clearance: "NET",
+        }
+    }
+
+    FirewallDecision {
+        allowed: true,
+        reason: "allowed",
+        taint_violation: false,
+        trigger_pawl_catch: false,
+        required_clearance: clearance,
+    }
+}
+
+priv fn compute_receipt_hash(
+    seq: u64,
+    actor_id: str,
+    action_kind: str,
+    action_summary: str,
+    policy_digest: str,
+    pre_state_hash: str,
+    post_state_hash: str,
+    expect_ok: bool,
+    prev_hash: str,
+) -> str {
+    let ok_str = if expect_ok { "true" } else { "false" }
+    let canonical = "{\"seq\":${seq},\"actor_id\":\"${escape_json_str(actor_id)}\",\"action_kind\":\"${escape_json_str(action_kind)}\",\"action_summary\":\"${escape_json_str(action_summary)}\",\"policy_digest\":\"${escape_json_str(policy_digest)}\",\"pre_state_hash\":\"${escape_json_str(pre_state_hash)}\",\"post_state_hash\":\"${escape_json_str(post_state_hash)}\",\"expect_ok\":${ok_str},\"prev_hash\":\"${escape_json_str(prev_hash)}\"}"
+    sha256_hex(canonical)
+}
+
+/// Create an empty hash-linked `ReceiptChain`.
+pub fn new_receipt_chain() -> ReceiptChain {
+    ReceiptChain { records: [] }
+}
+
+priv fn tf_clone_receipt(r: ActionReceiptRecord) -> ActionReceiptRecord {
+    ActionReceiptRecord {
+        seq: r.seq,
+        actor_id: r.actor_id.clone(),
+        action_kind: r.action_kind.clone(),
+        action_summary: r.action_summary.clone(),
+        policy_digest: r.policy_digest.clone(),
+        pre_state_hash: r.pre_state_hash.clone(),
+        post_state_hash: r.post_state_hash.clone(),
+        expect_ok: r.expect_ok,
+        prev_hash: r.prev_hash.clone(),
+        receipt_hash: r.receipt_hash.clone(),
+    }
+}
+
+/// Append a redacted, SHA-256 hash-linked entry to `chain`.
+pub fn append_receipt(
+    mut chain: ReceiptChain,
+    actor_id: str,
+    action_kind: str,
+    action_summary: str,
+    policy_digest: str,
+    pre_state_hash: str,
+    post_state_hash: str,
+    expect_ok: bool,
+) -> ActionReceiptRecord {
+    let seq = chain.records.len()
+    let prev_hash = if seq == 0u64 {
+        GENESIS_RECEIPT_HASH
+    } else {
+        chain.records[seq - 1u64].receipt_hash.clone()
+    }
+    let safe_summary = redact_sensitive_text(action_summary)
+    let digest = compute_receipt_hash(
+        seq,
+        actor_id,
+        action_kind,
+        safe_summary,
+        policy_digest,
+        pre_state_hash,
+        post_state_hash,
+        expect_ok,
+        prev_hash,
+    )
+    let rec = ActionReceiptRecord {
+        seq,
+        actor_id: actor_id.clone(),
+        action_kind: action_kind.clone(),
+        action_summary: safe_summary,
+        policy_digest: policy_digest.clone(),
+        pre_state_hash: pre_state_hash.clone(),
+        post_state_hash: post_state_hash.clone(),
+        expect_ok,
+        prev_hash,
+        receipt_hash: digest,
+    }
+    chain.records.push(tf_clone_receipt(rec))
+    rec
+}
+
+/// Verify genesis link, sequential `seq`, `prev_hash` linkage, and recomputed
+/// SHA-256 `receipt_hash` across every record in `chain`.
+pub fn verify_receipt_chain(chain: ReceiptChain) -> Result<u64, str> {
+    let n = chain.records.len()
+    for i in 0..n {
+        let r = chain.records[i]
+        if r.seq != i {
+            return .Err("seq_mismatch_at_${i}")
+        }
+        let expected_prev = if i == 0u64 {
+            GENESIS_RECEIPT_HASH
+        } else {
+            chain.records[i - 1u64].receipt_hash
+        }
+        if r.prev_hash != expected_prev {
+            return .Err("prev_hash_mismatch_at_${i}")
+        }
+        let expected_hash = compute_receipt_hash(
+            r.seq,
+            r.actor_id,
+            r.action_kind,
+            r.action_summary,
+            r.policy_digest,
+            r.pre_state_hash,
+            r.post_state_hash,
+            r.expect_ok,
+            r.prev_hash,
+        )
+        if r.receipt_hash != expected_hash {
+            return .Err("receipt_hash_mismatch_at_${i}")
+        }
+    }
+    .Ok(n)
+}

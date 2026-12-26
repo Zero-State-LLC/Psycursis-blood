@@ -1,0 +1,309 @@
+namespace psy_domain
+
+/// Hypervisor/runtime provider backing a headed virtual Seat.
+@derive(Copy, Eq)
+pub enum SeatProviderKind {
+    InMemory,
+    DockerHeaded,
+    MicroVm,
+    Noca,
+    RemoteMesh,
+}
+
+/// Lifecycle state of a Virtual Seat inside the Seat Fabric.
+@derive(Copy, Eq)
+pub enum SeatState {
+    Ready,
+    Forked,
+    Snapshotted,
+    Retired,
+}
+
+/// Headed virtual computer or desktop session managed by the Seat Fabric.
+pub struct VirtualSeat {
+    pub seat_id: str,
+    pub provider: SeatProviderKind,
+    pub state: SeatState,
+    pub display: str,
+    pub cdp_url: str,
+    pub guest_agent_url: str,
+    pub snapshot_id: Option<str>,
+    pub parent_seat_id: Option<str>,
+}
+
+/// Copy-on-write snapshot metadata referencing a Seat lineage.
+pub struct SeatSnapshot {
+    pub snapshot_id: str,
+    pub seat_id: str,
+    pub provider: SeatProviderKind,
+    pub parent_snapshot_id: Option<str>,
+}
+
+/// Pure in-memory state machine for the Seat Fabric control plane.
+pub struct SeatFabricState {
+    pub seats: Vec<VirtualSeat>,
+    pub snapshots: Vec<SeatSnapshot>,
+    pub next_seat_seq: u64,
+    pub next_snap_seq: u64,
+}
+
+/// Stable wire tag for `SeatProviderKind`.
+pub fn seat_provider_tag(provider: SeatProviderKind) -> str {
+    match provider {
+        .InMemory => "in_memory",
+        .DockerHeaded => "docker_headed",
+        .MicroVm => "micro_vm",
+        .Noca => "noca",
+        .RemoteMesh => "remote_mesh",
+    }
+}
+
+/// Stable wire tag for `SeatState`.
+pub fn seat_state_tag(state: SeatState) -> str {
+    match state {
+        .Ready => "ready",
+        .Forked => "forked",
+        .Snapshotted => "snapshotted",
+        .Retired => "retired",
+    }
+}
+
+/// Create an empty `SeatFabricState`.
+pub fn new_seat_fabric() -> SeatFabricState {
+    SeatFabricState {
+        seats: [],
+        snapshots: [],
+        next_seat_seq: 1u64,
+        next_snap_seq: 1u64,
+    }
+}
+
+priv fn sf_seat_index(fabric: SeatFabricState, seat_id: str) -> Option<u64> {
+    for i in 0..fabric.seats.len() {
+        if fabric.seats[i].seat_id == seat_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn sf_snapshot_index(fabric: SeatFabricState, snapshot_id: str) -> Option<u64> {
+    for i in 0..fabric.snapshots.len() {
+        if fabric.snapshots[i].snapshot_id == snapshot_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn sf_clone_opt_str(opt: Option<str>) -> Option<str> {
+    match opt {
+        .Some(v) => .Some(v.clone()),
+        .None => .None,
+    }
+}
+
+priv fn sf_clone_seat(s: VirtualSeat) -> VirtualSeat {
+    VirtualSeat {
+        seat_id: s.seat_id.clone(),
+        provider: s.provider,
+        state: s.state,
+        display: s.display.clone(),
+        cdp_url: s.cdp_url.clone(),
+        guest_agent_url: s.guest_agent_url.clone(),
+        snapshot_id: sf_clone_opt_str(s.snapshot_id),
+        parent_seat_id: sf_clone_opt_str(s.parent_seat_id),
+    }
+}
+
+priv fn sf_clone_snapshot(s: SeatSnapshot) -> SeatSnapshot {
+    SeatSnapshot {
+        snapshot_id: s.snapshot_id.clone(),
+        seat_id: s.seat_id.clone(),
+        provider: s.provider,
+        parent_snapshot_id: sf_clone_opt_str(s.parent_snapshot_id),
+    }
+}
+
+/// Provision a new `VirtualSeat` in the `Ready` state.
+pub fn provision_seat(
+    mut fabric: SeatFabricState,
+    seat_id: str,
+    provider: SeatProviderKind,
+    display: str,
+    cdp_url: str,
+    guest_agent_url: str,
+) -> Result<VirtualSeat, str> {
+    let id = seat_id.trim()
+    if id.is_empty() {
+        return .Err("empty_seat_id")
+    }
+    if sf_seat_index(fabric, id) is .Some(_) {
+        return .Err("duplicate_seat_id:${id}")
+    }
+    fabric.next_seat_seq = fabric.next_seat_seq + 1u64
+    let seat = VirtualSeat {
+        seat_id: id,
+        provider,
+        state: .Ready,
+        display: display.clone(),
+        cdp_url: cdp_url.clone(),
+        guest_agent_url: guest_agent_url.clone(),
+        snapshot_id: .None,
+        parent_seat_id: .None,
+    }
+    fabric.seats.push(sf_clone_seat(seat))
+    .Ok(seat)
+}
+
+/// Capture a copy-on-write snapshot of an active Seat and record snapshot lineage.
+pub fn snapshot_seat(
+    mut fabric: SeatFabricState,
+    seat_id: str,
+    snapshot_id: str,
+) -> Result<SeatSnapshot, str> {
+    let idx = match sf_seat_index(fabric, seat_id) {
+        .Some(i) => i,
+        .None => return .Err("unknown_seat:${seat_id}"),
+    }
+    if fabric.seats[idx].state == .Retired {
+        return .Err("seat_retired:${seat_id}")
+    }
+    let sid = snapshot_id.trim()
+    let final_snap_id = if sid.is_empty() {
+        let candidate = ""
+        while candidate.is_empty() || sf_snapshot_index(fabric, candidate) is .Some(_) {
+            let seq = fabric.next_snap_seq
+            fabric.next_snap_seq = seq + 1u64
+            candidate = "snap-${seq}"
+        }
+        candidate
+    } else {
+        sid
+    }
+    if sf_snapshot_index(fabric, final_snap_id) is .Some(_) {
+        return .Err("duplicate_snapshot_id:${final_snap_id}")
+    }
+    let parent_snap = sf_clone_opt_str(fabric.seats[idx].snapshot_id)
+    let snap = SeatSnapshot {
+        snapshot_id: final_snap_id.clone(),
+        seat_id: fabric.seats[idx].seat_id.clone(),
+        provider: fabric.seats[idx].provider,
+        parent_snapshot_id: parent_snap,
+    }
+    fabric.seats[idx].snapshot_id = .Some(final_snap_id)
+    fabric.seats[idx].state = .Snapshotted
+    fabric.snapshots.push(sf_clone_snapshot(snap))
+    .Ok(snap)
+}
+
+/// Fork a new Seat from an existing copy-on-write snapshot.
+pub fn fork_seat(
+    mut fabric: SeatFabricState,
+    snapshot_id: str,
+    new_seat_id: str,
+    display: str,
+    cdp_url: str,
+    guest_agent_url: str,
+) -> Result<VirtualSeat, str> {
+    let sidx = match sf_snapshot_index(fabric, snapshot_id) {
+        .Some(i) => i,
+        .None => return .Err("unknown_snapshot:${snapshot_id}"),
+    }
+    let id = new_seat_id.trim()
+    if id.is_empty() {
+        return .Err("empty_seat_id")
+    }
+    if sf_seat_index(fabric, id) is .Some(_) {
+        return .Err("duplicate_seat_id:${id}")
+    }
+    let snap = sf_clone_snapshot(fabric.snapshots[sidx])
+    fabric.next_seat_seq = fabric.next_seat_seq + 1u64
+    let forked = VirtualSeat {
+        seat_id: id,
+        provider: snap.provider,
+        state: .Forked,
+        display: display.clone(),
+        cdp_url: cdp_url.clone(),
+        guest_agent_url: guest_agent_url.clone(),
+        snapshot_id: .Some(snap.snapshot_id),
+        parent_seat_id: .Some(snap.seat_id),
+    }
+    fabric.seats.push(sf_clone_seat(forked))
+    .Ok(forked)
+}
+
+/// Collapse a speculative fork race: keep `winner_seat_id` as `Ready` with its lineage
+/// intact and retire every losing sibling in `sibling_seat_ids`.
+pub fn collapse_fork(
+    mut fabric: SeatFabricState,
+    winner_seat_id: str,
+    sibling_seat_ids: [str],
+) -> Result<VirtualSeat, str> {
+    let widx = match sf_seat_index(fabric, winner_seat_id) {
+        .Some(i) => i,
+        .None => return .Err("unknown_winner_seat:${winner_seat_id}"),
+    }
+    if fabric.seats[widx].state == .Retired {
+        return .Err("winner_seat_retired:${winner_seat_id}")
+    }
+    for i in 0..sibling_seat_ids.len() {
+        let sib = sibling_seat_ids[i]
+        if sib == winner_seat_id {
+            continue
+        }
+        if sf_seat_index(fabric, sib) is .Some(sidx) {
+            fabric.seats[sidx].state = .Retired
+        }
+    }
+    fabric.seats[widx].state = .Ready
+    .Ok(sf_clone_seat(fabric.seats[widx]))
+}
+
+/// Retire a Seat (idempotent if already retired).
+pub fn retire_seat(
+    mut fabric: SeatFabricState,
+    seat_id: str,
+) -> Result<VirtualSeat, str> {
+    let idx = match sf_seat_index(fabric, seat_id) {
+        .Some(i) => i,
+        .None => return .Err("unknown_seat:${seat_id}"),
+    }
+    fabric.seats[idx].state = .Retired
+    .Ok(sf_clone_seat(fabric.seats[idx]))
+}
+
+/// Look up a `VirtualSeat` by ID.
+pub fn find_seat(fabric: SeatFabricState, seat_id: str) -> Option<VirtualSeat> {
+    match sf_seat_index(fabric, seat_id) {
+        .Some(i) => .Some(sf_clone_seat(fabric.seats[i])),
+        .None => .None,
+    }
+}
+
+/// Look up a `SeatSnapshot` by ID.
+pub fn find_snapshot(fabric: SeatFabricState, snapshot_id: str) -> Option<SeatSnapshot> {
+    match sf_snapshot_index(fabric, snapshot_id) {
+        .Some(i) => .Some(sf_clone_snapshot(fabric.snapshots[i])),
+        .None => .None,
+    }
+}
+
+/// Build a safe JSON payload for the `/guest/delta` endpoint.
+pub fn build_guest_delta_json(
+    seat_id: str,
+    tile_count: u64,
+    token_ratio: f64,
+    ax_delta_count: u64,
+    pawl_caged: bool,
+) -> str {
+    let safe_id = escape_json_str(seat_id)
+    let ratio_raw = if token_ratio == token_ratio && token_ratio != 1.0 / 0.0 && token_ratio != -1.0 / 0.0 {
+        token_ratio
+    } else {
+        0.0
+    }
+    let ratio = round_dec(std.f64.clamp(ratio_raw, 0.0, 1.0), 4u64)
+    let caged_str = if pawl_caged { "true" } else { "false" }
+    "{\"seat_id\":\"${safe_id}\",\"tile_count\":${tile_count},\"token_ratio\":${ratio},\"ax_delta_count\":${ax_delta_count},\"pawl_caged\":${caged_str}}"
+}

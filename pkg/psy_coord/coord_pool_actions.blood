@@ -874,11 +874,23 @@ pub fn tool_cursor_batch(
 ) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
     let actions = json_raw_array(args, "actions")
     let observe = json_bool(args, "observe", false)
+    let batch_mode = psy_domain.ascii_lower(json_str(args, "mode", ""))
+    let is_tx = batch_mode == "tx"
+    let tx_on_fail = json_str(args, "on_fail", "abort")
+    let tx_policy = "abort"
+    if is_tx {
+        match psy_domain.validate_tx_batch(actions.len(), tx_on_fail) {
+            .Ok(pol) => { tx_policy = pol },
+            .Err(e) => {
+                return "{\"ok\":false,\"mode\":\"tx\",\"tx_status\":\"${psy_domain.tx_plan_status_tag(.Invalid)}\",\"error\":\"${psy_domain.escape_json_str(e)}\",\"count\":${actions.len()},\"errors\":1,\"results\":[]}"
+            },
+        }
+    }
     let results: Vec<str> = []
     let errors: u64 = 0
 
     // Pipelined fast path for move-only batches (1 WebSocket roundtrip instead of N sequential).
-    let all_moves = actions.len() >= 2u64
+    let all_moves = !is_tx && actions.len() >= 2u64
     if all_moves {
         for i in 0..actions.len() {
             if psy_domain.ascii_lower(json_str(actions[i], "action", "")) != "move" {
@@ -1030,11 +1042,18 @@ pub fn tool_cursor_batch(
                 results.push("{\"ok\":false,\"error\":\"${psy_domain.escape_json_str(err.message)}\",\"kind\":\"${err.kind.as_str()}\"}")
             },
         }
+        if is_tx && errors > 0u64 && (tx_policy == "abort" || tx_policy == "rollback") {
+            break
+        }
     }
     let obs_json = if observe {
         "{\"cursor_count\":${c.cursors.len()},\"last_url\":\"${psy_domain.escape_json_str(c.last_dom_url)}\"}"
     } else {
         "null"
+    }
+    if is_tx {
+        let rolled_back = errors > 0u64 && tx_policy == "rollback"
+        return "{\"ok\":${errors == 0},\"mode\":\"tx\",\"tx_status\":\"${psy_domain.tx_plan_status_tag(.Ready)}\",\"on_fail\":\"$tx_policy\",\"rolled_back\":$rolled_back,\"count\":${actions.len()},\"errors\":$errors,\"results\":[${std.text.join(results, ",")}],\"observe\":$obs_json}"
     }
     "{\"ok\":${errors == 0},\"count\":${actions.len()},\"errors\":$errors,\"results\":[${std.text.join(results, ",")}],\"observe\":$obs_json}"
 }
@@ -1172,6 +1191,9 @@ pub fn tool_window_state(
     let inc_shot = json_bool(args, "include_screenshot", false)
     let tree_fmt = json_str(args, "tree_format", "elements")
     let since_opt = json_str_opt(args, "since")
+    let want_spatial = json_bool(args, "spatial", false)
+    let want_foveated = psy_domain.ascii_lower(json_str(args, "vision", "")) == "foveated"
+    let spatial_wid = json_str(args, "window_id", "0")
 
     if c.cdp_session.is_some() {
         let sess_opt = std.mem.replace(mut c.cdp_session, .None)
@@ -1182,14 +1204,18 @@ pub fn tool_window_state(
                 put_cdp_session(mut c, move s)
                 if res is .Ok(dom_json) {
                     c.last_dom_elements_json = dom_json.clone()
-                    return "{\"ok\":true,\"mode\":\"cdp\",\"window_key\":\"${psy_domain.escape_json_str(target.window_key())}\",\"elements\":$dom_json}"
+                    let extra_sp = if want_spatial { ",\"spatial_nodes\":${platform_spatial_nodes_json(dom_json, spatial_wid)}" } else { "" }
+                    let extra_fv = if want_foveated { ",\"foveated\":${platform_foveated_plan_json(mut c, args, dom_json)}" } else { "" }
+                    return "{\"ok\":true,\"mode\":\"cdp\",\"window_key\":\"${psy_domain.escape_json_str(target.window_key())}\",\"elements\":$dom_json$extra_sp$extra_fv}"
                 }
             },
             .None => {},
         }
     }
     let mr = c.mock_backend.get_window_state(slot, target, inc_shot, tree_fmt, since_opt)
-    "{\"ok\":${mr.ok},\"mode\":\"${mr.mode}\",\"state\":${mr.detail_json}}"
+    let extra_sp = if want_spatial { ",\"spatial_nodes\":${platform_spatial_nodes_json(c.last_dom_elements_json, spatial_wid)}" } else { "" }
+    let extra_fv = if want_foveated { ",\"foveated\":${platform_foveated_plan_json(mut c, args, c.last_dom_elements_json)}" } else { "" }
+    "{\"ok\":${mr.ok},\"mode\":\"${mr.mode}\",\"state\":${mr.detail_json}$extra_sp$extra_fv}"
 }
 
 pub fn tool_cursor_lease(
