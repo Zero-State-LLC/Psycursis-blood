@@ -56,7 +56,7 @@ blood bench pkg/psy_vision -k psy_
 |---|---|---|---|---|
 | `inet` | [`adonm/blood-inet`](https://github.com/adonm/blood-inet) | Apache-2.0 | `[]` | IPv4/IPv6 CIDR parsing, RFC 5952 canonicalization & SSRF guards |
 | `bm25` | [`adonm/blood-bm25`](https://github.com/adonm/blood-bm25) | Apache-2.0 | `[]` | Pure BM25 lexical retrieval (`pkg/psy_domain/hybrid_retrieval.blood`) |
-| `bitmap` | [`anomalyco/blood`](https://github.com/anomalyco/blood) (`pkg/bitmap`, transitive) | Apache-2.0 / MIT | `[]` | Transitive bitmap dependency via `bm25` (plus Blood `0.0.25` toolchain) |
+| `bitmap` | [`anomalyco/blood`](https://github.com/anomalyco/blood) (`pkg/bitmap`, transitive) | Apache-2.0 / MIT | `[]` | Transitive bitmap dependency via `bm25` (plus Blood `0.0.30` toolchain) |
 | `hnsw` | [`adonm/blood-hnsw`](https://github.com/adonm/blood-hnsw) | Apache-2.0 | `[.Scheduler]` | SIMD cosine vector index fused via RRF (`pkg/psy_storage/hybrid_memory.blood`) |
 | `raft` | [`AnonJon/blood-raft`](https://github.com/AnonJon/blood-raft) (`core`) | MIT | `[]` | Deterministic Raft lease quorum (`mesh_dispatch raft_elect`) |
 | `yamux` | [`AnonJon/blood-yamux`](https://github.com/AnonJon/blood-yamux) (`core`) | MIT | `[]` | HashiCorp-compatible stream multiplexing (`mesh_dispatch yamux_loopback`) |
