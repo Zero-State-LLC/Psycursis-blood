@@ -21,8 +21,8 @@ env:
   BLOOD_COMMIT: "3ceccbd2d0a57d43bf6d45a197fdc90d553eddf2"
   BLOOD_SEED_SHA256: "ad7067b6cb3024abcdb5f7c6b1dd121839690b82f2645e1a1051a260145ca822"
   BLOOD_RUNTIME_SHA256: "b46bfbc68f268cec4dd4fd26ea4fe9772cf435adc4cfe4d52c75d0a9ffe91ae0"
-  ANOMALY_BLOOD_VERSION: "0.0.25"
-  ANOMALY_BLOOD_SHA256: "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
+  ANOMALY_BLOOD_VERSION: "0.0.30"
+  ANOMALY_BLOOD_SHA256: "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
   BLOOD_ROOT: /tmp/pawl-blood-deps/blood
   BLOOD_RUST_RUNTIME: /tmp/pawl-blood-deps/blood/bootstrap/libblood_runtime_blood.a
   PAWL_BLOOD_DIR: /tmp/pawl-blood-deps/pawl-blood
@@ -205,7 +205,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
-      ANOMALY_BLOOD_WINDOWS_SHA256: "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"
+      ANOMALY_BLOOD_WINDOWS_SHA256: "cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

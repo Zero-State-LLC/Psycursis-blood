@@ -86,3 +86,78 @@ test "numogram linear swarm session enforces plex contagion lock" {
         .None => assert false,
     }
 }
+
+test "numogram enforce_numogram_promotion accepts clean attested warp and rejects unsafe cases" {
+    let base = NumogramMetrics { agent_eval_bp: 9500u64, v2_bp: 9000u64, injection_bp: 10000u64, ppm_milli: 7000u64 }
+    let better = NumogramMetrics { agent_eval_bp: 9700u64, v2_bp: 9000u64, injection_bp: 10000u64, ppm_milli: 7000u64 }
+
+    // 1. Clean attested dominating Warp promotion succeeds.
+    let s0 = NumogramSession.start("promo-ok", 6u64)
+    let (s1, ok1) = NumogramSession.try_step(move s0, .DispatchVerify)
+    assert ok1
+    let (s2, ok2) = NumogramSession.try_step(move s1, .DraftCandidate)
+    assert ok2
+    let (s3, ok3) = NumogramSession.try_step(move s2, .FastPromote)
+    assert ok3
+    let req_ok = NumogramPolicyPromotion {
+        run_id: "promo-ok",
+        policy_hash: "sha256:abc",
+        base_metrics: base,
+        cand_metrics: better,
+        sandbox_attested_z7: true,
+    }
+    let out = enforce_numogram_promotion(move s3, req_ok) catch { psy_types.PsyError { .. } => .AbortedRollback }
+    assert out == .PromotedWarp
+
+    // 2. Missing sandbox z7 attestation fails closed.
+    let u0 = NumogramSession.start("promo-unattested", 6u64)
+    let (u1, _) = NumogramSession.try_step(move u0, .DispatchVerify)
+    let (u2, _) = NumogramSession.try_step(move u1, .DraftCandidate)
+    let (u3, _) = NumogramSession.try_step(move u2, .FastPromote)
+    let req_no_att = NumogramPolicyPromotion {
+        run_id: "promo-unattested",
+        policy_hash: "sha256:def",
+        base_metrics: base,
+        cand_metrics: better,
+        sandbox_attested_z7: false,
+    }
+    let rejected_att = try {
+        let _ = enforce_numogram_promotion(move u3, req_no_att)?
+        false
+    } catch { psy_types.PsyError { kind, .. } => kind == .PolicyBlocked }
+    assert rejected_att
+
+    // 3. Non-dominating metrics fail closed.
+    let n0 = NumogramSession.start("promo-regressed", 6u64)
+    let (n1, _) = NumogramSession.try_step(move n0, .DispatchVerify)
+    let (n2, _) = NumogramSession.try_step(move n1, .DraftCandidate)
+    let (n3, _) = NumogramSession.try_step(move n2, .FastPromote)
+    let req_no_dom = NumogramPolicyPromotion {
+        run_id: "promo-regressed",
+        policy_hash: "sha256:ghi",
+        base_metrics: better,
+        cand_metrics: base,
+        sandbox_attested_z7: true,
+    }
+    let rejected_dom = try {
+        let _ = enforce_numogram_promotion(move n3, req_no_dom)?
+        false
+    } catch { psy_types.PsyError { kind, .. } => kind == .PolicyBlocked }
+    assert rejected_dom
+
+    // 4. Non-Warp session fails closed even with attestation and dominating metrics.
+    let w0 = NumogramSession.start("promo-nowarp", 6u64)
+    let (w1, _) = NumogramSession.try_step(move w0, .DispatchVerify)
+    let req_nowarp = NumogramPolicyPromotion {
+        run_id: "promo-nowarp",
+        policy_hash: "sha256:jkl",
+        base_metrics: base,
+        cand_metrics: better,
+        sandbox_attested_z7: true,
+    }
+    let rejected_warp = try {
+        let _ = enforce_numogram_promotion(move w1, req_nowarp)?
+        false
+    } catch { psy_types.PsyError { kind, .. } => kind == .PolicyBlocked }
+    assert rejected_warp
+}

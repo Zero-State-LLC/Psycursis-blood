@@ -346,3 +346,32 @@ pub fn NumogramSwarmSession.abort_swarm_contagion(move s: NumogramSwarmSession) 
     let _ = swarm_id
     .QuarantinedPlex
 }
+
+/// Request payload for fail-closed domain policy promotion gated by a linear `NumogramSession`.
+pub struct NumogramPolicyPromotion {
+    pub run_id: str,
+    pub policy_hash: str,
+    pub base_metrics: NumogramMetrics,
+    pub cand_metrics: NumogramMetrics,
+    pub sandbox_attested_z7: bool,
+}
+
+/// Enforce strict Pareto dominance, independent `z7` sandbox attestation, and linear
+/// `NumogramSession.seal_warp` before allowing any domain policy promotion.
+pub fn enforce_numogram_promotion(
+    move session: NumogramSession,
+    req: NumogramPolicyPromotion,
+) -> NumogramSealOutcome fails { psy_types.PsyError } {
+    if !req.sandbox_attested_z7 {
+        let _ = NumogramSession.abort_rollback(move session)
+        fail psy_types.PsyError.policy("Numogram promotion blocked: missing z7 sandbox attestation for '${req.run_id}'")
+    }
+    if !numogram_dominates(req.base_metrics, req.cand_metrics) {
+        let _ = NumogramSession.abort_rollback(move session)
+        fail psy_types.PsyError.policy("Numogram promotion blocked: candidate '${req.policy_hash}' does not strictly dominate baseline")
+    }
+    match NumogramSession.seal_warp(move session) {
+        .Some(outcome) => outcome,
+        .None => fail psy_types.PsyError.policy("Numogram promotion blocked: session '${req.run_id}' did not reach verified Warp in >= 3 steps"),
+    }
+}
