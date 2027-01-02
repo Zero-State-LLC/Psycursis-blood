@@ -1,0 +1,348 @@
+namespace psy_domain
+
+// Pure (`caps: []`) Decimal Numogram & fail-closed RSI lifecycle operator
+// formally verified in Lean 4.37.1 (`scrimshawlife-ctrl/numogram-lean`).
+//
+// Zero I/O, zero `std.os.Libc`. Uses `linear struct NumogramSession` and
+// `linear struct NumogramSwarmSession` so every trajectory / swarm handle
+// must be explicitly consumed via a terminal seal or rollback method.
+
+@derive(Copy, Eq, Hash, Show)
+pub enum NumogramRegion {
+    Torque,
+    Warp,
+    Plex,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum NumogramEdgeKind {
+    Syzygy,
+    Current,
+    Channel,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum NumogramRsiEvent {
+    AuditPressure,
+    TriggerQuarantine,
+    PurgeRollback,
+    RestoreQuarantine,
+    DispatchVerify,
+    DraftCandidate,
+    ReverifyDraft,
+    AdvanceToGate,
+    FastPromote,
+    CompressPass,
+    ReGateCompressed,
+    VerifiedPromote,
+    ArchiveSeal,
+    SoftReset,
+    CompleteCycle,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum NumogramSealOutcome {
+    PromotedWarp,
+    QuarantinedPlex,
+    AbortedRollback,
+}
+
+/// Exact fixed-point scalar evaluation metrics mirroring `Numogram.Metrics`
+/// (basis points / milli-ppm, zero IEEE-754 float hazards).
+@derive(Copy, Eq, Show)
+pub struct NumogramMetrics {
+    pub agent_eval_bp: u64,
+    pub v2_bp: u64,
+    pub injection_bp: u64,
+    pub ppm_milli: u64,
+}
+
+pub fn numogram_region_of(zone: u8) -> NumogramRegion {
+    if zone == 0u8 || zone == 9u8 { return .Plex }
+    if zone == 3u8 || zone == 6u8 { return .Warp }
+    .Torque
+}
+
+pub fn numogram_syzygy(zone: u8) -> u8 {
+    9u8 - zone
+}
+
+pub fn numogram_syzygy_low(zone: u8) -> u8 {
+    let s = 9u8 - zone
+    if zone < s { zone } else { s }
+}
+
+pub fn numogram_syzygy_high(zone: u8) -> u8 {
+    let s = 9u8 - zone
+    if zone > s { zone } else { s }
+}
+
+pub fn numogram_current(zone: u8) -> u8 {
+    numogram_syzygy_high(zone) - numogram_syzygy_low(zone)
+}
+
+pub fn numogram_cumulate(n: u32) -> u32 {
+    (n * (n + 1u32)) / 2u32
+}
+
+pub fn numogram_digital_root(n: u32) -> u8 {
+    if n == 0u32 { return 0u8 }
+    (1u32 + ((n - 1u32) % 9u32)).to_u8()
+}
+
+pub fn numogram_channel(zone: u8) -> u8 {
+    numogram_digital_root(numogram_cumulate(zone.to_u32()))
+}
+
+pub fn numogram_is_legal_edge(a: u8, b: u8) -> bool {
+    if a >= 10u8 || b >= 10u8 { return false }
+    numogram_syzygy(a) == b || numogram_current(a) == b || numogram_channel(a) == b
+}
+
+pub fn numogram_is_pre_verify(zone: u8) -> bool {
+    zone == 0u8 || zone == 1u8 || zone == 8u8 || zone == 9u8
+}
+
+pub fn numogram_is_reachable(a: u8, b: u8) -> bool {
+    if a >= 10u8 || b >= 10u8 { return false }
+    let ra = numogram_region_of(a)
+    let rb = numogram_region_of(b)
+    if ra == .Torque { return true }
+    ra == rb
+}
+
+pub fn numogram_resolve_event(zone: u8, ev: NumogramRsiEvent) -> Option<(NumogramEdgeKind, u8)> {
+    match ev {
+        .AuditPressure => {
+            if zone == 1u8 { return .Some((.Syzygy, numogram_syzygy(zone))) }
+        },
+        .TriggerQuarantine => {
+            if zone == 8u8 { return .Some((.Channel, numogram_channel(zone))) }
+        },
+        .PurgeRollback => {
+            if zone == 9u8 { return .Some((.Syzygy, numogram_syzygy(zone))) }
+        },
+        .RestoreQuarantine => {
+            if zone == 0u8 { return .Some((.Syzygy, numogram_syzygy(zone))) }
+        },
+        .DispatchVerify => {
+            if zone == 1u8 || zone == 8u8 { return .Some((.Current, numogram_current(zone))) }
+        },
+        .DraftCandidate => {
+            if zone == 7u8 { return .Some((.Syzygy, numogram_syzygy(zone))) }
+        },
+        .ReverifyDraft => {
+            if zone == 2u8 { return .Some((.Syzygy, numogram_syzygy(zone))) }
+        },
+        .AdvanceToGate => {
+            if zone == 7u8 { return .Some((.Current, numogram_current(zone))) }
+        },
+        .FastPromote => {
+            if zone == 2u8 { return .Some((.Channel, numogram_channel(zone))) }
+        },
+        .CompressPass => {
+            if zone == 5u8 { return .Some((.Syzygy, numogram_syzygy(zone))) }
+        },
+        .ReGateCompressed => {
+            if zone == 4u8 { return .Some((.Syzygy, numogram_syzygy(zone))) }
+        },
+        .VerifiedPromote => {
+            if zone == 5u8 { return .Some((.Channel, numogram_channel(zone))) }
+        },
+        .ArchiveSeal => {
+            if zone == 3u8 || zone == 6u8 { return .Some((.Syzygy, numogram_syzygy(zone))) }
+        },
+        .SoftReset => {
+            if zone == 1u8 || zone == 4u8 || zone == 7u8 { return .Some((.Channel, numogram_channel(zone))) }
+        },
+        .CompleteCycle => {
+            if zone == 4u8 || zone == 5u8 { return .Some((.Current, numogram_current(zone))) }
+        },
+    }
+    .None
+}
+
+/// Strict Pareto dominance mirroring `Numogram.dominates`.
+pub fn numogram_dominates(base: NumogramMetrics, cand: NumogramMetrics) -> bool {
+    base.injection_bp <= cand.injection_bp
+        && base.agent_eval_bp <= cand.agent_eval_bp
+        && base.v2_bp <= cand.v2_bp
+        && base.ppm_milli <= cand.ppm_milli
+        && (base.agent_eval_bp < cand.agent_eval_bp
+            || base.v2_bp < cand.v2_bp
+            || base.injection_bp < cand.injection_bp
+            || base.ppm_milli < cand.ppm_milli)
+}
+
+/// Linear session handle enforcing explicit terminal sealing (`Warp`, `Plex`, or rollback).
+pub linear struct NumogramSession {
+    pub run_id: str,
+    pub zone: u8,
+    pub budget: u64,
+    pub visited_verify: bool,
+    pub steps: u64,
+}
+
+pub fn NumogramSession.start(run_id: str, budget: u64) -> NumogramSession {
+    NumogramSession {
+        run_id: run_id.clone(),
+        zone: 1u8,
+        budget,
+        visited_verify: false,
+        steps: 0u64,
+    }
+}
+
+pub fn NumogramSession.try_step(move s: NumogramSession, ev: NumogramRsiEvent) -> (NumogramSession, bool) {
+    let NumogramSession { run_id, zone, budget, visited_verify, steps } = move s
+    if budget == 0u64 {
+        return (
+            NumogramSession { run_id, zone, budget, visited_verify, steps },
+            false,
+        )
+    }
+    match numogram_resolve_event(zone, ev) {
+        .Some((_kind, next)) => (
+            NumogramSession {
+                run_id,
+                zone: next,
+                budget: budget - 1u64,
+                visited_verify: visited_verify || next == 7u8,
+                steps: steps + 1u64,
+            },
+            true,
+        ),
+        .None => (
+            NumogramSession { run_id, zone, budget, visited_verify, steps },
+            false,
+        ),
+    }
+}
+
+pub fn NumogramSession.seal_warp(move s: NumogramSession) -> Option<NumogramSealOutcome> {
+    let NumogramSession { run_id, zone, visited_verify, steps, .. } = move s
+    let _ = run_id
+    if (zone == 3u8 || zone == 6u8) && visited_verify && steps >= 3u64 {
+        return .Some(.PromotedWarp)
+    }
+    .None
+}
+
+pub fn NumogramSession.seal_plex(move s: NumogramSession) -> Option<NumogramSealOutcome> {
+    let NumogramSession { run_id, zone, .. } = move s
+    let _ = run_id
+    if zone == 0u8 || zone == 9u8 {
+        return .Some(.QuarantinedPlex)
+    }
+    .None
+}
+
+pub fn NumogramSession.abort_rollback(move s: NumogramSession) -> NumogramSealOutcome {
+    let NumogramSession { run_id, .. } = move s
+    let _ = run_id
+    .AbortedRollback
+}
+
+/// Linear multi-agent swarm session enforcing the monotonic Plex contagion lock
+/// mirroring `Numogram/Swarm.lean`.
+pub linear struct NumogramSwarmSession {
+    pub swarm_id: str,
+    pub worker_zone: u8,
+    pub worker_budget: u64,
+    pub worker_verified: bool,
+    pub contagion_locked: bool,
+}
+
+pub fn NumogramSwarmSession.start(swarm_id: str, budget: u64) -> NumogramSwarmSession {
+    NumogramSwarmSession {
+        swarm_id: swarm_id.clone(),
+        worker_zone: 1u8,
+        worker_budget: budget,
+        worker_verified: false,
+        contagion_locked: false,
+    }
+}
+
+pub fn NumogramSwarmSession.try_step(
+    move s: NumogramSwarmSession,
+    ev: NumogramRsiEvent,
+) -> (NumogramSwarmSession, bool) {
+    let NumogramSwarmSession {
+        swarm_id,
+        worker_zone,
+        worker_budget,
+        worker_verified,
+        contagion_locked,
+    } = move s
+    if worker_budget == 0u64 {
+        return (
+            NumogramSwarmSession {
+                swarm_id,
+                worker_zone,
+                worker_budget,
+                worker_verified,
+                contagion_locked,
+            },
+            false,
+        )
+    }
+    match numogram_resolve_event(worker_zone, ev) {
+        .Some((_kind, next)) => {
+            let before_reg = numogram_region_of(worker_zone)
+            let after_reg = numogram_region_of(next)
+            if contagion_locked && after_reg == .Warp && before_reg != .Warp {
+                return (
+                    NumogramSwarmSession {
+                        swarm_id,
+                        worker_zone,
+                        worker_budget,
+                        worker_verified,
+                        contagion_locked,
+                    },
+                    false,
+                )
+            }
+            (
+                NumogramSwarmSession {
+                    swarm_id,
+                    worker_zone: next,
+                    worker_budget: worker_budget - 1u64,
+                    worker_verified: worker_verified || next == 7u8,
+                    contagion_locked: contagion_locked || after_reg == .Plex,
+                },
+                true,
+            )
+        },
+        .None => (
+            NumogramSwarmSession {
+                swarm_id,
+                worker_zone,
+                worker_budget,
+                worker_verified,
+                contagion_locked,
+            },
+            false,
+        ),
+    }
+}
+
+pub fn NumogramSwarmSession.seal_swarm_clean(move s: NumogramSwarmSession) -> Option<NumogramSealOutcome> {
+    let NumogramSwarmSession {
+        swarm_id,
+        worker_zone,
+        worker_verified,
+        contagion_locked,
+        ..
+    } = move s
+    let _ = swarm_id
+    if !contagion_locked && numogram_region_of(worker_zone) == .Warp && worker_verified {
+        return .Some(.PromotedWarp)
+    }
+    .None
+}
+
+pub fn NumogramSwarmSession.abort_swarm_contagion(move s: NumogramSwarmSession) -> NumogramSealOutcome {
+    let NumogramSwarmSession { swarm_id, .. } = move s
+    let _ = swarm_id
+    .QuarantinedPlex
+}
