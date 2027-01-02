@@ -128,7 +128,7 @@ pub fn format_markdown_memory(entries: [MemoryEntry], header: str) -> str {
                 continue
             }
             let note_text = if e.notes.len() > 0u64 {
-                e.notes[e.notes.len() - 1u64]
+                e.notes[e.notes.len() - 1u64].clone()
             } else if e.best_selector is .Some(sel) {
                 "selector: $sel"
             } else {

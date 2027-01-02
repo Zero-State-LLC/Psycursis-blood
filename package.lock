@@ -4,9 +4,9 @@ Lock {
       name: "bitmap"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.25"
-      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
-      hash: "blake3:7600e5606309f59dd59fa4f678a80b28fc21673d99acbc166e5b32b54bf465ba"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:8e82f79bd3e3570821c5c9a86123cf224414f2e9c7d373b2c42a34643903e0b9"
       path: "pkg/bitmap"
     }
     LockedDep {
