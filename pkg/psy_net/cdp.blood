@@ -1307,8 +1307,8 @@ pub fn CdpSession.layout_audit(
     let pair_strs: Vec<str> = []
     for i in 0..pairs.len() {
         let p = pairs[i]
-        let ra = if p.a < refs.len() { refs[p.a] } else { "${p.a}" }
-        let rb = if p.b < refs.len() { refs[p.b] } else { "${p.b}" }
+        let ra = if p.a < refs.len() { refs[p.a].clone() } else { "${p.a}" }
+        let rb = if p.b < refs.len() { refs[p.b].clone() } else { "${p.b}" }
         pair_strs.push("[\"$ra\",\"$rb\"]")
     }
     let overlaps_json = "[${std.text.join(pair_strs, ",")}]"

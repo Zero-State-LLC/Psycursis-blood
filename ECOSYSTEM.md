@@ -34,7 +34,7 @@ From a clean checkout, run `python3 scripts/component_updates.py check` and `pyt
 ### Phase 2 (`v10.0.0-alpha.2`) — Pure `caps: []`, SIMD `hnsw` & Versioned Memory (**Integrated**)
 - [`adonm/blood-inet`](https://github.com/adonm/blood-inet) (Apache-2.0, `caps: []`, `90bcd21b`) — IPv4/IPv6 CIDR parsing, RFC 5952 formatting & SSRF allowlists (`pkg/psy_domain/policy.blood`)
 - [`adonm/blood-bm25`](https://github.com/adonm/blood-bm25) (Apache-2.0, `caps: []`, `48d41c2d`) — BM25 full-text search & tokenization (`pkg/psy_domain/hybrid_retrieval.blood`)
-- [`anomalyco/blood`](https://github.com/anomalyco/blood) (`pkg/bitmap`, Apache-2.0 / MIT, `caps: []`, `427981f4`, `v0.0.25`) — Transitive bitmap dependency via `bm25` (plus Blood `0.0.25` toolchain)
+- [`anomalyco/blood`](https://github.com/anomalyco/blood) (`pkg/bitmap`, Apache-2.0 / MIT, `caps: []`, `c28f0905`, `v0.0.30`) — Transitive bitmap dependency via `bm25` (plus Blood `0.0.30` toolchain)
 - [`adonm/blood-hnsw`](https://github.com/adonm/blood-hnsw) (Apache-2.0, `caps: [.Scheduler]`, `7bd304ba`) — SIMD `f32x8` cosine vector index fused via RRF (`pkg/psy_storage/hybrid_memory.blood`)
 - [`0xkernveil/BloodDB`](https://github.com/0xkernveil/BloodDB) (MIT, `v0.8.0`, `341635f1`) — External CLI **Ecosystem Adapter** for branchable, 3-way mergeable memory (`pkg/psy_net/blooddb.blood`, `memory_manage branch_*`)
 
